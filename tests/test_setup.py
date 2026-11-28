@@ -779,6 +779,17 @@ def test_an_account_becomes_a_backup_only_once_checked_and_says_which_work_it_ba
     assert listed["spare"]["accepted_unchecked"] is True
     again = c.post(f"{api}/ai/accounts/spare", json={"backup": backup, "fingerprint": done.json()["fingerprint"]})
     assert again.status_code == 400, "an account already a backup there isn't added twice"
+    promoted = c.post(
+        f"{api}/ai/accounts/spare",
+        json={"use": backup, "fingerprint": done.json()["fingerprint"]},
+    )
+    assert promoted.status_code == 200, promoted.text
+    now = load_config(ws.config_dir, env={})
+    assert all(now.ai.tiers[tier].use == "spare/everyday" for tier in ("routine", "deep"))
+    assert all("spare" not in now.ai.tiers[tier].fallback for tier in ("routine", "deep"))
+    listed = {a["name"]: a for a in c.get(f"{api}/ai/accounts").json()}
+    assert sorted(listed["spare"]["used_for"]) == ["deep", "routine"] and listed["spare"]["backup_for"] == []
+    assert listed["main"]["used_for"] == [] and listed["main"]["backup_for"] == []
 
 
 def _two_accounts(c, api, kind, fingerprint, label="Main"):

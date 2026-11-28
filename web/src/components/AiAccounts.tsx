@@ -25,6 +25,7 @@ import {
   workWords,
   type Account,
   type Kind,
+  type Shortfall,
 } from "../lib/ai-accounts";
 import { useAccountCheck, setAccountCheck } from "../lib/account-checks";
 import { EVERYDAY, HARDER, modelsOf, planFor, useAccountActs, useConfirmAbove } from "../lib/ai-account-acts";
@@ -178,18 +179,36 @@ export function AiAccounts(props: {
   );
 }
 
-/** Who does the work and who stands in, and whether every kind of work has a backup. */
+/** Why a configured account does not cover the work, one reason, before the account in use has failed. */
+function shortLine(short: Shortfall[], t: (key: string, vars?: Record<string, string | number>) => string, bold: (a: Account) => ReactNode): ReactNode {
+  const order = ["data", "unchecked", "content", "pictures", "voice"] as const;
+  const present = new Set(short.flatMap((row) => row.whys));
+  const why = order.find((item) => present.has(item));
+  if (!why) return null;
+  const task = why === "pictures" || why === "voice";
+  const rows = short.filter((row) => row.whys.some((item) => (task ? item === "pictures" || item === "voice" : item === why)));
+  const account = rows[0].account;
+  const named = (key: string, vars: Record<string, string> = {}) => withNodes(t(key, { name: "\u0001name\u0001", ...vars }), { name: bold(account) });
+  if (why === "data") return named("ai_accounts.summary.short.data");
+  if (why === "unchecked") return named("ai_accounts.summary.short.unchecked");
+  const work = workWords(rows.map((row) => row.tier), t);
+  if (why === "content") return named("ai_accounts.summary.short.content", { work });
+  const pictures = rows.some((row) => row.whys.includes("pictures"));
+  const voice = rows.some((row) => row.whys.includes("voice"));
+  const missing = t(pictures && voice ? "ai_accounts.summary.short.missing.both" : pictures ? "ai_accounts.summary.short.missing.pictures" : "ai_accounts.summary.short.missing.voice");
+  return named("ai_accounts.summary.short.tasks", { work, missing });
+}
+
+/** Who does the work and who stands in, and whether every kind of work has a backup that can take it. */
 function Summary(props: { accounts: Account[]; kindOf: (a: Account) => Kind | undefined; onAddOne?: () => void }) {
   const { t, tn } = useWords();
   const found = summarize(props.accounts);
   const name = (a: Account) => accountName(a, props.kindOf(a), t);
   const bold = (a: Account) => <strong>{name(a)}</strong>;
   const gap =
-    found.gaps.length === 0
-      ? t("ai_accounts.summary.all_backed")
-      : found.gaps.length > 1
-        ? t("ai_accounts.summary.gap.all")
-        : t(found.gaps[0] === "routine" ? "ai_accounts.summary.gap.routine" : found.gaps[0] === "deep" ? "ai_accounts.summary.gap.deep" : "ai_accounts.summary.gap.other");
+    found.gaps.length > 1
+      ? t("ai_accounts.summary.gap.all")
+      : t(found.gaps[0] === "routine" ? "ai_accounts.summary.gap.routine" : found.gaps[0] === "deep" ? "ai_accounts.summary.gap.deep" : "ai_accounts.summary.gap.other");
   return (
     <div className={styles.summary} role="group" aria-label={t("ai_accounts.summary.label")}>
       <p className={styles.sentence}>
@@ -222,7 +241,10 @@ function Summary(props: { accounts: Account[]; kindOf: (a: Account) => Kind | un
       </p>
       {found.mains.length > 0 && (
         <p className={styles.quiet}>
-          {gap}
+          {found.short.length > 0 && shortLine(found.short, t, bold)}
+          {found.short.length > 0 && found.gaps.length > 0 && " "}
+          {found.gaps.length === 0 && found.short.length === 0 && t("ai_accounts.summary.all_backed")}
+          {found.gaps.length > 0 && gap}
           {found.gaps.length > 0 && props.onAddOne && (
             <>
               {" · "}

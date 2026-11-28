@@ -82,14 +82,25 @@ export function workWords(tiers: string[], t: T): string {
   return t("ai_accounts.work.other");
 }
 
+export interface Shortfall {
+  /** A kind of work someone does. */
+  tier: string;
+  /** The account set to take it over, which does not cover it. */
+  account: Account;
+  /** Why it does not cover that kind, in the order the server gave. */
+  whys: string[];
+}
+
 export interface Summary {
   /** No account is set up at all. */
   empty: boolean;
   /** The distinct accounts that do some work, each with the tiers it does, in the order the work is met. */
   mains: { account: Account; tiers: string[] }[];
-  /** The accounts that stand in, in the order they are tried (the first tier's chain first). */
+  /** The accounts that stand in for at least one kind of work they cover, in the order they are tried. */
   backups: Account[];
-  /** Tiers that someone does and nobody stands in for. */
+  /** Tiers someone does, where a different account is set to take over and does not cover the kind. */
+  short: Shortfall[];
+  /** Tiers that someone does and nobody is set to take over. */
   gaps: string[];
 }
 
@@ -104,9 +115,24 @@ export function summarize(accounts: Account[]): Summary {
     if (found) found.tiers.push(tier);
     else mains.push({ account, tiers: [tier] });
   }
-  const backups = accounts.filter((a) => (a.backup_for ?? []).length > 0 && !a.used_for.length);
-  const covered = new Set(accounts.flatMap((a) => a.backup_for ?? []));
-  return { empty: accounts.length === 0, mains, backups, gaps: tiers.filter((tier) => !covered.has(tier)) };
+  // Configured means a different account is set to take over. Covered means that account can see the work and do
+  // what it asks. An empty limit list is covered; a missing one is too, so a list from before this field still reads.
+  const limitsOf = (account: Account, tier: string) => (account.backup_limits ?? []).filter((limit) => limit.tier === tier).map((limit) => limit.why);
+  const configured = (account: Account, tier: string) => {
+    const main = accounts.find((other) => other.used_for.includes(tier));
+    return !!main && main.name !== account.name && (account.backup_for ?? []).includes(tier);
+  };
+  const covers = (account: Account, tier: string) => configured(account, tier) && limitsOf(account, tier).length === 0;
+  const backups = accounts.filter((account) => !account.used_for.length && (account.backup_for ?? []).some((tier) => covers(account, tier)));
+  const short: Shortfall[] = [];
+  const gaps: string[] = [];
+  for (const tier of tiers) {
+    if (accounts.some((account) => covers(account, tier))) continue;
+    const set = accounts.find((account) => configured(account, tier));
+    if (set) short.push({ tier, account: set, whys: limitsOf(set, tier) });
+    else gaps.push(tier);
+  }
+  return { empty: accounts.length === 0, mains, backups, short, gaps };
 }
 
 /** How long ago, in the words the sheet gives: "just now", "12 minutes ago", "2 hours ago", "3 days ago". */

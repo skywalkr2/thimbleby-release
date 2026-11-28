@@ -503,7 +503,7 @@ function SwitchFailedLine(props: { line: Line }) {
       data-queue-line="switch_failed"
       pill={<Pill tone="warn">{t("queue.switch_failed.label")}</Pill>}
       title={<>{t("queue.switch_failed", { account, work })}</>}
-      meta={line.check_failed ? t("queue.switch_failed.sub_unfinished") : tn("queue.switch_failed.sub", line.count)}
+      meta={[line.check_failed ? t("queue.switch_failed.sub_unfinished") : tn("queue.switch_failed.sub", line.count), line.waiting].filter(Boolean).join(" ")}
       primary={
         <>
         <Button size="sm" variant="primary" data-key="primary" loading={busy === "back"} disabled={busy !== null} aria-label={t("queue.switch_failed.back_named", { work, previous })} onClick={() => void back()}>

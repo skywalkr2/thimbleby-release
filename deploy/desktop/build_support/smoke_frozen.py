@@ -25,8 +25,42 @@ def fetch(url: str) -> tuple[int, str]:
         return err.code, ""
 
 
+def probe_program(executable: str, home: Path) -> None:
+    """A packaged start whose own path is only the system's still finds a program by its bare name."""
+    name = "thimbleby-probe-agent"
+    folder = home / ".local" / "bin"
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        path = folder / f"{name}.cmd"
+        path.write_text("@echo off\r\n", encoding="utf-8")
+    else:
+        path = folder / name
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(0o755)
+    probe_env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+    done = subprocess.run(
+        [executable, "--find-program", name],
+        env=probe_env,
+        timeout=60,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    found = done.stdout.strip()
+    if done.returncode != 0 or found != str(path):
+        raise SystemExit(
+            f"The app did not find {name} at {path} (exit {done.returncode}).\n{done.stdout}\n{done.stderr}"
+        )
+
+
 def main(executable: str, port: int = 8791) -> None:
     home = Path(tempfile.mkdtemp(prefix="thimbleby-smoke-")).resolve()
+    probe_program(executable, home)
     env = {
         **os.environ,
         "HOME": str(home),

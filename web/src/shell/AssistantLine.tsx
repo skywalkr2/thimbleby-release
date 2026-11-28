@@ -45,13 +45,15 @@ function HeldWork() {
 }
 
 /** The words after the icon: the problem when there is one, otherwise when the assistant last ran. */
-function sayText(kind: AliveKind, a: S["AssistantStatus"], t: (key: string, vars?: Record<string, string | number>) => string, nameOf: (id: string) => string): string {
+function sayText(kind: AliveKind, a: S["AssistantStatus"], t: (key: string, vars?: Record<string, string | number>) => string, nameOf: (id: string) => string, account?: string): string {
   const when = a.last_run_at ? wallWhen(a.last_run_at) : "";
   switch (kind) {
     case "fine":
       return a.last_run_at ? t("alive.last_run", { time: when }) : t("alive.no_runs");
     case "run_failed":
       return t("alive.say.run_failed", { time: when });
+    case "carrying":
+      return t("alive.say.carrying", { account: nameOf(account ?? "") });
     case "paused": {
       const first = a.paused[0];
       if (noReset(first.until)) return t("alive.say.paused_credit", { account: nameOf(first.account) });
@@ -74,10 +76,11 @@ export function useAlive(): { kind: AliveKind; tone: AliveTone; say: string; ico
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const nameOf = useAccountNames();
   if (!status.data) return null;
-  const { kind, tone } = aliveState({ status: status.data, restartPhase: restart.phase });
+  const { kind, tone, account } = aliveState({ status: status.data, restartPhase: restart.phase });
   // What is being done now, while all is well: the words a narrow window's status chip says in place of "Live".
-  const doing = tone === "ok" ? workingWords(status.data.assistant, t, tn, has) : null;
-  return { kind, tone, say: doing ?? sayText(kind, status.data.assistant, t, nameOf), icon: ICON[tone], doing };
+  // Working through a backup stays that sentence while the work runs.
+  const doing = tone === "ok" && kind !== "carrying" ? workingWords(status.data.assistant, t, tn, has) : null;
+  return { kind, tone, say: doing ?? sayText(kind, status.data.assistant, t, nameOf, account), icon: ICON[tone], doing };
 }
 
 export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {

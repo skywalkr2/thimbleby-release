@@ -38,6 +38,7 @@ export function CostsTable(props: { entry: Entry }) {
   const today = todayUtc();
   const other = days.some((d) => d.reported && d.currency && d.currency !== "USD");
   const taskWords = (id: string) => (has(`task.${id}`) ? t(`task.${id}`) : t("task.other"));
+  const app = t("app.name");
   const real = (d: S["AiCostDay"]) => {
     if (!d.reported || d.amount == null) return t("ai_costs.not_reported");
     const text = price(d.amount, d.currency);
@@ -49,12 +50,12 @@ export function CostsTable(props: { entry: Entry }) {
         <p className={styles.note}>{t("ai_costs.none_yet")}</p>
       ) : (
         <table className={styles.table}>
-          <caption className="sr">{t("ai_costs.caption")}</caption>
+          <caption className="sr">{t("ai_costs.caption", { app })}</caption>
           <thead>
             <tr>
               <th scope="col">{t("ai_costs.col.day")}</th>
               <th scope="col">{t("ai_costs.col.charged")}</th>
-              <th scope="col">{t("ai_costs.col.worked_out")}</th>
+              <th scope="col">{t("ai_costs.col.worked_out", { app })}</th>
             </tr>
           </thead>
           <tbody>
@@ -65,7 +66,7 @@ export function CostsTable(props: { entry: Entry }) {
                 <td>
                   {money(d.app_usd)}
                   {Object.keys(d.by_task ?? {}).length > 1 && (
-                    <ul className={styles.split} aria-label={t("ai_costs.split")}>
+                    <ul className={styles.split} aria-label={t("ai_costs.split", { app })}>
                       {Object.entries(d.by_task ?? {})
                         .sort((a, b) => b[1] - a[1])
                         .map(([id, usd]) => (
@@ -79,12 +80,12 @@ export function CostsTable(props: { entry: Entry }) {
           </tbody>
         </table>
       )}
-      {entry.scope === "organization" && <p className={styles.note}>{t("ai_costs.whole_org")}</p>}
+      {entry.scope === "organization" && <p className={styles.note}>{t("ai_costs.whole_org", { app })}</p>}
       {other && <p className={styles.note}>{t("ai_costs.other_currency")}</p>}
       {entry.partial && <p className={styles.note}>{t("ai_costs.partial")}</p>}
-      {entry.failing && <p className={styles.bad}>{t(has(`ai_costs.failing.${entry.failing}`) ? `ai_costs.failing.${entry.failing}` : "ai_costs.failing.other")}</p>}
+      {entry.failing && <p className={styles.bad}>{t(has(`ai_costs.failing.${entry.failing}`) ? `ai_costs.failing.${entry.failing}` : "ai_costs.failing.other", { app })}</p>}
       {entry.read_at && <p className={styles.note}>{t("ai_costs.read_at", { when: wallWhen(entry.read_at) })}</p>}
-      <p className={styles.note}>{t("ai_costs.leaves_out")}</p>
+      <p className={styles.note}>{t("ai_costs.leaves_out", { app })}</p>
     </div>
   );
 }
@@ -93,6 +94,7 @@ export function CostsTable(props: { entry: Entry }) {
  * turns it on. Nothing is shown for an account that cannot. */
 export function AccountCosts(props: { account: S["AiAccountView"]; local: boolean }) {
   const { t } = useWords();
+  const app = t("app.name");
   const { account, local } = props;
   const costs = useQuery({ queryKey: ["ai-costs"], queryFn: api.aiCosts, enabled: !!account.cost_report_offered });
   const acts = useAccountActs();
@@ -155,7 +157,7 @@ export function AccountCosts(props: { account: S["AiAccountView"]; local: boolea
   return (
     <section className={styles.block} aria-label={t("ai_costs.title")} data-account-costs={account.name}>
       <p className={styles.title}>{t("ai_costs.title")}</p>
-      {on && entry ? <CostsTable entry={entry} /> : <p className={styles.note}>{t(on ? "ai_costs.none_yet" : "ai_costs.off")}</p>}
+      {on && entry ? <CostsTable entry={entry} /> : <p className={styles.note}>{t(on ? "ai_costs.none_yet" : "ai_costs.off", { app })}</p>}
       {!open && (
         <Actions align="start">
           <Button size="sm" onClick={show} aria-label={t(on ? "ai_costs.change_named" : "ai_costs.set_up_named", { account: account.label || account.name })}>
@@ -176,7 +178,7 @@ export function AccountCosts(props: { account: S["AiAccountView"]; local: boolea
             void submit(hours);
           }}
         >
-          <p className={styles.note}>{t("ai_costs.intro")}</p>
+          <p className={styles.note}>{t("ai_costs.intro", { app })}</p>
           <FormField id={`${base}-key`} label={t(local ? "ai_costs.key" : "ai_costs.key_where")} hint={t(haveKey ? "ai_costs.key_hint_saved" : "ai_costs.key_hint")}>
             <input
               id={`${base}-key`}
@@ -198,9 +200,9 @@ export function AccountCosts(props: { account: S["AiAccountView"]; local: boolea
             </Button>
           </Actions>
           {keys && keys.length > 0 && (
-            <FormField id={`${base}-which`} label={t("ai_costs.which_key")} hint={t("ai_costs.which_key_hint")}>
+            <FormField id={`${base}-which`} label={t("ai_costs.which_key")} hint={t("ai_costs.which_key_hint", { app })}>
               <Select id={`${base}-which`} value={keyId} onChange={(e) => setKeyId(e.target.value)}>
-                <option value="">{t("ai_costs.all_keys")}</option>
+                <option value="">{t("ai_costs.all_keys", { app })}</option>
                 {keys.map((k) => (
                   <option key={k.id} value={k.id}>
                     {t("ai_costs.key_choice", { name: k.name || t("ai_costs.key_unnamed"), hint: k.hint })}
@@ -240,6 +242,7 @@ export function AccountCosts(props: { account: S["AiAccountView"]; local: boolea
 /** Settings under AI and spending: every account whose report is on, each with its side-by-side. Nothing at all when none is. */
 export function AiCostsSpending() {
   const { t } = useWords();
+  const app = t("app.name");
   const nameOf = useAccountNames();
   const costs = useQuery({ queryKey: ["ai-costs"], queryFn: api.aiCosts });
   const list = costs.data?.accounts ?? [];
@@ -247,7 +250,7 @@ export function AiCostsSpending() {
   return (
     <section className="settings-group" aria-labelledby="ai-costs-title" data-ai-costs="">
       <h3 id="ai-costs-title">{t("ai_costs.section")}</h3>
-      <p className="hint">{t("ai_costs.section_hint")}</p>
+      <p className="hint">{t("ai_costs.section_hint", { app })}</p>
       {list.map((entry) => (
         <div key={entry.name}>
           <h4>{nameOf(entry.name)}</h4>

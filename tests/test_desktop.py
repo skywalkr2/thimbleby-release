@@ -224,6 +224,19 @@ def test_the_entry_opens_quietly_at_login_and_runs_the_start_in_the_shell(tmp_pa
     assert made["quiet"] is False
 
 
+def test_find_program_prints_the_resolved_path_and_starts_no_workspace(tmp_path, capsys):
+    home = tmp_path / "home"
+    program = home / ".local" / "bin" / "agent-program"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    assert desktop.main(env, argv=["--find-program", "agent-program"]) == 0
+    assert capsys.readouterr().out.strip() == str(program)
+    assert not (home / "Library").exists()
+    assert desktop.main(env, argv=["--find-program", "no-such-agent-program"]) == 1
+    assert desktop.main(env, argv=["--find-program"]) == 2
+
+
 def earlier_workspace_of(tmp_path, monkeypatch):
     """A workspace made by the command-line version in the person's home folder, with one person in it."""
     from engine.folder_names import DEFAULT_FOLDER

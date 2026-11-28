@@ -100,9 +100,9 @@ class Line:
     changed, the sign-in found now in `text` and the recorded one in `subject`, to keep or sign in again; with `state`
     level, the sign-in in `text` (none when unknown), the levels of the waiting work in `names` and how many requests
     wait in `count`),
-    switch_failed (a switch of the `tier`'s account or model whose check found problems, or couldn't finish: the new
-    `account`, the earlier one in `text`, `count` cases that didn't come out right with the first of them in `names`,
-    and `check_failed` when the check couldn't finish),
+    switch_failed (a switch of the `tier`'s account or model whose finished check found problems: the new
+    `account`, the earlier one in `text`, `count` cases that didn't come out right with the first of them in `names`;
+    `waiting` when the earlier account is out of credit),
     account_move (a saved account that uses the generic connection to a service that has its own: its `account`, the
     service's name in `subject`; Move shows the identity the new connection signs in as and checks it first, Not now
     puts it off for good),
@@ -651,6 +651,19 @@ def held_for_hours(ws: Any, store: Any, cfg: Any, now: datetime) -> tuple[int, d
     return len(held), min(held, default=None)
 
 
+def _paused_level(store: Any, waiting: list[Any]) -> str:
+    """The most private level among the requests waiting on a paused account. Open when none names one."""
+    from engine.dispatcher import _data_level
+
+    order = ("open", "internal", "restricted")
+    need = "open"
+    for row in waiting:
+        found = _data_level(store, row.data)
+        if found in order and order.index(found) > order.index(need):
+            need = found
+    return need
+
+
 def _everything(
     ws: Any,
     store: Any,
@@ -1171,7 +1184,7 @@ def _everything(
                     waiting=(
                         unsafe_text(account, unsafe)
                         if (unsafe := unsafe_reason(private_dir(store.path.parent), account))
-                        else waiting_text(cfg, account, until, now)
+                        else waiting_text(cfg, account, until, now, data_level=_paused_level(store, waiting))
                     ),
                     since=until.isoformat(),
                 )
@@ -1255,23 +1268,32 @@ def _everything(
             )
         )
 
-    # Risk: a switch of account or model whose check found problems, or couldn't finish, until the person decides.
+    # Risk: a switch whose finished check found problems, until the person decides. One that did not finish is not a
+    # failed score.
     from engine.ai import switch_check
+    from engine.ai.pauses import Pauses, no_reset, pauses_path
 
+    credit_holds = Pauses(pauses_path(store), lambda: now).active()
     for tier, entry in sorted(switch_check.failed(store).items()):
         names = list(entry.get("failed") or [])
+        previous = str(entry["before"]).partition("/")[0]
+        until = credit_holds.get(previous)
         lines.append(
             Line(
                 key=f"switch_failed:{tier}",
                 group="risk",
                 kind="switch_failed",
                 count=len(names),
-                text=str(entry["before"]).partition("/")[0],
+                text=previous,
                 account=str(entry["after"]).partition("/")[0],
                 tier=tier,
                 names=names[: switch_check.NAMED],
                 check_failed=bool(entry.get("unfinished")),
-                waiting=entry.get("why"),
+                waiting=(
+                    f"{previous} is out of credit or at its plan's limit, so switching back leaves the work waiting."
+                    if until is not None and no_reset(until)
+                    else None
+                ),
                 since=str(entry.get("at") or ""),
             )
         )
@@ -1282,15 +1304,25 @@ def _everything(
     lines.extend(_restore_lines(ws, cfg))
     lines.extend(_update_lines(ws, cfg))
 
-    # Decide: an account the person said "Not now" about reading their work mail and notes, until they allow it (the
-    # line goes the moment the account may see the internal level, however that came about).
+    # Decide: an account that cannot read work material yet. A stored No raises the line, and so does a switch check
+    # that found nothing the account may see. The line goes once the account may see the internal level.
+    def _open_only(provider: Any) -> bool:
+        return "internal" not in provider.allowed_data and "restricted" not in provider.allowed_data
+
+    shown_access: set[str] = set()
     for name, provider in sorted(cfg.ai.providers.items()):
-        if (
-            provider.work_data == "not_now"
-            and "internal" not in provider.allowed_data
-            and "restricted" not in provider.allowed_data
-        ):
+        if provider.work_data == "not_now" and _open_only(provider):
             lines.append(Line(key=f"work_access:{name}", group="decide", kind="work_access", account=name))
+            shown_access.add(name)
+    for entry in switch_check.read(store).values():
+        if entry.get("state") != switch_check.SKIPPED or entry.get("why") != "not_allowed":
+            continue
+        name = str(entry.get("after") or "").partition("/")[0]
+        provider = cfg.ai.providers.get(name)
+        if not name or name in shown_access or provider is None or not _open_only(provider):
+            continue
+        lines.append(Line(key=f"work_access:{name}", group="decide", kind="work_access", account=name))
+        shown_access.add(name)
 
     # Decide: an agent account whose sign-in changed, until the person keeps it or signs in again; and an agent whose
     # sign-in isn't set for the level of work waiting on it.

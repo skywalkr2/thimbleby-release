@@ -218,9 +218,13 @@ export function wallWhen(iso: string): string {
   return clockDay(iso) === localDate(new Date()) ? clock : `${day(iso)}, ${clock}`;
 }
 
-/** Whether an account's pause has no reset to wait for (out of credit): the server writes its end far ahead. */
+/** Whether an account's pause has no reset to wait for (out of credit): the server writes its end far ahead. A time
+ * zone can move that instant onto the previous calendar year, so the check is the instant, not the written year. */
 export function noReset(iso: string | null | undefined): boolean {
-  return !!iso && iso.startsWith("9999");
+  if (!iso) return false;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso.startsWith("9999");
+  return parsed >= Date.parse("9998-12-31T00:00:00Z");
 }
 
 /** The weekday of a yyyy-mm-dd date, short, in the reader's language. */

@@ -218,6 +218,33 @@ def test_errors_are_read_from_the_exit_code_and_error_stream_only(agent_script):
     assert said.text == "not logged in"
 
 
+def test_a_program_outside_the_restricted_path_is_run_from_its_install_folder(tmp_path, monkeypatch):
+    """A bare name missing from the restricted path is the absolute file in the usual install folder. The program
+    still sees only that restricted path."""
+    home = tmp_path / "home"
+    program = home / ".local" / "bin" / "agent-program"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    restricted = "/usr/bin:/bin:/usr/sbin:/sbin"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", restricted)
+    seen: dict = {}
+
+    def runner(args, **kwargs):
+        seen["args"] = list(args)
+        seen["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"result": "ok"}), "")
+
+    account = settings(str(tmp_path / "unused.py"), "stdout", output_json=True, output_fields={"text": "result"})
+    account.agent.command = ["agent-program"]
+    result = CliAgentAdapter(account, runner=runner).run(task("text"), "m")
+    assert result.text == "ok"
+    assert seen["args"][0] == str(program)
+    assert seen["env"]["PATH"] == restricted
+    assert ".local" not in seen["env"]["PATH"]
+    assert seen["env"]["HOME"] != str(home)
+
+
 def test_a_missing_program_and_a_slow_one_are_classified(agent_script):
     gone = ProviderSettings(adapter=CliAgentAdapter.name, agent=AgentSettings(command=["no-such-agent-program"]))
     with pytest.raises(AiError) as missing:

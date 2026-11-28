@@ -81,6 +81,7 @@ def test_opened_with_nothing_typed_the_frozen_entry_starts_the_app_and_with_argu
     for argv, code, ran in (
         (["Thimbleby"], 0, "desktop"),
         (["Thimbleby", "--at-login"], 0, "desktop"),
+        (["Thimbleby", "--find-program", "agent-program"], 0, "desktop"),
         (["Thimbleby", "serve", "-w", "x"], 37, "command"),
     ):
         calls.clear()

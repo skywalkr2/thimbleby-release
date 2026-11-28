@@ -319,14 +319,18 @@ def test_a_change_of_a_used_accounts_model_is_a_switch_and_back_restores_the_mod
 
 
 def test_a_check_that_cannot_finish_is_a_failed_line_never_a_pass(env, monkeypatch):
+    """A check that raises is not a pass and not a failed score, so Today does not ask to switch back."""
     ws, app, client = env
 
     def broken(account, cfg, ws, env):
         raise RuntimeError("the account went away")
 
     start_check(client, ws, app, broken, monkeypatch=monkeypatch)
-    lines = today_lines(client, ws)
-    assert lines and all(x["check_failed"] and x["names"] == [] for x in lines)
+    assert today_lines(client, ws) == []
+    entries = switch_check.read(app.state.worker.store)
+    assert entries
+    assert all(e["state"] == "skipped" and e["unfinished"] for e in entries.values())
+    assert all(e["state"] != "passed" for e in entries.values())
 
 
 def test_a_check_cut_short_by_a_restart_runs_again_from_the_start(env, monkeypatch):
@@ -439,15 +443,48 @@ def test_a_checks_cost_is_on_the_spending_meter_and_a_day_at_its_limit_holds_fur
     switch_check.begin(store, found, [], check=True)
     switch_check.run_waiting(ws, store, {}, evaluator=spending)
     entries = switch_check.read(store)
-    assert sorted(e["state"] for e in entries.values()) == ["failed", "passed"]
+    assert sorted(e["state"] for e in entries.values()) == ["passed", "skipped"]
     spent = measure.spend(store, cfg).today_usd
     assert spent >= limit, "the first check's cost is on the same meter as other work"
-    stopped = [e for e in entries.values() if e["state"] == "failed"]
+    stopped = [e for e in entries.values() if e["state"] == "skipped"]
     assert len(made) == 2, "after the limit, no case of the next check is made"
     [held] = stopped
     assert held["unfinished"] and "Paused until tomorrow" in held["why"]
-    [line] = [x for x in queue(ws, store, cfg, datetime.now(UTC)) if x.kind == "switch_failed"]
-    assert line.check_failed and line.waiting == held["why"]
+    assert not any(x.kind == "switch_failed" for x in queue(ws, store, cfg, datetime.now(UTC)))
+
+
+def test_a_check_of_an_account_that_can_see_no_case_is_skipped_and_today_offers_access(env, monkeypatch):
+    """An open-only account is not scored, and nothing is sent. Today offers the same access line as a stored No."""
+    from engine.today_queue import queue
+
+    ws, app, _client = env
+    raw = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
+    raw["providers"][OTHER]["allowed_data"] = ["open"]
+    (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    cfg = load_config(ws.config_dir, env={})
+    store = app.state.worker.store
+    before = deepcopy(cfg)
+    after = deepcopy(cfg)
+    after.ai.tiers["routine"].use = f"{OTHER}/default"
+    after.ai.tiers["deep"].use = f"{OTHER}/harder"
+    switch_check.begin(store, switch_check.switches(before, after), [], check=True)
+    called = []
+
+    def watcher(account, cfg, ws, env):
+        called.append(account)
+        return passing(account, cfg, ws, env)
+
+    monkeypatch.setattr(switch_check, "evaluate_on", watcher)
+    switch_check.run_waiting(ws, store, {})
+    assert called == []
+    entries = switch_check.read(store)
+    assert entries and all(
+        e["state"] == "skipped" and e["unfinished"] and e.get("why") == "not_allowed" for e in entries.values()
+    )
+    lines = queue(ws, store, cfg, datetime.now(UTC))
+    assert not any(line.kind == "switch_failed" for line in lines)
+    access = [line for line in lines if line.kind == "work_access"]
+    assert [line.account for line in access] == [OTHER]
 
 
 def test_the_real_check_takes_a_meter_so_the_wrapper_hands_it_one():

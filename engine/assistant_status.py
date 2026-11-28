@@ -85,6 +85,15 @@ def _reached(run: dict) -> bool:
     return run.get("error_kind") not in NO_WORK_KINDS
 
 
+#: Runs that only check or measure an account. They are not the assistant failing at its work.
+_NOT_THE_WORK = frozenset({"account_check", "measurement"})
+
+
+def _taking_work(cfg: Config) -> set[str]:
+    """The accounts in a tier's chain. An error on any other account is not the assistant failing."""
+    return {name for chain in chains(cfg) for name in chain.accounts}
+
+
 def chains(cfg: Config) -> list[Chain]:
     """For each tier that has an account, the accounts it tries in order (by their names in the settings), each once."""
     found = []
@@ -126,7 +135,14 @@ def assistant_state(
         count[1] += run["outcome"] != "ok"
     runs_today = [AccountRuns(account, c[0], c[1]) for account, c in sorted(today.items())]
 
-    newest = next((s.data for s in view.latest("run", "started_at", LATEST_WINDOW) if _reached(s.data)), None)
+    reached = [s.data for s in view.latest("run", "started_at", LATEST_WINDOW) if _reached(s.data)]
+    newest = reached[0] if reached else None
+    taking = _taking_work(cfg)
+    # A check, a measurement, or an error on an account that is not taking the work does not fail the assistant.
+    status_run = next(
+        (run for run in reached if run.get("task") not in _NOT_THE_WORK and run.get("provider") in taking),
+        None,
+    )
 
     # Waiting for the assistant: queued, not set aside, and not held for the person's go (that wait is theirs).
     queued = [
@@ -147,7 +163,9 @@ def assistant_state(
     return AssistantState(
         last_run_at=_at(newest["started_at"]).astimezone(here) if newest else None,
         # A run that ended because its account is paused is not a failure: the pause says why it waits.
-        last_run_failed=bool(newest and newest["outcome"] == "error" and newest["provider"] not in dict(paused)),
+        last_run_failed=bool(
+            status_run and status_run["outcome"] == "error" and status_run["provider"] not in dict(paused)
+        ),
         runs_today=runs_today,
         queued=len(queued),
         oldest_queued_since=oldest.astimezone(here) if oldest else None,

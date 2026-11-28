@@ -80,6 +80,51 @@ test("a heading with the count, the account that does the work, the one that sta
   expect(within(summary).getByText("Main account", { selector: "strong" })).toBeInTheDocument();
 });
 
+test("a backup that is set to take over but cannot see the work is not called a complete backup", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("main", { label: "Main account", used_for: ["routine", "deep"] }),
+      account("second", {
+        label: "Second account",
+        backup_for: ["routine", "deep"],
+        backup_limits: [
+          { tier: "routine", why: "data" },
+          { tier: "deep", why: "data" },
+        ],
+      }),
+    ],
+  });
+  open();
+  const summary = await screen.findByRole("group", { name: "Who does the work" });
+  expect(summary).not.toHaveTextContent("Every kind of work has a backup");
+  expect(summary).toHaveTextContent("isn't allowed to read your work mail and notes");
+  expect(summary).toHaveTextContent("Settings");
+  expect(summary).not.toHaveTextContent("takes over");
+  expect(within(summary).queryByRole("button", { name: "Add one" })).not.toBeInTheDocument();
+});
+
+test("a backup that cannot read a picture or a voice note says so before anything fails", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("main", { label: "Main account", used_for: ["routine", "deep"] }),
+      account("second", {
+        label: "Second account",
+        backup_for: ["routine", "deep"],
+        backup_limits: [
+          { tier: "routine", why: "pictures" },
+          { tier: "routine", why: "voice" },
+        ],
+      }),
+    ],
+  });
+  open();
+  const summary = await screen.findByRole("group", { name: "Who does the work" });
+  expect(summary).toHaveTextContent("can't read a picture or turn a voice note into text");
+  expect(summary).toHaveTextContent("everyday work");
+  expect(summary).not.toHaveTextContent("Every kind of work has a backup");
+  expect(summary).toHaveTextContent("takes over");
+});
+
 test("harder work with no backup says so and offers Add one", async () => {
   const user = userEvent.setup();
   const onAdd = vi.fn();

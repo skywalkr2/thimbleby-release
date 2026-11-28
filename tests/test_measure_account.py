@@ -208,7 +208,10 @@ def test_an_account_that_may_see_none_of_the_cases_has_nothing_to_measure(env, m
     raw["providers"][OTHER]["allowed_data"] = ["open"]
     (ws.config_dir / "ai.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
     nothing = client.post(f"{api(ws)}/ai/skills/{OTHER}/measure", json={"confirmed": True})
-    assert nothing.status_code == 409 and "Nothing to measure" in nothing.json()["detail"]
+    detail = nothing.json()["detail"]
+    assert nothing.status_code == 409 and detail.startswith("Nothing to measure")
+    assert "Settings" in detail and "allow it to read your work mail and notes" in detail
+    assert "check skills again" in detail
     assert measure.read(ws) == {} and app.state.worker._measuring is None
 
 

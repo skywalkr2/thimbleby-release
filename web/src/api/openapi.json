@@ -3749,6 +3749,14 @@
             "title": "Backup For",
             "type": "array"
           },
+          "backup_limits": {
+            "description": "Why this account does not cover a kind of work it is set to take over. Empty when every kind it backs up is covered, or when it backs up none. A configured account can still be listed in `backup_for`.",
+            "items": {
+              "$ref": "#/components/schemas/BackupLimitView"
+            },
+            "title": "Backup Limits",
+            "type": "array"
+          },
           "base_url": {
             "anyOf": [
               {
@@ -6901,6 +6909,34 @@
           "where"
         ],
         "title": "BackupKeyView",
+        "type": "object"
+      },
+      "BackupLimitView": {
+        "description": "Why an account set as a backup does not cover one kind of work. Nothing here changes what it may see.",
+        "properties": {
+          "tier": {
+            "description": "The kind of work it is set to take over and does not cover.",
+            "title": "Tier",
+            "type": "string"
+          },
+          "why": {
+            "description": "data: it cannot see ordinary work (mail, notes and the like). unchecked: it has not passed its check for that work and was not accepted without one, or the last check failed. content: it does not take every kind of material. pictures: it cannot read a picture. voice: it cannot turn a voice note into text.",
+            "enum": [
+              "data",
+              "unchecked",
+              "content",
+              "pictures",
+              "voice"
+            ],
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier",
+          "why"
+        ],
+        "title": "BackupLimitView",
         "type": "object"
       },
       "BackupStatus": {

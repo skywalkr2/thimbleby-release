@@ -55,6 +55,38 @@ test("the summary names who does the work, who stands in and which kinds of work
   // Two backups come in the order given; an account that does work is never also listed as a backup.
   expect(names(summarize([account("a", { used_for: BOTH }), account("b", { backup_for: BOTH }), account("c", { backup_for: ["deep"] })]).backups)).toEqual(["b", "c"]);
   expect(names(summarize([account("a", { used_for: ["routine"], backup_for: ["deep"] })]).backups)).toEqual([]);
+  // An account listed as the backup of work it already does is not a backup, so those kinds of work stay gaps.
+  const itself = summarize([account("a", { used_for: BOTH, backup_for: BOTH })]);
+  expect(itself.backups).toEqual([]);
+  expect(itself.gaps).toEqual(BOTH);
+  expect(itself.short).toEqual([]);
+  // A different account that is set to take over, but cannot see the work, is not coverage and is not a gap.
+  const blocked = summarize([
+    account("a", { used_for: BOTH }),
+    account("b", { backup_for: BOTH, backup_limits: [{ tier: "routine", why: "data" }, { tier: "deep", why: "data" }] }),
+  ]);
+  expect(names(blocked.backups)).toEqual([]);
+  expect(blocked.gaps).toEqual([]);
+  expect(blocked.short.map((row) => [row.tier, row.account.name, row.whys])).toEqual([
+    ["routine", "b", ["data"]],
+    ["deep", "b", ["data"]],
+  ]);
+  // Pictures and a voice note on everyday work only: harder work is still covered, so the account still takes over.
+  const partial = summarize([
+    account("a", { used_for: BOTH }),
+    account("b", { backup_for: BOTH, backup_limits: [{ tier: "routine", why: "pictures" }, { tier: "routine", why: "voice" }] }),
+  ]);
+  expect(names(partial.backups)).toEqual(["b"]);
+  expect(partial.gaps).toEqual([]);
+  expect(partial.short.map((row) => [row.tier, row.whys])).toEqual([["routine", ["pictures", "voice"]]]);
+  // Everyday work is configured but unchecked, and harder work has nobody set to take over.
+  const mixed = summarize([
+    account("a", { used_for: BOTH }),
+    account("b", { backup_for: ["routine"], backup_limits: [{ tier: "routine", why: "unchecked" }] }),
+  ]);
+  expect(names(mixed.backups)).toEqual([]);
+  expect(mixed.gaps).toEqual(["deep"]);
+  expect(mixed.short.map((row) => [row.tier, row.whys])).toEqual([["routine", ["unchecked"]]]);
 });
 
 test("a name is the person's own, else the service's and 'account', else a plain name", () => {

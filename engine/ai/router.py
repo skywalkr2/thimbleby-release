@@ -215,6 +215,14 @@ def choices(
         if provider is None:
             refused.append(f"{provider_name} isn't one of your AI accounts")
             continue
+        # A fallback entry that names the account already doing the tier's work is not another account.
+        if (
+            use is None
+            and tier_cfg is not None
+            and place > 0
+            and provider_name == (tier_cfg.use or "").partition("/")[0]
+        ):
+            continue
         # Only a backup waits for its check: the tier's main account is never one, even when it is also listed as one.
         if use is None and place > 0 and (tier_name, ref) in unchecked:
             refused.append(f"{provider_name} is a backup that hasn't passed its connection check for this work")
@@ -536,7 +544,9 @@ class Router:
             raise AccountPaused(
                 account,
                 until,
-                unsafe_text(account, held) if held else waiting_text(self.cfg, account, until, self.now()),
+                unsafe_text(account, held)
+                if held
+                else waiting_text(self.cfg, account, until, self.now(), data_level=data_level),
                 tier=options[0].tier,
             )
         if last is None and over:

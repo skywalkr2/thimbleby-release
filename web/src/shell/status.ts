@@ -70,10 +70,25 @@ export const ASSISTANT_OWN: AliveKind[] = ["failing", "run_failed", "stuck", "lo
 
 /** What the assistant's own line says, worst first: a failing account or run (bad), then the states the chip knows that
  * hold work up (warn), otherwise fine. */
-export type AliveKind = "fine" | "failing" | "run_failed" | "network" | "restarting" | "restart" | "restart_failed" | "paused" | "not_set_up" | "stand_in" | "untested" | "stuck" | "loop_restarted";
+export type AliveKind = "fine" | "failing" | "run_failed" | "network" | "restarting" | "restart" | "restart_failed" | "carrying" | "paused" | "not_set_up" | "stand_in" | "untested" | "stuck" | "loop_restarted";
 export type AliveTone = "ok" | "warn" | "bad";
 
-export function aliveState(input: { status: S["Status"]; restartPhase: string }): { kind: AliveKind; tone: AliveTone } {
+/** The account answering a chain whose first account is paused, when that later account has answered or work is running. */
+function carryingThrough(assistant: S["AssistantStatus"]): string | null {
+  const paused = new Set(assistant.paused.map((item) => item.account));
+  for (const chain of assistant.chains) {
+    const [first, ...rest] = chain.accounts;
+    if (!first || !paused.has(first)) continue;
+    for (const name of rest) {
+      if (paused.has(name)) continue;
+      const runs = assistant.runs_today.find((row) => row.account === name);
+      if ((runs && runs.count > runs.failed) || assistant.working_count > 0) return name;
+    }
+  }
+  return null;
+}
+
+export function aliveState(input: { status: S["Status"]; restartPhase: string }): { kind: AliveKind; tone: AliveTone; account?: string } {
   const { status } = input;
   if (status.ai.state === "failing") return { kind: "failing", tone: "bad" };
   if (status.assistant.last_run_failed) return { kind: "run_failed", tone: "bad" };
@@ -83,7 +98,11 @@ export function aliveState(input: { status: S["Status"]; restartPhase: string })
   if (input.restartPhase === "waiting") return { kind: "restarting", tone: "warn" };
   if (input.restartPhase === "asking" || status.restart_needed) return { kind: "restart", tone: "warn" };
   if (status.assistant.loop_restarted_at) return { kind: "loop_restarted", tone: "warn" };
-  if (status.assistant.paused.length) return { kind: "paused", tone: "warn" };
+  const through = carryingThrough(status.assistant);
+  if (through) return { kind: "carrying", tone: "ok", account: through };
+  const names = new Set(status.assistant.chains.flatMap((chain) => chain.accounts));
+  const held = names.size === 0 ? status.assistant.paused : status.assistant.paused.filter((item) => names.has(item.account));
+  if (held.length) return { kind: "paused", tone: "warn" };
   if (status.ai.state === "not_set_up") return { kind: "not_set_up", tone: "warn" };
   // A practice assistant, or settings changed since the last test: the popover says it needs a look, so the dot does too.
   if (status.ai.state === "stand_in") return { kind: "stand_in", tone: "warn" };

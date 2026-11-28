@@ -156,6 +156,18 @@ def test_the_pause_is_kept_on_disk_so_a_new_process_still_honors_it(env):
     assert Pauses(pauses_path(store), clock).active() == {}
 
 
+def test_a_fallback_that_names_the_account_already_in_use_is_tried_once(env):
+    """A chain that lists the account in use again is not a second account, so a failure is not tried twice."""
+    _, cfg, store, clock = env
+    account = account_of(cfg)
+    cfg.ai.tiers["routine"].fallback = [cfg.ai.tiers["routine"].use]
+    provider = Scripted(AiError("provider_down", "down"), ANSWER)
+    router = Router(cfg, store, env={}, now=clock, adapter_factory=adapters_by_account(cfg, {account: provider}))
+    with pytest.raises(AiError) as stopped:
+        router.call(TASK, request_id="REQ-1")
+    assert stopped.value.kind == "provider_down" and provider.calls == 1
+
+
 def test_a_fallback_account_takes_the_work_while_the_first_is_paused(env):
     _, cfg, store, clock = env
     first = account_of(cfg)
@@ -246,6 +258,135 @@ def test_waiting_requests_resume_by_themselves_at_the_reset_without_anyone_press
     assert worker.run_pending() == 2
     assert [data(env, r)["state"] for r in (first, second)] == ["review", "review"]
     assert all(data(env, r)["cause"] is None for r in (first, second))
+
+
+def _worker_for(env, cfg, answers):
+    """A worker whose router tells the named accounts apart, on the test's clock."""
+    ws, _, store, clock = env
+    factory = adapters_by_account(cfg, answers)
+    return Worker(
+        ws,
+        store,
+        cfg,
+        Events(),
+        router_factory=lambda: Router(cfg, store, env={}, now=clock, sleep=lambda _s: None, adapter_factory=factory),
+        now=clock,
+    )
+
+
+def test_a_backup_added_after_credit_runs_out_takes_the_waiting_work(env):
+    """The account in use runs out of credit and the work parks. A backup that can see the material, added after
+    that, takes the same request with no restart and no manual retry."""
+    from engine.worker import release_paused
+
+    _ws, cfg, store, _clock = env
+    first = account_of(cfg)
+    cfg.ai.providers["second"] = cfg.ai.providers[first].model_copy(
+        update={"accepted_unchecked": True, "allowed_data": ["open", "internal", "restricted"]}
+    )
+    primary, backup = Scripted(quota(None)), Scripted(ANSWER)
+    worker = _worker_for(env, cfg, {first: primary, "second": backup})
+    request = hand(env)
+    worker.run_pending()
+    parked = data(env, request)
+    assert parked["state"] == "queued" and parked["cause"]["kind"] == "paused"
+    assert backup.calls == 0
+    cfg.ai.tiers["routine"].fallback = ["second/default"]
+    assert release_paused(store) == 1
+    assert worker.run_pending() >= 1
+    assert backup.calls == 1 and primary.calls >= 2
+    assert data(env, request)["state"] == "review"
+
+
+def test_a_backup_saved_after_credit_runs_out_is_taken_in_and_does_the_waiting_work(env):
+    """The account in use runs out of credit first. A backup that can see the work and do what it asks, saved after
+    that, is read from the file and the waiting request runs on it. Nothing here widens what an account may see."""
+    from engine.config.yaml_edit import set_key
+
+    ws, cfg, store, clock = env
+    first = account_of(cfg)
+    primary, backup = Scripted(quota(None)), Scripted(ANSWER)
+    answers = {first: primary, "second": backup}
+
+    class Adapter:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def run(self, task, _model):
+            account = next(name for name, provider in cfg.ai.providers.items() if provider is self.settings)
+            return AiResult(text=answers[account](task), model_served="served", seconds=0.0)
+
+    worker = Worker(
+        ws,
+        store,
+        cfg,
+        Events(),
+        router_factory=lambda: Router(
+            cfg,
+            store,
+            env={},
+            now=clock,
+            sleep=lambda _s: None,
+            adapter_factory=lambda _name, settings, _secret: Adapter(settings),
+        ),
+        now=clock,
+    )
+    request = hand(env)
+    worker.run_pending()
+    parked = data(env, request)
+    assert parked["state"] == "queued" and parked["cause"]["kind"] == "paused"
+    assert backup.calls == 0
+    key = cfg.ai.tiers["routine"].use.partition("/")[2]
+    path = ws.config_dir / "ai.yaml"
+    text = set_key(
+        path.read_text(encoding="utf-8"),
+        ["providers", "second"],
+        {
+            "adapter": "stub",
+            "models": {"default": "scripted"},
+            "allowed_data": ["open", "internal", "restricted"],
+            "accepted_unchecked": True,
+            "image_models": [key],
+            "transcribe_models": [key],
+        },
+    )
+    path.write_text(set_key(text, ["tiers", "routine", "fallback"], [f"second/{key}"]), encoding="utf-8")
+    assert worker.apply_live() is True
+    from engine.ai.backup_cover import backup_limits
+
+    assert backup_limits(cfg, "second") == []
+    assert worker.run_pending() >= 1
+    assert backup.calls == 1 and primary.calls >= 2
+    assert data(env, request)["state"] == "review"
+
+
+def test_an_open_only_backup_is_not_used_for_work_it_cannot_see(env):
+    """A backup allowed only open material is not called for internal work. The wait says so, and where to allow it,
+    with no date."""
+    from engine.worker import release_paused
+
+    ws, cfg, store, clock = env
+    first = account_of(cfg)
+    cfg.ai.providers["second"] = cfg.ai.providers[first].model_copy(
+        update={"accepted_unchecked": True, "allowed_data": ["open"]}
+    )
+    primary, backup = Scripted(quota(None)), Scripted(ANSWER)
+    worker = _worker_for(env, cfg, {first: primary, "second": backup})
+    request = hand(env)
+    worker.run_pending()
+    calls_before = primary.calls
+    cfg.ai.tiers["routine"].fallback = ["second/default"]
+    release_paused(store)
+    worker.run_pending()
+    waiting = data(env, request)
+    assert backup.calls == 0 and primary.calls > calls_before
+    assert waiting["state"] == "queued" and waiting["cause"]["kind"] == "paused"
+    assert "isn't allowed to see this work" in waiting["waiting"]
+    assert "Settings" in waiting["waiting"] and "work mail and notes" in waiting["waiting"]
+    assert "9999" not in waiting["waiting"]
+    [line] = [item for item in queue(ws, store, cfg, clock()) if item.kind == "paused"]
+    assert "isn't allowed to see this work" in line.waiting
+    assert "work mail and notes" in line.waiting and "9999" not in (line.waiting or "")
 
 
 def test_changing_the_accounts_lets_waiting_requests_try_the_new_setup_at_once(env):

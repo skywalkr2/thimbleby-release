@@ -119,6 +119,13 @@ test("an account out of credit says so and what to do, with no reset time", asyn
   expect(row.textContent).not.toMatch(/9999|Jan/);
 });
 
+test("a no-reset instant shifted into the previous year is still credit, never a calendar date", async () => {
+  show([paused({ count: 8, until: "9998-12-31T19:00:00-05:00" })]);
+  const row = await screen.findByRole("region", { name: "Paused account" });
+  expect(row).toHaveTextContent("main is out of credit or at its plan's limit. 8 tasks are waiting.");
+  expect(row.textContent).not.toMatch(/Dec|31|9998|9999/);
+});
+
 test("a reset on another day names the day with the time, and one waiting request is singular", async () => {
   show([paused({ count: 1, until: `${addDays(localDate(new Date()), 1)}T08:05:00-05:00` })]);
   const row = await screen.findByRole("region", { name: "Paused account" });

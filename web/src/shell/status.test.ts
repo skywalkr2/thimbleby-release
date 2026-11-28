@@ -83,6 +83,19 @@ test("the assistant's line is amber for the states that hold its work up", () =>
   expect(alive({ ai: { state: "not_set_up", detail: null } })).toEqual({ kind: "not_set_up", tone: "warn" });
 });
 
+test("a pause on an account outside the chain is not a warning, and a later account that is answering is working through", () => {
+  const paused = [{ account: "old", until: "2026-10-14T11:00:00+00:00" }];
+  expect(alive({}, "idle", { chains: [{ tier: "routine", accounts: ["main"] }], paused })).toEqual({ kind: "fine", tone: "ok" });
+  const carrying = {
+    chains: [{ tier: "routine", accounts: ["main", "spare"] }],
+    paused: [{ account: "main", until: "9999-01-01T00:00:00+00:00" }],
+    runs_today: [{ account: "spare", count: 1, failed: 0 }],
+  };
+  expect(alive({}, "idle", carrying)).toEqual({ kind: "carrying", tone: "ok", account: "spare" });
+  expect(alive({}, "idle", { ...carrying, runs_today: [], working_count: 1 })).toEqual({ kind: "carrying", tone: "ok", account: "spare" });
+  expect(alive({ ai: { state: "failing", detail: null } }, "idle", carrying)).toEqual({ kind: "failing", tone: "bad" });
+});
+
 test("the assistant's line is red when its account or its last run fails, ahead of the amber states", () => {
   expect(alive({ ai: { state: "failing", detail: null } })).toEqual({ kind: "failing", tone: "bad" });
   expect(alive({ network_wait: { count: 1, since: "2026-10-14T09:00:00" } }, "idle", { last_run_failed: true })).toEqual({ kind: "run_failed", tone: "bad" });

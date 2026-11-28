@@ -54,6 +54,7 @@ from api.schemas import (
     AiWorkKindView,
     BackupFolderAdd,
     BackupFolderRemove,
+    BackupLimitView,
     BillingChange,
     BillingKeyChoice,
     BillingKeysRequest,
@@ -1700,6 +1701,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
         from engine.ai import check_cost, cost_report
         from engine.ai.account_state import AccountState, account_states
+        from engine.ai.backup_cover import backup_limits as cover_limits
         from engine.ai.catalog import Catalogs
         from engine.secrets import SecretError, describe_secret, resolve_secret
         from engine.today import zone
@@ -1737,7 +1739,18 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     backup_for=[
                         t
                         for t, tier in ai.tiers.items()
-                        if "/" not in t and any(f.split("/", 1)[0] == name for f in tier.fallback)
+                        if "/" not in t
+                        and (tier.use or "").split("/", 1)[0] != name
+                        and any(f.split("/", 1)[0] == name for f in tier.fallback)
+                    ],
+                    backup_limits=[
+                        BackupLimitView(tier=tier, why=why)
+                        for tier, why in cover_limits(
+                            current(),
+                            name,
+                            checked_for=now_state.checked_for,
+                            check_failed_for=now_state.check_failed_for,
+                        )
                     ],
                     splits_work=_splits_work(ai, name) or None,
                     has_key=bool(p.auth),
@@ -2062,10 +2075,18 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         body = body or AiMeasureIn()
         now, plan = measure_plan(account, body.model)
         if not plan.cases:
-            raise HTTPException(
-                status_code=409,
-                detail="Nothing to measure: this account isn't allowed to see the material of any case.",
-            )
+            if plan.skipped:
+                if plan.level == "open":
+                    seen = "this account can only see open material, and every skill case is work material"
+                else:
+                    seen = "this account isn't allowed to see the material of any case"
+                detail = (
+                    f"Nothing to measure: {seen}. In Settings, on this account, allow it to read your work mail "
+                    "and notes, then check skills again."
+                )
+            else:
+                detail = "Nothing to measure: there are no skill cases to run."
+            raise HTTPException(status_code=409, detail=detail)
         budgets = now.ai.budgets
         reached = measure.limit_reached(store, now)
         if reached == measure.LIMIT_MONTH:
@@ -2512,6 +2533,15 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 kept = [other for other in settings.fallback if other.split("/", 1)[0] != name]
                 if kept != list(settings.fallback):
                     changes[f"ai.tiers.{tier}.fallback"] = kept
+        # The account doing a tier's work is not a backup for it.
+        for tier in body.use:
+            settings = tiers.get(tier)
+            if settings is None:
+                continue
+            chain = list(changes.get(f"ai.tiers.{tier}.fallback", settings.fallback))
+            kept = [other for other in chain if other.split("/", 1)[0] != name]
+            if kept != chain:
+                changes[f"ai.tiers.{tier}.fallback"] = kept
         if not changes and not reset:
             raise HTTPException(status_code=400, detail="Nothing to change.")
         return changes, reset, pending
@@ -2537,6 +2567,8 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         checking = check and after.dispatch.knowledge.check_on_switch
         if found:
             switch_check.begin(store, found, done.changes, check=checking)
+        # Who takes the work may have changed: wake anything waiting on the previous account now.
+        worker.poke()
         return saved(done), bool(found) and checking
 
     @r.post("/ai/accounts/{name}")

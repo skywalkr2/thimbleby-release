@@ -5756,6 +5756,17 @@ class EndpointView(BaseModel):
     )
 
 
+class BackupLimitView(BaseModel):
+    """Why an account set as a backup does not cover one kind of work. Nothing here changes what it may see."""
+
+    tier: str = Field(description="The kind of work it is set to take over and does not cover.")
+    why: Literal["data", "unchecked", "content", "pictures", "voice"] = Field(
+        description="data: it cannot see ordinary work (mail, notes and the like). unchecked: it has not passed its "
+        "check for that work and was not accepted without one, or the last check failed. content: it does not take "
+        "every kind of material. pictures: it cannot read a picture. voice: it cannot turn a voice note into text."
+    )
+
+
 class AiAccountView(BaseModel):
     """An AI account in the settings, for the screens: never its key."""
 
@@ -5769,6 +5780,11 @@ class AiAccountView(BaseModel):
     models: dict[str, str]
     used_for: list[str] = Field(description="The tiers whose main account it is.")
     backup_for: list[str] = Field(default_factory=list, description="The tiers it stands in for as a backup.")
+    backup_limits: list[BackupLimitView] = Field(
+        default_factory=list,
+        description="Why this account does not cover a kind of work it is set to take over. Empty when every kind it "
+        "backs up is covered, or when it backs up none. A configured account can still be listed in `backup_for`.",
+    )
     splits_work: bool | None = Field(
         None,
         description="Its quick, everyday jobs and its harder jobs (learning from corrections) are on "

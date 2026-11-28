@@ -23,7 +23,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -109,6 +109,31 @@ def plain(text: str) -> str:
 
 #: What a command line or a typed-out tool call has before an argument, and a printed answer never has.
 log = logging.getLogger(__name__)
+
+
+def resolve_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
+    """The absolute path of a program. A path that is already a file is kept. A bare name is looked up on `env`'s
+    PATH, then in the usual install folders. None when it is not there. The person's shell path is never read."""
+    if not name:
+        return None
+    if "/" in name or "\\" in name:
+        return str(Path(name)) if Path(name).is_file() else None
+    source = os.environ if env is None else env
+    found = shutil.which(name, path=source.get("PATH"))
+    if found:
+        return found
+    home = Path(source.get("HOME") or source.get("USERPROFILE") or str(Path.home()))
+    folders = [home / ".local" / "bin", Path("/usr/local/bin"), Path("/opt/homebrew/bin")]
+    local = source.get("LOCALAPPDATA")
+    if local:
+        folders.append(Path(local) / "Programs")
+    extensions = ("", ".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
+    for folder in folders:
+        for extension in extensions:
+            candidate = folder / f"{name}{extension}"
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def _text(value: Any) -> str:
@@ -207,9 +232,15 @@ class CliAgentAdapter:
             args += [part.replace("{effort}", effort) for part in self.agent.effort_option]
         if system and self.agent.system_option:
             args += [part.replace("{system}", str(system_file)) for part in self.agent.system_option]
-        if shutil.which(args[0], path=self._env(home).get("PATH")) is None and not Path(args[0]).is_file():
-            raise AiError("provider_down", f"the agent program {args[0]} isn't installed on this computer", sent=False)
         env = self._env(home)
+        # The restricted path first, then the usual install folders of the person running the app. The program still
+        # sees only the restricted environment.
+        lookup = dict(os.environ)
+        lookup["PATH"] = env.get("PATH", "")
+        resolved = resolve_program(args[0], lookup)
+        if resolved is None:
+            raise AiError("provider_down", f"the agent program {args[0]} isn't installed on this computer", sent=False)
+        args[0] = resolved
         if self.agent.max_output_env and max_output:
             env[self.agent.max_output_env] = str(max_output)
         started = time.monotonic()

@@ -130,6 +130,8 @@ test("a report that is off offers to be set up and shows no table", async () => 
   renderApp(<AccountCosts account={account({ cost_report_hours: 0, billing_key_state: "none", billing_key_id: null })} local />);
   expect(await screen.findByRole("button", { name: "Read what Main account charged" })).toBeInTheDocument();
   expect(screen.queryByRole("table")).toBeNull();
+  expect(document.body.textContent).not.toContain("{app}");
+  expect(screen.getByText(/doesn't ask this service what it charged/)).toBeInTheDocument();
 });
 
 test("setting it up: the cursor is in the key field, the keys are picked from a list, and what is saved is the key, the pick and the hours", async () => {

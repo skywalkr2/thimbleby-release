@@ -33,9 +33,16 @@ def served(tmp_path):
         yield client, app.state.store, main
 
 
-def add_run(store, provider: str, when: datetime, outcome: str = "ok", error_kind: str | None = None) -> None:
+def add_run(
+    store,
+    provider: str,
+    when: datetime,
+    outcome: str = "ok",
+    error_kind: str | None = None,
+    task: str = "notes",
+) -> None:
     run = {
-        "task": "notes",
+        "task": task,
         "provider": provider,
         "model": "m",
         "tier": "routine",
@@ -75,6 +82,30 @@ def test_todays_runs_count_by_account_and_the_last_run_is_on_the_persons_clock(s
     assert last.utcoffset() == timedelta(hours=9)
     assert abs(last - (now - timedelta(seconds=1))) < timedelta(seconds=1)
     assert alive["last_run_failed"] is True
+
+
+def test_an_error_on_an_account_not_taking_the_work_does_not_fail_the_assistant(served):
+    """The newest reached run can be an old account. The assistant fails only on an account still in a chain."""
+    client, store, main = served
+    now = datetime.now(UTC)
+    add_run(store, main, now - timedelta(seconds=2))
+    add_run(store, "retired", now - timedelta(seconds=1), outcome="error", error_kind="quota")
+    alive = assistant(client)
+    assert alive["last_run_failed"] is False
+    last = datetime.fromisoformat(alive["last_run_at"])
+    assert abs(last - (now - timedelta(seconds=1))) < timedelta(seconds=2)
+
+
+def test_a_check_or_a_measurement_does_not_by_itself_fail_the_assistant(served):
+    client, store, main = served
+    now = datetime.now(UTC)
+    add_run(store, main, now - timedelta(seconds=2))
+    add_run(store, main, now - timedelta(seconds=1), outcome="error", error_kind="quota", task="measurement")
+    add_run(store, "second", now, outcome="error", error_kind="other", task="account_check")
+    alive = assistant(client)
+    assert alive["last_run_failed"] is False
+    last = datetime.fromisoformat(alive["last_run_at"])
+    assert abs(last - now) < timedelta(seconds=2)
 
 
 def test_an_old_last_run_is_still_the_last_run_but_not_a_run_today(served):

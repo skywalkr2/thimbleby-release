@@ -154,11 +154,53 @@ def when_text(cfg: Any, until: datetime, now: datetime) -> str:
     return f"{local.strftime(cfg.language.messages.date_format)} at {clock}"
 
 
-def waiting_text(cfg: Any, account: str, until: datetime, now: datetime) -> str:
-    """What work waits on while an account's limit is not yet reset."""
+#: The same order the router uses. Kept here so this module does not import the router.
+_LEVELS = ("open", "internal", "restricted")
+
+
+def backups_not_allowed(cfg: Any, account: str, data_level: str = "internal") -> list[str]:
+    """Accounts in a chain with `account`, other than `account`, that cannot see material at `data_level`."""
+    if data_level not in _LEVELS:
+        return []
+    need = _LEVELS.index(data_level)
+    found: list[str] = []
+    for settings in getattr(getattr(cfg, "ai", None), "tiers", {}).values():
+        refs = [settings.use, *settings.fallback] if settings.use else list(settings.fallback)
+        names: list[str] = []
+        for ref in refs:
+            name = str(ref).partition("/")[0]
+            if name and name not in names:
+                names.append(name)
+        if account not in names:
+            continue
+        for name in names:
+            if name == account or name in found:
+                continue
+            provider = cfg.ai.providers.get(name)
+            if provider is None:
+                continue
+            allowed = [level for level in provider.allowed_data if level in _LEVELS]
+            ceiling = max((_LEVELS.index(level) for level in allowed), default=-1)
+            if need > ceiling:
+                found.append(name)
+    return found
+
+
+def waiting_text(cfg: Any, account: str, until: datetime, now: datetime, data_level: str = "internal") -> str:
+    """What work waits on while an account's limit is not yet reset. A backup that cannot see this material is named."""
     if no_reset(until):
-        return (
+        text = (
             f"Waiting for {account}: the service says it is out of credit or at its plan's limit. Add credit, then "
             "check the account under AI accounts, or add another account; the waiting work goes on by itself"
         )
-    return f"Waiting for {account}'s limit to reset at {when_text(cfg, until, now)}"
+    else:
+        text = f"Waiting for {account}'s limit to reset at {when_text(cfg, until, now)}"
+    blocked = backups_not_allowed(cfg, account, data_level)
+    if not blocked:
+        return text
+    named = " and ".join(blocked)
+    verb = "isn't" if len(blocked) == 1 else "aren't"
+    return (
+        f"{text} {named} {verb} allowed to see this work. In Settings, on that account, allow it to read your "
+        "work mail and notes"
+    )

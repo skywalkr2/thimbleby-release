@@ -321,7 +321,19 @@ def main(
     make_shell: Callable[..., Any] | None = None,
 ) -> int:
     """The frozen app's entry with no arguments (or with `--at-login`). Returns the exit code; a failure is shown in the
-    window and written to the logs folder."""
+    window and written to the logs folder. `--find-program NAME` prints where that program was found and exits before
+    any workspace starts."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--find-program"]:
+        from engine.ai.adapters.cli_agent import resolve_program
+
+        if len(args) != 2:
+            return 2
+        found = resolve_program(args[1], environ if environ is not None else os.environ)
+        if not found:
+            return 1
+        print(found)
+        return 0
     from engine import __version__, login_item
     from engine.appwindow_backends import make_shell as real_shell
     from engine.sides import words_sheet
@@ -335,7 +347,7 @@ def main(
         return 0
     system = platform.system()
     words = {k: str(v) for k, v in words_sheet().items() if k.startswith("desktop.")}
-    quiet = login_item.AT_LOGIN_FLAG in (sys.argv[1:] if argv is None else argv)
+    quiet = login_item.AT_LOGIN_FLAG in args
     shell = (make_shell or real_shell)(
         words,
         version=__version__,

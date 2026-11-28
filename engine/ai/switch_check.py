@@ -2,8 +2,8 @@
 
 Changing which account or model does a tier's work is exactly when learning and extraction can get worse without anyone
 noticing, so the person is offered a check with the switch: the golden cases and the plugins' own cases run on the new
-choice, with the estimate shown first. A pass keeps the switch. A failure is a line on Today with Switch back, which
-restores what the tier had before, and Keep it.
+choice, with the estimate shown first. A pass keeps the switch. A finished check below the minimum is a line on Today
+with Switch back, which restores what the tier had before, and Keep it. A check that cannot run is not that line.
 
 What is kept lives on this computer, in the workspace's private folder: for each switched tier, the choice before and
 after, what Switch back writes, and how the check went. Nothing here is a setting.
@@ -24,6 +24,8 @@ from engine.state_file import changing, write_whole
 
 STATE_FILE = "ai-switches.json"
 CHECKING, PASSED, FAILED = "checking", "passed", "failed"
+#: A check that did not run to a score: nothing for the person to switch back over.
+SKIPPED = "skipped"
 #: A switch made on its own after a passed check (a newer model of the tier's family), waiting for the person's Keep or
 #: Switch back.
 MOVED = "moved"
@@ -134,7 +136,8 @@ def clear(store: Any, tier: str) -> dict[str, Any] | None:
 
 
 def failed(store: Any) -> dict[str, dict[str, Any]]:
-    """The tiers whose check didn't pass and that the person hasn't decided about."""
+    """The tiers whose finished check found problems and that the person hasn't decided about. A check that did not
+    finish is not one of them."""
     return {tier: entry for tier, entry in read(store).items() if entry.get("state") == FAILED}
 
 
@@ -275,17 +278,30 @@ def estimate(
     return price + price / count * PAIR_CALLS * pairs, count + pairs
 
 
+def _visible(ws: Any, level: str | None) -> int:
+    """How many cases, plugin cases, pairs and scenarios an account at `level` may see. None sees none."""
+    from engine.evaluate import load_cases, load_pack_cases
+    from engine.pairs import load_pairs, load_scenarios
+    from engine.skills import within_level
+
+    if level is None:
+        return 0
+    template = _template()
+    items = [*load_cases(template), *load_pack_cases(ws.root), *load_pairs(template), *load_scenarios(template)]
+    return sum(within_level(item, level) for item in items)
+
+
 def judge(ws: Any, cfg: Config, report: Any) -> dict[str, Any]:
     """The verdict on a report of a check: passed when the score reaches the configured one, failed with the names of
-    the cases that didn't come out right, or failed as unfinished when nothing could run."""
+    the cases that didn't come out right, or skipped when nothing could run. A skip is not a failed score."""
     called = titles(ws)
     ran = [r for r in report.results if not r.not_run]
     if getattr(report, "stopped_by", None):
-        # A spending limit cut the check short: what ran is no verdict, so it is never a pass.
-        return {"state": FAILED, "failed": [], "unfinished": True, "why": report.stopped_by}
+        # A spending limit cut the check short: what ran is no verdict, so it is never a pass and not a failed score.
+        return {"state": SKIPPED, "failed": [], "unfinished": True, "why": report.stopped_by}
     names = [called.get(c, c) for c in report.cases() if any(not r.passed for r in ran if r.case == c)]
     if not ran:
-        return {"state": FAILED, "failed": [], "unfinished": True}
+        return {"state": SKIPPED, "failed": [], "unfinished": True}
     if report.pass_rate() >= cfg.ai.evaluation.min_score:
         return {"state": PASSED, "failed": [], "unfinished": False}
     return {"state": FAILED, "failed": names, "unfinished": False}
@@ -298,8 +314,10 @@ def run_waiting(
     evaluator: Callable[[str, Config, Any, Mapping[str, str]], Any] | None = None,
 ) -> list[str]:
     """Run every check still waiting and keep its verdict. A check that passes the configured score keeps the switch
-    and leaves nothing for the person; one that doesn't, or that can't finish, is kept as failed for Today. Returns the
-    tiers that were checked."""
+    and leaves nothing for the person. One that finishes below the minimum is kept as failed for Today. One that
+    cannot run, including one whose account can see none of the cases, is kept as skipped and is not a failed score.
+    Returns the tiers that were checked."""
+    import inspect
 
     env = os.environ if env is None else env
     run = evaluator or evaluate_on
@@ -310,12 +328,28 @@ def run_waiting(
             continue
         try:
             cfg = load_config(ws.config_dir, env=dict(env))
-            from engine.ai.measure import metered
+            from engine.ai.measure import metered, most_private
 
-            # A check spends the person's own money, so it counts toward their limits like any run.
-            verdict = judge(ws, cfg, metered(run, store, cfg)(entry["after"], cfg, ws, env))
-        except Exception:  # a check that can't run is shown as one that didn't finish, never as a pass
-            verdict = {"state": FAILED, "failed": [], "unfinished": True}
+            account = str(entry["after"]).partition("/")[0]
+            level = most_private(cfg, account)
+            if _visible(ws, level) == 0:
+                # The same ceiling as the work. Nothing it may see is not a score, and nothing is sent.
+                verdict = {"state": SKIPPED, "failed": [], "unfinished": True, "why": "not_allowed"}
+            else:
+                wrapped = metered(run, store, cfg)
+                try:
+                    takes_level = "most_private" in inspect.signature(run).parameters
+                except (TypeError, ValueError):
+                    takes_level = False
+                # A check spends the person's own money, so it counts toward their limits like any run.
+                report = (
+                    wrapped(entry["after"], cfg, ws, env, most_private=level)
+                    if takes_level
+                    else wrapped(entry["after"], cfg, ws, env)
+                )
+                verdict = judge(ws, cfg, report)
+        except Exception:  # a check that can't run is not a pass and not a failed score
+            verdict = {"state": SKIPPED, "failed": [], "unfinished": True}
         with changing(path_of(store)):
             data = read(store)
             current = data.get(tier)
