@@ -749,3 +749,19 @@ def test_the_linux_proofs_stand_in_window_carries_the_script_folder_the_freeze_r
     assert (stand_in / "__init__.py").is_file()
     assert any(p.is_file() for p in (stand_in / "js").rglob("*"))
     assert "window library's script files" in (REPO / "deploy/desktop/build_support/freeze_common.py").read_text()
+
+
+def test_the_update_check_waits_for_the_hand_over_to_remove_the_old_copy_and_still_fails_when_it_stays(tmp_path):
+    """The hand-over removes the old copy only after the new version says it runs, retrying for up to a minute while
+    the old program's files are let go; the check waits past that window, and judges what is left after it."""
+    import update_check
+
+    place = tmp_path / "installed"
+    (place / "Thimbleby").mkdir(parents=True)
+    (place / "Thimbleby.old").mkdir()
+    (place / "Thimbleby.new").mkdir()
+    assert {p.name for p in update_check.working_copies(place)} == {"Thimbleby.old", "Thimbleby.new"}
+    assert update_check.REMOVE_SECONDS > 60
+    source = (BUILD / "update_check.py").read_text()
+    wait = source.index("for _ in range(REMOVE_SECONDS):")
+    assert wait < source.index('raise SystemExit(f"The update left its working copies behind: {left}")')

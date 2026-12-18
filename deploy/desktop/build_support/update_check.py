@@ -51,6 +51,13 @@ EARLIER_VERSION = "0.0.1"
 OFFER_SECONDS = 300
 UPDATE_SECONDS = 900
 LOCAL = "http://127.0.0.1"
+# The hand-over script tries to remove the old copy for up to 60 seconds; the check waits a little longer than that.
+REMOVE_SECONDS = 75
+
+
+def working_copies(place: Path) -> list[Path]:
+    """The update's own leftovers beside the installed app: the old copy and a half-placed new one."""
+    return [p for p in place.iterdir() if re.search(r"\.old$|\.new$", p.name)]
 
 
 def make_older(app: Path) -> str:
@@ -419,7 +426,14 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
         now_pids = running_pids(system)
         if not now_pids or set(now_pids) & set(old_pids):
             raise SystemExit(f"The running program did not change: before {old_pids}, now {now_pids}")
-        left = [p for p in place.iterdir() if re.search(r"\.old$|\.new$", p.name)]
+        # The hand-over removes its working copies only once the new version has said it runs, and on Windows it
+        # retries for up to a minute while the old program's files are let go; wait for that, then judge.
+        left = working_copies(place)
+        for _ in range(REMOVE_SECONDS):
+            if not left:
+                break
+            pause(1)
+            left = working_copies(place)
         if left:
             raise SystemExit(f"The update left its working copies behind: {left}")
         if marker(workspace) != "kept":
