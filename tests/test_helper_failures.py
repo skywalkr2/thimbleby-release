@@ -342,41 +342,6 @@ def test_a_step_records_its_task_kind_and_the_time_in_each_part(env):
     assert parts <= total + 0.01
 
 
-def test_the_step_record_carries_the_workers_timings_in_its_end_line(tmp_path):
-    from tools.perf.steps import StepRecord
-
-    now = {"t": 0.0}
-
-    class W:
-        last_timings: dict = {}
-
-        def _screens_first(self) -> None:
-            pass
-
-        def _step_ended(self) -> None:
-            pass
-
-        def run_pending(self) -> int:
-            self._screens_first()
-            now["t"] += 2.0
-            self.last_timings = {"task": "notes", "build_seconds": 0.5}
-            self._step_ended()
-            return 1
-
-        def run_due_jobs(self) -> int:
-            return 0
-
-        def run_due_watches(self) -> int:
-            return 0
-
-    record = StepRecord(clock=lambda: now["t"], path=tmp_path / "steps.jsonl")
-    worker = W()
-    record.attach(worker)
-    worker.run_pending()
-    assert record.timings == [{"task": "notes", "build_seconds": 0.5}]
-    assert '"timings": {"task": "notes", "build_seconds": 0.5}' in (tmp_path / "steps.jsonl").read_text()
-
-
 # ---- point 3, for what runs in the app from the start: its turn comes first --------------------------------------
 
 

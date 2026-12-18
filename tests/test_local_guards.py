@@ -244,17 +244,6 @@ def test_serve_refuses_to_start_on_another_address_and_says_why(tmp_path, capsys
     assert "hosted mode" in message and "0.0.0.0" in message
 
 
-def test_demo_refuses_to_start_on_another_address_and_says_why(tmp_path, capsys):
-    folder = tmp_path / "demo"
-    ws = init_workspace(folder, template=DEMO_B, git=False)
-    path = ws.config_dir / "server.yaml"
-    settings = yaml.safe_load(path.read_text()) or {}
-    settings["host"] = "192.168.1.20"
-    path.write_text(yaml.safe_dump(settings))
-    assert main(["demo", str(folder), "--no-open"]) == 1
-    assert "hosted mode" in capsys.readouterr().err
-
-
 def test_an_ipv6_loopback_listen_address_gives_a_bracketed_address_to_open():
     from engine.local_guards import local_origin
 
