@@ -14,7 +14,7 @@ import { copyMessage } from "../lib/copy";
 import { clockDay, day, isAfternoon, wallTime } from "../lib/dates";
 import { durationWords } from "../lib/duration";
 import { chooseFilters } from "../lib/open-items";
-import { onSide, useSideFilter } from "../lib/sides";
+import { onSide, setSideChoice, sideOfChoice, useSideFilter } from "../lib/sides";
 import type { View } from "../lib/views";
 import { useMoney } from "../lib/money";
 import { reveal } from "../lib/reveal";
@@ -23,6 +23,7 @@ import { useToasts } from "../lib/toasts";
 import { useQueue, useRailRows, useTodayCount, type QueueLine } from "../lib/today";
 import { shortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
+import { gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
 import { Button } from "../ui/Button";
 import { useLineTitle } from "./TodayQueue";
 import { RowMenu } from "./RowMenu";
@@ -93,8 +94,11 @@ export function useBriefClosings(): number {
 /** The days whose morning brief this window has already told the server it showed. */
 const shownBriefs = new Set<string>();
 
+/** The brief for the side picked on Today, asked of the server for that side alone: its own answer is kept under its own
+ * key, so an answer for another choice (even one that arrives late) is never drawn under this one. */
 export function useBrief(form: Form | null) {
-  return useQuery({ queryKey: ["brief", form], queryFn: () => api.brief(form ?? undefined) });
+  const side = sideOfChoice(useSideFilter().choice);
+  return useQuery({ queryKey: ["brief", form, side ?? "all"], queryFn: () => api.brief(form ?? undefined, side ?? undefined) });
 }
 
 /** Whether Today's Briefing card has anything to draw: a form is due, it was not closed for the day, and it is not a quiet day
@@ -104,7 +108,31 @@ export function hasBrief(data: Brief | undefined, workspace: string): boolean {
   return briefHasContent(data);
 }
 
-const briefHasContent = (data: Brief) => !data.quiet || !!data.message || !!data.goals || data.sections.length > 0;
+// A brief that is still preparing is drawn even with nothing in it (a quiet card would read as "nothing happened" while a source is behind),
+// and so is a morning brief that is verifiably quiet, which says so and on what it rests.
+const briefHasContent = (data: Brief) =>
+  !data.quiet || !!data.message || !!data.goals || data.sections.length > 0 || data.coverage?.state === "preparing" || (data.form === "morning" && verifiedQuiet(data.coverage));
+
+/** The day in one sentence, from the brief: its first changed line with the consequence that follows from it; on a day with
+ * nothing changed, the next meeting to prepare for; on a verified quiet day, that it is quiet and what that rests on. While a
+ * source is behind, `gap` says so. Either is empty when there is nothing to say. */
+export function daySentence(data: Brief, words: (line: Line) => string, t: T): { lead: string; gap: string } {
+  const bare = (line: Line) => words(line).replace(/[.!]+$/, "");
+  const first = data.sections.find((s) => s.key === "changed")?.lines[0];
+  const prepare = data.sections.find((s) => s.key === "prepare")?.lines[0];
+  let lead = "";
+  if (first) {
+    const consequence = (first.related ?? []).find((r) => r.kind === "consequence");
+    lead = consequence ? t("brief.sentence.consequence", { what: bare(first), consequence: bare(consequence) }) : t("brief.sentence.changed", { what: bare(first) });
+  } else if (prepare) {
+    lead = t("brief.sentence.prepare", { what: bare(prepare) });
+  } else if (data.quiet && data.form === "morning" && verifiedQuiet(data.coverage)) {
+    lead = quietWords(data.coverage, t);
+  }
+  const names = gapNames(data.coverage);
+  const gap = data.coverage?.state !== "preparing" ? "" : names.length > 0 ? t("brief.sentence.gap", { sources: listOf(names) }) : t("brief.sentence.gap_new_mail");
+  return { lead, gap };
+}
 
 /** Whether the brief is due, has something in it and was closed for the day: the card then leaves a button to bring it back. */
 export function briefClosed(data: Brief | undefined, workspace: string): boolean {
@@ -125,6 +153,8 @@ function heading(key: string, t: T): string {
       return t("brief.section.today");
     case "changed":
       return t("brief.section.changed");
+    case "prepare":
+      return t("brief.section.prepare");
     case "risk":
       return t("brief.section.risk");
     case "yes":
@@ -168,6 +198,8 @@ function invitation(line: Line, t: T): string {
     case "restored":
       return t("brief.line.invitation.restored", vars);
     case "moved":
+      // A move within one day says the two times alone, in the person's own time format.
+      if (line.at && line.from_at && line.from_day && line.from_day === line.day) return t("brief.line.invitation.moved_same_day", { ...vars, from: clock(line.from_at) });
       return t(line.at ? "brief.line.invitation.moved_at" : "brief.line.invitation.moved", vars);
     case "now_timed":
       return t("brief.line.invitation.now_timed", vars);
@@ -187,7 +219,7 @@ function invitation(line: Line, t: T): string {
 }
 
 /** What a line says. A line that waits for the person's yes is titled as Today's own line is, so the two never disagree. */
-function useLineWords(): (line: Line, queue: QueueLine | undefined) => string {
+export function useLineWords(): (line: Line, queue: QueueLine | undefined) => string {
   const { t, tn } = useWords();
   const title = useLineTitle();
   return (line, queue) => lineWords(line, queue, t, tn, title);
@@ -274,6 +306,23 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
       return t("brief.line.chase_answer", { name, text });
     case "decision":
       return t("brief.line.decision", { text });
+    case "prepare":
+      return tn("brief.line.prepare", line.count ?? 0, { text, time: clock(line.at) });
+    case "commitment":
+      return t(line.change === "promised_by" ? "brief.line.commitment.promised_by" : "brief.line.commitment.promised_to", { name, text });
+    case "consequence": {
+      const other = shortTitle(line.other ?? "");
+      if (line.change === "passes") return t("brief.line.consequence.passes", { text, other, date });
+      if (line.change === "clash_cleared") return t("brief.line.consequence.clash_cleared", { text, other, time: clock(line.at) });
+      return t("brief.line.consequence.clash_made", { text, other, time: clock(line.at) });
+    }
+    case "doubted_claim":
+      return t("brief.line.doubted", { name: text, quote: line.detail ?? "" });
+    case "evidence": {
+      if (line.change === "closed_differently") return t("brief.line.evidence.closed_differently", { text });
+      if (line.change === "newer_fact") return t("brief.line.evidence.newer_fact", { text, date });
+      return line.day ? t("brief.line.evidence.moved", { text, date }) : t("brief.line.evidence.moved_off", { text });
+    }
     case "on_today": {
       // What Today already has a line for is counted here, never listed again.
       const n = line.count ?? 0;
@@ -349,6 +398,9 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
   const first = useRef<HTMLInputElement>(null);
   // What is proposed comes from to-dos, each on a side (or none, which shows under every choice); the person's own confirmed goals are theirs whole.
   const shown = goals.confirmed ? goals.goals : goals.proposed.filter((_, n) => onSide(goals.proposed_sides?.[n], filter.choice));
+  // Confirming or changing replaces the whole week's list, so it happens only where the whole list shows: under one side,
+  // or in a brief built for one side, the goals are read-only, with the way to All.
+  const readOnly = goals.editable === false || sideOfChoice(filter.choice) !== undefined;
   const id = useId();
   const keep = async (list: string[]) => {
     const kept = await act(
@@ -375,7 +427,21 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
   return (
     <div className={styles.block} data-block="goals">
       <h3 className={styles.sub}>{t("brief.goals.title")}</h3>
-      {editing ? (
+      {readOnly ? (
+        <>
+          {shown.length > 0 && (
+            <ol className={styles.goalList}>
+              {shown.map((g) => (
+                <li key={g}>{plainDates(g)}</li>
+              ))}
+            </ol>
+          )}
+          <p className="hint" data-goals-read-only>{t("brief.goals.side_only")}</p>
+          <div className={styles.actions}>
+            <Button onClick={() => setSideChoice("all")}>{t("brief.goals.show_all")}</Button>
+          </div>
+        </>
+      ) : editing ? (
         <form
           className={styles.form}
           onSubmit={(e) => {
@@ -465,8 +531,8 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
 }
 
 /** The message to whoever the person reports to: ask for it, see where it stands, read the draft, copy it. */
-function Message(props: { message: NonNullable<Brief["message"]> }) {
-  const { t } = useWords();
+export function Message(props: { message: NonNullable<Brief["message"]> }) {
+  const { t, tn } = useWords();
   const act = useAct();
   const money = useMoney();
   const { push } = useToasts();
@@ -509,6 +575,11 @@ function Message(props: { message: NonNullable<Brief["message"]> }) {
       body = (
         <>
           <p className="hint">{message.state === "draft" ? t("brief.message.draft") : t("brief.message.kept")}</p>
+          {message.state === "draft" && (message.left_out_goals ?? 0) > 0 && (
+            <p className="hint" data-left-out="">
+              {tn("brief.message.left_out", message.left_out_goals ?? 0)}
+            </p>
+          )}
           <p className={styles.message} data-message={message.state}>
             {message.text}
           </p>
@@ -535,7 +606,7 @@ function Message(props: { message: NonNullable<Brief["message"]> }) {
 }
 
 /** Asked once, when nobody is marked as someone the person reports to: who the weekly message is for, or nobody. */
-function WhoFor(props: { message: NonNullable<Brief["message"]> }) {
+export function WhoFor(props: { message: NonNullable<Brief["message"]> }) {
   const { t } = useWords();
   const act = useAct();
   const id = useId();
@@ -615,6 +686,7 @@ export function BriefCard(props: {
   // How many things need the person is Today's own count (the heading's), so the two never disagree.
   const needing = useTodayCount(filter.picked);
   const id = useId();
+  const words = useLineWords();
   const data = found.data;
   // The morning brief shown for the first time on a day is kept, so the next one covers everything since it; once a day, and nothing refetches on it.
   const shownDay = data?.form === "morning" ? `${props.workspace}:${data.day}` : null;
@@ -641,6 +713,7 @@ export function BriefCard(props: {
   const showWords = (f: Form) => (f === "morning" ? t("brief.show.morning") : f === "evening" ? t("brief.show.evening") : t("brief.show.monday"));
   const quiet = form === "morning" ? t("brief.quiet.morning") : form === "evening" ? t("brief.quiet.evening") : t("brief.quiet.monday");
   const isUnfolded = unfolded ?? (!narrow && form !== "morning");
+  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined), t);
   return (
     <section className={styles.card} aria-labelledby={`${id}-head`} data-brief={form} data-folded={!isUnfolded ? "" : undefined}>
       <div className={styles.head}>
@@ -693,6 +766,23 @@ export function BriefCard(props: {
           />
         </div>
       </div>
+      {!(narrow && !isUnfolded) && (sentence.lead || sentence.gap || props.onOpenView) && (
+        <div className={styles.dayline} data-brief-sentence="">
+          {sentence.lead && <p className={styles.sentence}>{sentence.lead}</p>}
+          {sentence.gap && (
+            <p className="hint" data-brief-gap="">
+              {sentence.gap}
+            </p>
+          )}
+          {props.onOpenView && (
+            <p className={styles.actions}>
+              <Button size="sm" onClick={() => props.onOpenView?.("briefing")}>
+                {t("briefing.read")}
+              </Button>
+            </p>
+          )}
+        </div>
+      )}
       {data.on_today > 0 && (
         <p className={styles.summary} data-brief-summary="">
           {tn("brief.on_today", data.on_today)}

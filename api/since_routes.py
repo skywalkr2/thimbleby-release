@@ -8,6 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from api.schemas import Ok, RecordRef, SinceEntryView, SinceSeen, SinceYesterdayView
+from api.scoped import read_scoped
 from engine import since_yesterday
 from engine.config import Config
 from engine.names import People
@@ -17,7 +18,7 @@ from engine.workspace import Workspace
 
 
 def build_since_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.get("/since-yesterday")
     def since() -> SinceYesterdayView:

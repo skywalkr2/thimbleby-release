@@ -198,6 +198,6 @@ def test_this_build_and_both_made_up_workspaces_carry_no_key_of_their_own():
 
     facts = yaml.safe_load((REPO / "catalog" / "product.yaml").read_text())
     assert "release_key" in facts
-    for demo in ("demo-a", "demo-b"):
-        settings = yaml.safe_load((REPO / "workspaces" / demo / "config" / "updates.yaml").read_text())
+    for demo in ("made-up-a", "made-up-b"):
+        settings = yaml.safe_load((REPO / "tests" / "workspaces" / demo / "config" / "updates.yaml").read_text())
         assert settings["trusted_keys"] == []

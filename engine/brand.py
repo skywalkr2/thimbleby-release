@@ -9,7 +9,9 @@ file that is not there, or not a picture, is refused with its reason in plain wo
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import threading
 from pathlib import Path
 
 #: The kinds of picture the screen shows, by the ending a stored file carries.
@@ -71,7 +73,7 @@ def save_logo(config_dir: Path, data: bytes, max_kb: int) -> str:
     config_dir.mkdir(parents=True, exist_ok=True)
     target = config_dir / name
     if not target.is_file():
-        temporary = target.with_suffix(target.suffix + ".saving")
+        temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.saving")
         temporary.write_bytes(data)
         temporary.replace(target)
     return name

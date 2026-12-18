@@ -38,6 +38,42 @@ class IntakeError(Exception):
 class HandedIn:
     request: str
     source: str | None
+    pointed: dict | None = None  # the saved links and files the note pointed at, as the request keeps them
+
+
+def save_pasted(
+    ws: Workspace,
+    tx: Any,
+    pasted: str,
+    *,
+    now: datetime,
+    data_level: str | None = None,
+    limit: Any = None,
+    projects: list[str] | None = None,
+    title: str | None = None,
+) -> str:
+    """Save outside text as an input inside a transaction: its words are kept by their hash and the input is marked
+    untrusted. Returns the input's id."""
+    digest = hashlib.sha256(pasted.encode("utf-8")).hexdigest()
+    ws.sources_dir.mkdir(parents=True, exist_ok=True)
+    path = ws.sources_dir / f"{digest}.txt"
+    if not path.exists():
+        write_whole(path, pasted)
+    name = title or next((line.strip() for line in pasted.splitlines() if line.strip()), "Pasted content")[:120]
+    return tx.create(
+        "source",
+        {
+            "received_at": now.isoformat(),
+            "kind": "pasted",
+            "title": name,
+            "content_hash": digest,
+            "trust": "untrusted",
+            "sensitivity": data_level or "internal",
+            **({"projects": projects} if projects else {}),
+            **({"audience": limit} if limit else {}),
+        },
+        _PM,
+    ).id
 
 
 def hand_in(
@@ -63,27 +99,17 @@ def hand_in(
     if pasted:
         settings = cfg or ws.config()
         limit = audience.limit_of(pasted, language_words(settings.language, "limit_markings"), People(store, settings))
+    pointed = None
+    if note:
+        from engine import pointed_parts
+
+        found = pointed_parts.resolve(
+            ws, store, cfg or ws.config(), {"task": "notes", "origin": "pm", "note": note, "project": project}, note
+        )
+        pointed = found.as_record() if found.any else None
     with store.transaction() as tx:
         if pasted:
-            digest = hashlib.sha256(pasted.encode("utf-8")).hexdigest()
-            ws.sources_dir.mkdir(parents=True, exist_ok=True)
-            path = ws.sources_dir / f"{digest}.txt"
-            if not path.exists():
-                write_whole(path, pasted)
-            title = next((line.strip() for line in pasted.splitlines() if line.strip()), "Pasted content")[:120]
-            source_id = tx.create(
-                "source",
-                {
-                    "received_at": now.isoformat(),
-                    "kind": "pasted",
-                    "title": title,
-                    "content_hash": digest,
-                    "trust": "untrusted",
-                    "sensitivity": data_level or "internal",
-                    **({"audience": limit} if limit else {}),
-                },
-                _PM,
-            ).id
+            source_id = save_pasted(ws, tx, pasted, now=now, data_level=data_level, limit=limit)
         request = tx.create(
             "request",
             {
@@ -97,10 +123,11 @@ def hand_in(
                 **({"sensitivity": data_level} if data_level else {}),
                 **({"project": project} if project else {}),
                 **({"answers": answers} if answers else {}),
+                **({"pointed": pointed} if pointed else {}),
             },
             _PM,
         )
-    return HandedIn(request.id, source_id)
+    return HandedIn(request.id, source_id, pointed)
 
 
 def source_text(ws: Workspace, store: Store, source_id: str | None) -> str:
@@ -160,10 +187,34 @@ def _words(words: list[str]) -> str:
     return "|".join(re.escape(w) for w in words)
 
 
-def repeats_someone(text: str, speech: ReportedSpeech) -> bool:
+#: A line that starts with a name and a colon ("Name: words"), the name up to four words.
+_NAMED_LINE = re.compile(r"^[ \t]*([^\W\d_][\w'’.-]*(?:[ \t]+[^\W\d_][\w'’.-]*){0,3})[ \t]*:[ \t]+\S", re.MULTILINE)
+
+
+def saved_names(view: Any, cfg: Any) -> dict[str, str]:
+    """The names of the people saved here other than the person, as a pasted exchange writes them, each with the id of
+    the person it names: each full name, its first word, and each alias, folded. A name two people share keeps the
+    first."""
+    me = cfg.workspace.user.person
+    found: dict[str, str] = {}
+    for person in view.list("person"):
+        if person.id == me:
+            continue
+        full = " ".join(str(person.data.get("full_name") or "").split())
+        names = [full, full.split(" ")[0] if full else "", *(person.data.get("aliases") or [])]
+        for name in names:
+            if name:
+                found.setdefault(name.casefold(), person.id)
+    return found
+
+
+def repeats_someone(text: str, speech: ReportedSpeech, names: Mapping[str, str] | None = None) -> bool:
     """Whether a note repeats someone else's words: a speaker other than the person next to a word of speech (before
     it, or after a leading word such as "per"), a passage in quotation marks of at least the configured length, or a
-    chat pasted in. A speech word followed by a request to the person ("<name> asked me to ...") is not."""
+    chat pasted in: lines that match the chat patterns, or lines that start with the name of a saved person and a colon
+    ("Name: words", `names`, each name to the id of the person it names), from at least two people: two names of one
+    person are one speaker. A line such as "Note: call Sam" names nobody saved and never
+    counts. A speech word followed by a request to the person ("<name> asked me to ...") is not."""
     own = {w.casefold() for w in language_words(speech, "own_speakers")}
     verbs = language_words(speech, "verbs")
     if verbs:
@@ -181,7 +232,14 @@ def repeats_someone(text: str, speech: ReportedSpeech) -> bool:
         if len((quoted.group(1) or quoted.group(2)).split()) >= speech.quote_min_words:
             return True
     chat = [re.compile(p, re.MULTILINE) for p in language_words(speech, "chat_line_patterns")]
-    return sum(1 for p in chat for _ in p.finditer(text)) >= speech.chat_min_lines
+    if sum(1 for p in chat for _ in p.finditer(text)) >= speech.chat_min_lines:
+        return True
+    if names:
+        speakers = [m.group(1).casefold() for m in _NAMED_LINE.finditer(text)]
+        said = [names[s] for s in speakers if s in names and s not in own]
+        if len(said) >= speech.chat_min_lines and len(set(said)) >= 2:
+            return True
+    return False
 
 
 def note_as_input(
@@ -221,7 +279,9 @@ def note_as_input(
         project = None
     now = now or datetime.now(UTC)
     author = author if route in REPORTED_ROUTES else People(store, cfg).pm
-    reported = route in REPORTED_ROUTES or repeats_someone(note, cfg.language.reported_speech)
+    reported = route in REPORTED_ROUTES or repeats_someone(
+        note, cfg.language.reported_speech, saved_names(store.read(), cfg)
+    )
     digest = hashlib.sha256(note.encode("utf-8")).hexdigest()
     ws.sources_dir.mkdir(parents=True, exist_ok=True)
     path = ws.sources_dir / f"{digest}.txt"
@@ -330,7 +390,7 @@ def own_words_in(
         write_whole(path, words)
     ctx = WriteContext(actor="pm", trust="trusted", op=f"capture.{kind}")
     author = People(store, cfg).pm
-    reported = repeats_someone(words, cfg.language.reported_speech)
+    reported = repeats_someone(words, cfg.language.reported_speech, saved_names(store.read(), cfg))
     with store.transaction() as tx:
         source = tx.create(
             "source",

@@ -73,7 +73,7 @@ def test_unknown_or_malformed_names(name):
 
 def test_the_mapping_holds_every_default_windows_zone_as_one_zone_name():
     # The file was checked against the CLDR source it names when it was added; this keeps its shape.
-    assert len(MAPPING) == 139
+    assert len(MAPPING) >= 139  # a zone dropped from the file is lost; one added is not a fault
     assert all(isinstance(value, str) and len(value.split()) == 1 for value in MAPPING.values())
 
 

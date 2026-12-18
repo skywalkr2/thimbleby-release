@@ -39,7 +39,7 @@ test("a team's row has a menu that opens its page, and the columns can be chosen
   });
   renderApp(<Teams />);
   const table = await screen.findByRole("table", { name: "Teams" });
-  await user.click(within(table).getByRole("button", { name: /Kitchen/ }));
+  await user.click(within(table).getByRole("button", { name: /More actions for Kitchen/ }));
   expect(await screen.findByRole("menuitem", { name: "Open Kitchen's page" })).toBeInTheDocument();
   await user.keyboard("{Escape}");
   await user.click(within(table).getByRole("button", { name: "Choose columns" }));

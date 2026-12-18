@@ -31,23 +31,32 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from api.app import create_app
+from engine.ai.adapters import stand_in
 from engine.ai.adapters.stub import set_responder
 from engine.cleaning import normalize
 from engine.cli import KEEP_ALIVE, add_plugin
 from engine.config.yaml_edit import set_key
 from engine.evaluate import load_cases
-from engine.setup import keep_walkthrough, note_set_by_setup
+from engine.setup import keep_secret, keep_walkthrough, note_set_by_setup, secret_reference
 from engine.storage import WriteContext
 from engine.workspace import init_workspace
 from tests import e2e_costs
 from tests.conftest import DEMO_B, fixture_records
-from tests.e2e_just_me import seed_first_go, seed_just_me, the_person
+from tests.e2e_brief_scope import seed_brief_scope
+from tests.e2e_brief_scope import sources as brief_scope_sources
+from tests.e2e_drop_note import ACCOUNT as DROP_NOTE_ACCOUNT
+from tests.e2e_drop_note import SOURCE as DROP_NOTE_SOURCE
+from tests.e2e_drop_note import seed_drop_note
+from tests.e2e_evidence import seed_evidence
+from tests.e2e_just_me import seed_first_go, seed_just_me, seed_personal_evening, the_person
 from tests.e2e_many_sides import seed_many_sides
 from tests.e2e_meetings import seed_meetings
 from tests.e2e_quality import seed_found_promises
 from tests.e2e_review_r3 import seed_review_r3
 from tests.e2e_review_r4 import seed_review_r4
-from tests.e2e_sides import calendar_sources, seed_sides, seed_views
+from tests.e2e_sides import calendar_sources, seed_more_clashes, seed_sides, seed_views
+from tests.e2e_sides import names as side_names
+from tests.e2e_waiting import seed_waiting
 from tests.e2e_worst_case import ACCOUNTS, seed_worst_case, sign_in_in_background, start_services
 from tests.e2e_worst_case import seed_sides as seed_worst_sides
 from tests.roundtrip import round_trip
@@ -57,6 +66,17 @@ TOKEN = "e2e-token"
 STANDIN_ACCOUNT = "standin"
 # The longest a run that was told to hold waits for its release.
 HOLD_LIMIT_SECONDS = 60
+#: A question with these words is answered by the stand-in with a question back, for the browser tests of Continue
+#: in a conversation.
+ASK_BACK_MARKER = "ask me back"
+ASK_BACK_QUESTION = "Which printer is it?"
+
+
+def question_of(request: str) -> str:
+    """The person's question in an ask packet: what stands between the question tags."""
+    return request.rsplit("<question>", 1)[-1].split("</question>", 1)[0]
+
+
 # How long the worst-case server's requests stay unchanged before it says it is ready.
 READY_QUIET_SECONDS = 4
 LAYOUT_FIXTURE = Path(__file__).parents[1] / "web" / "e2e" / "fixtures" / "layout-strings.json"
@@ -183,6 +203,40 @@ def seed_stopped_answer(store, cfg) -> str:
     with store.transaction() as tx:
         tx.create("request", data, WriteContext(actor="engine", trust="trusted", op=_LOAD_RETRY_OP))
     return answer
+
+
+#: What the draft-offer journey's outside request asks, and the to-do the assistant makes from it.
+OFFER_ASK = "please write to {name} and say the proofs ship on Monday"
+OFFER_TODO = "Tell the colleague the proofs ship on Monday"
+OFFER_ABOUT = "the proofs shipping on Monday"
+
+
+def seed_draft_offer(ws, store, cfg, offered: dict[str, str]) -> dict[str, str]:
+    """A known person with an address, and a request from outside that asks the person to write to them. The assistant's
+    first reading (the responder reads `offered`) makes the to-do with an offer to draft the message; nothing is drafted
+    until the person says Create draft. Returns what the browser test reads."""
+    from engine.intake import hand_in
+    from engine.names import People
+
+    pm = cfg.workspace.user.person
+    person = next(p["id"] for p in fixture_records(DEMO_B, "person") if p["id"] != pm)
+    address = "offer.recipient@example.com"
+    with store.transaction() as tx:
+        found = tx.get("person", person)
+        reach = {**(found.data.get("how_to_reach") or {}), "email": address}
+        tx.update(
+            "person",
+            person,
+            {"how_to_reach": reach},
+            WriteContext(actor="pm", trust="trusted", op="e2e.draft-offer"),
+            read_version=found.version,
+        )
+    name = People(store, cfg).name(person)
+    quote = OFFER_ASK.format(name=name)
+    project = fixture_records(DEMO_B, "project")[0]["id"]
+    offered.update(person=person, quote=quote, project=project)
+    hand_in(ws, store, pasted=f"Hello,\n\n{quote}.\n\nThanks.", project=project, cfg=cfg)
+    return {"name": name, "address": address, "todo": OFFER_TODO, "about": OFFER_ABOUT, "quote": quote}
 
 
 def seed_outgoing(store, cfg):
@@ -389,10 +443,23 @@ def main() -> None:
         "/__e2e/reports says what it received and POST /__e2e/reports/status?code=N sets its answer",
     )
     parser.add_argument(
+        "--draft-offer",
+        action="store_true",
+        help="hand in a request from outside that asks the person to write to someone they know; the first "
+        "reading makes the to-do with an offer to draft the message, for the browser test of Create draft",
+    )
+    parser.add_argument(
         "--fake-channel",
         action="store_true",
         help="register the core's stand-in channel and draft one message to a known person on it, so the browser test "
         "can approve and send it; /__e2e/delivered says what the channel was handed",
+    )
+    parser.add_argument(
+        "--drop-note",
+        action="store_true",
+        help="serve the stand-in channel for a plain mailbox with acting on, and seed a person with an address, three "
+        "to-dos they were told about, for the browser test of dropping with a note, "
+        "Undo and Withdraw it; /__e2e/drop-note says what was seeded",
     )
     parser.add_argument(
         "--acts",
@@ -428,6 +495,19 @@ def main() -> None:
         "calendar that clash, for the check that the side filter changes what Today, To-dos, Follow-ups and the "
         "Schedule show; "
         "/__e2e/sides says what was seeded",
+    )
+    parser.add_argument(
+        "--fold-clashes",
+        action="store_true",
+        help="with --sides, add two more clashes on the business calendar, so Today holds three clashes at risk for "
+        "that side and folds the later two; /__e2e/sides names the added meetings",
+    )
+    parser.add_argument(
+        "--evidence",
+        action="store_true",
+        help="seed quick Ask answers that quote a saved input, one whose content was forgotten and one whose text was "
+        "removed, for the check that a quoted line opens its source and a closed one says why; /__e2e/evidence says "
+        "what was seeded",
     )
     parser.add_argument(
         "--assistant-ready",
@@ -480,6 +560,12 @@ def main() -> None:
         "the check on rows of empty parts",
     )
     parser.add_argument(
+        "--personal-evening",
+        action="store_true",
+        help="make the workspace as --just-me does and seed one decision on Personal that came in a few minutes before "
+        "the server's clock, which a test starts on an evening outside working hours: the line must show at once",
+    )
+    parser.add_argument(
         "--all-clear",
         action="store_true",
         help="make the workspace as --just-me does and finish every counted setup step the way the app records it "
@@ -494,9 +580,23 @@ def main() -> None:
         "the rest",
     )
     parser.add_argument(
+        "--waiting",
+        action="store_true",
+        help="seed a to-do told to another person and a question sent to them, both long enough ago that a follow-up "
+        "is due, for the put-off journey; /__e2e/waiting says what was seeded",
+    )
+    parser.add_argument(
         "--clock-at",
         metavar="MOMENT",
         help="start the clock at this ISO 8601 moment in UTC (for example 2026-10-21T00:30:00Z); it keeps ticking",
+    )
+    parser.add_argument(
+        "--brief-scope",
+        action="store_true",
+        help="make the workspace as --just-me does, add a job as setup adds it, watch three sources (the job's mail, a "
+        "calendar for Personal and a spare one for no side) and seed a meeting moved overnight on each side, the job's "
+        "overlapping a Personal entry, for the check that a side's briefing holds nothing of the other; "
+        "/__e2e/brief-scope says what was seeded",
     )
     args = parser.parse_args()
     if args.clock_at:
@@ -525,7 +625,9 @@ def main() -> None:
     elif (
         args.just_me
         or args.first_day
+        or args.personal_evening
         or args.sides
+        or args.brief_scope
         or args.many_sides
         or args.review_r3
         or args.review_r4
@@ -548,6 +650,7 @@ def main() -> None:
     else:
         ws = init_workspace(tmp / "ws", template=DEMO_B, git=False, history=True)
     (tmp / "offsite").mkdir(exist_ok=True)
+    keep_secret(ws, "backup-key", "e2e-backup-key-not-a-real-secret", forever=True)
     worst_outcome: dict = {"signed_in": [], "error": "not started"}
     if args.worst_case:
         # The mail add-on, and the stand-in outside services it signs in to, before the app is made.
@@ -561,6 +664,8 @@ def main() -> None:
         "ai.tiers.routine.use": "stub/default",
         "ai.tiers.routine.fallback": [],
         "storage.backups.targets": [{"path": str(tmp / "offsite"), "label": "test folder"}],
+        # The folder's copies are locked, as a person's are from the first one, so Today carries no ask to lock them.
+        "storage.backups.encrypt": secret_reference(ws, "backup-key"),
         # Backups only on request, so the browser tests see the state before the first one.
         "storage.backups.automatic": False,
         # Add-ons this test app installs go to its own folder, never the computer's real add-ons folder. Given as a
@@ -602,11 +707,30 @@ def main() -> None:
         ]
         watch["acting"] = [ACTS_ACCOUNT]
         path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
+    if args.drop_note:
+        path = ws.config_dir / "watch.yaml"
+        watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        watch["sources"] = [
+            {
+                "id": DROP_NOTE_SOURCE,
+                "connector": "mailbox",
+                "label": "E2E note mail",
+                "enabled": False,
+                "every_minutes": 43200,
+            }
+        ]
+        watch["acting"] = [DROP_NOTE_ACCOUNT]
+        path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
     if args.sides:
         # The calendars name the sides they serve; the sides are made after the app starts and get these ids.
         path = ws.config_dir / "watch.yaml"
         watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         watch["sources"] = calendar_sources()
+        path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
+    if args.brief_scope:
+        path = ws.config_dir / "watch.yaml"
+        watch = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        watch["sources"] = brief_scope_sources()
         path.write_text(yaml.safe_dump(watch, sort_keys=False), encoding="utf-8")
     if capture_folder is not None:
         path = ws.config_dir / "watch.yaml"
@@ -652,8 +776,29 @@ def main() -> None:
     # while the assistant is working (and a run left holding ends by itself after the limit).
     release = threading.Event()
 
+    offered: dict[str, str] = {}
+
     def responder(task):  # the case whose longest pasted line is in the request
+        if task.kind == "offer-draft":
+            return json.dumps(stand_in.offer_draft(task.request))
         request = normalize(task.request)
+        if offered and offered["quote"] in task.request:
+            op = {
+                "op": "action.add",
+                "text": OFFER_TODO,
+                "owners": ["me"],
+                "project": offered["project"],
+                "evidence": {"quote": offered["quote"]},
+                "offer_draft": {"to": offered["person"], "about": OFFER_ABOUT, "quote": offered["quote"]},
+            }
+            return json.dumps({"summary": "Filed it.", "ops": [op]})
+        if task.kind == "ask" and ASK_BACK_MARKER in task.request:
+            # A question that says to ask back is answered with a question for the person; a reply in the same
+            # conversation (its packet holds that question) is answered plainly. Both are the stand-in's guide answer.
+            body = stand_in.answer(task.request, task.stable)
+            if ASK_BACK_MARKER in question_of(task.request):
+                body["ops"][0]["asks"] = ASK_BACK_QUESTION
+            return json.dumps(body)
         if "hold the assistant" in request:
             release.clear()
             release.wait(timeout=HOLD_LIMIT_SECONDS)
@@ -686,26 +831,33 @@ def main() -> None:
         e2e_costs.seed_costs(store, cfg)
     folder_targets = list(cfg.storage.backups.targets)
     fake_channel = seed_outgoing(store, cfg) if args.fake_channel else None
+    draft_offer = seed_draft_offer(ws, store, cfg, offered) if args.draft_offer else None
     failed_read = seed_failed_read(store, cfg) if form is not None else None
     log_line = seed_log_line(ws) if form is not None else None
     stopped_answer = seed_stopped_answer(store, cfg) if form is not None else None
     acts = seed_acts(ws, store, cfg) if args.acts else None
     meetings = seed_meetings(store, cfg) if args.meetings else None
+    waiting = seed_waiting(store, cfg) if args.waiting else None
+    drop_note = seed_drop_note(store, cfg) if args.drop_note else None
     just_me = seed_just_me(store, cfg) if args.just_me else None
     many_sided = None
     worst_case = None
-    if args.sides or args.many_sides or args.review_r3 or args.review_r4 or args.worst_case:
+    if args.sides or args.brief_scope or args.many_sides or args.review_r3 or args.review_r4 or args.worst_case:
         from starlette.testclient import TestClient
 
         # The sides are made through the setup route, as setup makes them, so the running app takes them in at once.
         client = TestClient(app, base_url=f"http://127.0.0.1:{args.port}", headers={"Authorization": f"Bearer {TOKEN}"})
         sided = seed_views(store, cfg, seed_sides(client, store, cfg)) if args.sides else None
+        if sided is not None and args.fold_clashes:
+            sided["more_clashes"] = seed_more_clashes(store)
+        scoped = seed_brief_scope(client, store, cfg) if args.brief_scope else None
         many_sided = seed_many_sides(client) if args.many_sides or args.review_r3 or args.review_r4 else None
         if args.worst_case:
             worst_sides = seed_worst_sides(client)
             worst_case = {**worst_sides, **seed_worst_case(ws, store, cfg, worst_sides["ids"])}
     else:
         sided = None
+        scoped = None
     review_r3 = seed_review_r3(ws, store, cfg, many_sided["ids"]) if args.review_r3 else None
     review_r4 = seed_review_r4(ws, store, cfg, many_sided["ids"]) if args.review_r4 else None
     if args.assistant_ready:
@@ -714,8 +866,11 @@ def main() -> None:
         routes_module.ai_state = lambda *_a, **_k: ("ok", None)
     if args.assistant_found:
         seed_found_promises(store, cfg)
+    evidence = seed_evidence(ws, store) if args.evidence else None
     if args.first_day:
         seed_first_go(store)
+    if args.personal_evening:
+        seed_personal_evening(store, cfg)
     if args.all_clear:
         e2e_all_clear.seed_all_clear(ws, cfg, store)
 
@@ -745,9 +900,15 @@ def main() -> None:
         return JSONResponse({"written": count})
 
     async def server_now(_request):
-        """The server's clock now, in milliseconds, so a page can follow it (web/e2e/test.ts), and what the app waits
-        for a restart for ("code" when its own files changed while it ran): a failed test says so."""
-        return JSONResponse({"now": time.time() * 1000, "restart_for": list(app.state.worker.restart_for)})
+        """The server's clock now, in milliseconds, so a page can follow it (web/e2e/test.ts); the person's day at that
+        moment, in the workspace's time zone, which is the day Today shows; and what the app waits for a restart for
+        ("code" when its own files changed while it ran): a failed test says so."""
+        from datetime import UTC, datetime
+
+        from engine.local_day import day_text, zone_of
+
+        day = day_text(datetime.now(UTC), zone_of(app.state.worker.cfg))
+        return JSONResponse({"now": time.time() * 1000, "day": day, "restart_for": list(app.state.worker.restart_for)})
 
     async def case_list(_request):
         return JSONResponse(cases)
@@ -860,6 +1021,47 @@ def main() -> None:
         apply_as_person(store, cfg, [op], "Drafted a message that credits the assistant")
         return JSONResponse({"enabled": True, "assistant": name, "person": drafted["name"]})
 
+    async def draft_across_sides(request):
+        """Draft a message to the same person that uses information from two sides other than its own, as a run's draft
+        does (its provenance and added sides set as the applier sets them), for the browser test of the tick. `channel`
+        (the stand-in channel by default, or `copy` for one the person sends themselves) and `subject` may be given.
+        Returns the act, the person it goes to and the people's own names for those sides."""
+        from engine import act_sides, sides
+        from engine.applier import apply_as_person
+
+        if fake_channel is None:
+            return JSONResponse({"enabled": False})
+        _, drafted = fake_channel
+        person = next(p["id"] for p in fixture_records(DEMO_B, "person") if p["id"] != cfg.workspace.user.person)
+        op = {
+            "op": "act.draft",
+            "channel": request.query_params.get("channel", "fake"),
+            "target": {"kind": "message", "recipients": [{"person": person, "kind": "email"}]},
+            "parts": {
+                "subject": request.query_params.get("subject", "The week"),
+                "body": "A line that draws on two sides.",
+            },
+        }
+        cs = apply_as_person(store, cfg, [op], "Drafted a message across sides")
+        made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
+        view = store.read()
+        added = (sides.side_ids(view, cfg) or [p.id for p in view.list("project")])[:2]
+        with store.transaction() as tx:
+            found = tx.get("act", made)
+            tx.update(
+                "act",
+                made,
+                {
+                    "provenance": {"sides": added, "level": "internal", "unknown": False, "bound": False},
+                    "added_sides": added,
+                },
+                WriteContext(actor="engine", trust="trusted", op="e2e.across-sides"),
+                read_version=found.version,
+            )
+        return JSONResponse(
+            {"enabled": True, "act": made, "person": person, "names": act_sides.names_of(store.read(), cfg, added)}
+        )
+
     async def acted(_request):
         """What the act journey's records are, what the stand-in channel was handed (each act with what it is about, who
         it goes to and what it carries) and what it was asked to take back."""
@@ -890,12 +1092,82 @@ def main() -> None:
             }
         )
 
+    async def clash_pair(request):
+        """Seed, on the day the test names, the pair that looked like three meetings: a tour on the calendar, the same
+        tour as an entry made from a booking mail with no code to share, and a parking window into the next day."""
+        body = await request.json()
+        day, then = body["day"], body["then"]
+        ctx = WriteContext(actor="pm", trust="trusted", op="e2e.clash-pair")
+        title, parking = "Lantern Walk Tour", "Lot B parking"
+        evidence = {"source": "calendar", "quote": f"{title} at the time shown"}
+        with store.transaction() as tx:
+            tx.create(
+                "snapshot",
+                {
+                    "source": "calendar",
+                    "key": "clash-pair-tour",
+                    "title": title,
+                    "content_hash": "h",
+                    "seen_at": datetime.now(UTC).isoformat(),
+                    "event": {"start": f"{day}T19:30:00+00:00", "end": f"{day}T21:00:00+00:00"},
+                },
+                ctx,
+            )
+            twin = tx.create(
+                "event",
+                {
+                    "trust": "trusted",
+                    "title": title,
+                    "start": f"{day}T19:30:00+00:00",
+                    "end": f"{day}T21:00:00+00:00",
+                    "source": "calendar",
+                    "evidence": evidence,
+                },
+                ctx,
+            ).id
+            tx.create(
+                "event",
+                {
+                    "trust": "trusted",
+                    "title": parking,
+                    "start": f"{day}T15:30:00+00:00",
+                    "end": f"{then}T10:00:00+00:00",
+                    "source": "calendar",
+                    "evidence": {**evidence, "quote": f"{parking} from the afternoon"},
+                    "window": True,
+                },
+                ctx,
+            )
+        return JSONResponse({"tour": title, "parking": parking, "entry": twin})
+
     async def met(_request):
         """What the meeting journey's records are, and whether what happened at the ended entry was written down."""
         if meetings is None:
             return JSONResponse({"enabled": False})
         entry = store.read().get("event", meetings["ended"]["id"])
         return JSONResponse({"enabled": True, **meetings, "captured": bool(entry and entry.data.get("captured_at"))})
+
+    async def drop_note_seed(_request):
+        if drop_note is None:
+            return JSONResponse({"enabled": False})
+        channel, seeded = drop_note
+        return JSONResponse(
+            {
+                "enabled": True,
+                **seeded,
+                "delivered": [
+                    {"parts": a.parts, "to": [r.address for r in a.recipients]} for a, _key in channel.delivered
+                ],
+            }
+        )
+
+    async def waiting_seed(_request):
+        """What the put-off journey's person, to-do and question are."""
+        return JSONResponse({"enabled": waiting is not None, **(waiting or {})})
+
+    async def offered_draft(_request):
+        """What the draft-offer journey's request, person and to-do are."""
+        return JSONResponse({"enabled": draft_offer is not None, **(draft_offer or {})})
 
     async def alone(_request):
         """What the "Just me" journey's records are."""
@@ -904,6 +1176,14 @@ def main() -> None:
     async def with_sides(_request):
         """What the side filter's records are."""
         return JSONResponse({"enabled": sided is not None, **(sided or {})})
+
+    async def with_evidence(_request):
+        """What the evidence-links records are."""
+        return JSONResponse({"enabled": evidence is not None, **(evidence or {})})
+
+    async def with_brief_scope(_request):
+        """What the briefing scope's records are."""
+        return JSONResponse({"enabled": scoped is not None, **(scoped or {})})
 
     async def with_many_sides(_request):
         """The sides the many-sides seed made, with their long names."""
@@ -947,7 +1227,7 @@ def main() -> None:
         if capture_folder is None:
             return JSONResponse({"enabled": False}, status_code=404)
         if request.method == "GET":
-            return JSONResponse({"label": "Capture folder"})
+            return JSONResponse({"label": "Capture folder", "business": side_names()[1]})
         try:
             data = await request.json()
         except ValueError:
@@ -963,7 +1243,10 @@ def main() -> None:
     outer = Starlette(
         routes=[
             Route("/__e2e/just-me", alone),
+            Route("/__e2e/draft-offer", offered_draft),
             Route("/__e2e/sides", with_sides),
+            Route("/__e2e/evidence", with_evidence),
+            Route("/__e2e/brief-scope", with_brief_scope),
             Route("/__e2e/many-sides", with_many_sides),
             Route("/__e2e/worst-case", with_worst_case),
             Route("/__e2e/worst-case-ready", worst_case_ready),
@@ -971,8 +1254,12 @@ def main() -> None:
             Route("/__e2e/review-r4", with_review_r4),
             Route("/__e2e/delivered", delivered),
             Route("/__e2e/draft-crediting", draft_crediting, methods=["POST"]),
+            Route("/__e2e/draft-across-sides", draft_across_sides, methods=["POST"]),
             Route("/__e2e/reports", reports, methods=["GET", "POST"]),
             Route("/__e2e/meetings", met),
+            Route("/__e2e/clash-pair", clash_pair, methods=["POST"]),
+            Route("/__e2e/waiting", waiting_seed),
+            Route("/__e2e/drop-note", drop_note_seed),
             Route("/__e2e/acts", acted),
             Route("/__e2e/capture", capture_fixture, methods=["GET", "POST"]),
             Route("/__e2e/now", server_now),

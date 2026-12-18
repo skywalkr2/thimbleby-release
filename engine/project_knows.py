@@ -186,7 +186,9 @@ def _reading(view: Any, cfg: Config, project_id: str) -> dict[str, Any]:
     return {
         "state": found.state,
         "levels": list(found.levels),
-        "readers": [{"account": r.account, "name": r.name, "leaves": r.leaves} for r in found.readers],
+        "readers": [
+            {"account": r.account, "name": r.name, "leaves": r.leaves, "unknown": r.unknown} for r in found.readers
+        ],
         "choices": (
             [vars(c) for c in area_readers.choices(view, cfg, project_id)]
             if project is not None and project.data.get("area")

@@ -116,19 +116,25 @@ def fine_clashes(view: Any) -> set[str]:
     return found
 
 
-def snoozed(view: Any, today: date) -> dict[str, date]:
-    """The lines the person snoozed that are still off today and not taken back: line key to the day it comes back."""
-    found: dict[str, date] = {}
+def snoozed_by(view: Any, today: date) -> dict[str, tuple[date, str]]:
+    """The lines the person snoozed that are still off today and not taken back: line key to the day it comes back and
+    the signal that holds it (which `take_back` undoes)."""
+    found: dict[str, tuple[date, str]] = {}
     for signal in sorted(view.list("signal"), key=lambda s: int(s.id.rpartition("-")[2])):
         if signal.data["kind"] != "suggestion_dismissed" or signal.data.get("note") in (None, TAKEN_BACK):
             continue
         try:
             said = json.loads(signal.data["note"])
             until = date.fromisoformat(str(said["until"]))
-            found[said["subject"]] = until
+            found[said["subject"]] = (until, signal.id)
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return {key: until for key, until in found.items() if until > today}
+    return {key: held for key, held in found.items() if held[0] > today}
+
+
+def snoozed(view: Any, today: date) -> dict[str, date]:
+    """The lines the person snoozed that are still off today and not taken back: line key to the day it comes back."""
+    return {key: until for key, (until, _) in snoozed_by(view, today).items()}
 
 
 def _put_off_today(view: Any, cfg: Any, now: datetime) -> tuple[datetime, ...]:

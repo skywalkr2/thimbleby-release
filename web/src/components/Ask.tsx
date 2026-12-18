@@ -14,6 +14,7 @@ import { problemText } from "../lib/problem";
 import { useSettingWordsFromCache } from "../lib/setting-words";
 import { formatValue, labelOf } from "../lib/settings";
 import { freshSettings, useAfterSave } from "../lib/settings-save";
+import { useSideFilter } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import styles from "./AskPane.module.css";
@@ -23,31 +24,63 @@ import { SafeText } from "./SafeText";
 import { Skeleton } from "../ui/Skeleton";
 import { Button, ButtonLink } from "../ui/Button";
 import { FormField } from "../ui/FormField";
+import { Select } from "../ui/Select";
+import { AskAboutThis } from "../ui/AskAboutThis";
+import { SubmitDisclosure, useDisclosureGate } from "../ui/SubmitDisclosure";
 import { Actions } from "../ui/Actions";
 import { RowList } from "../ui/RowList";
 import { Row } from "../ui/Row";
 import { Pill, type PillTone } from "../ui/Pill";
 import { RowBody } from "../ui/RowBody";
+import { Cites } from "../ui/Cites";
+import { PointedParts } from "./PointedParts";
+import { requestPasteIt, type PasteIt } from "../lib/paste-it";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 type AskItem = S["AskView"];
 const SHOWN = 10;
 
-export function Ask(props: { onClose: () => void; initial?: string; reveal?: string; feedbackTo?: string | null; pane?: boolean }) {
+/** The name of a record, from its page (the one the person came from is already kept), for a line that says where Ask was opened. */
+function useRecordName(ref: S["RecordRef"] | null | undefined): string {
+  const { t } = useWords();
+  const page = useQuery({ queryKey: ["record-page", ref?.kind, ref?.id], queryFn: () => api.recordPage(ref!.kind, ref!.id), enabled: !!ref });
+  return page.data?.name ?? t("ask.record_fallback");
+}
+
+export function Ask(props: {
+  onClose: () => void;
+  initial?: string;
+  reveal?: string;
+  feedbackTo?: string | null;
+  pane?: boolean;
+  /** The record page or search the person opened Ask from; none when it was opened from the header on a screen. */
+  from?: S["RecordRef"] | null;
+  /** Opens a record's page, for Return to it and for the conversation Continue starts there. */
+  onOpenRecord?: (kind: string, id: string) => void;
+}) {
   const { t } = useWords();
   const act = useAct();
   const base = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const [question, setQuestion] = useState(props.initial ?? "");
   const [busy, setBusy] = useState(false);
+  const gate = useDisclosureGate();
   const waitsForStart = useWaitsForStart();
   const toast = useHandedToast();
+  // The side the person picked on screen: the answer then draws only on that side's items (the server binds it).
+  const filter = useSideFilter();
+  const screenSide = filter.offered && filter.choice !== "all" && filter.choice !== "unassigned" ? filter.choice : null;
+  // The person may change the side Ask covers without changing the screen's: undefined follows the screen, null is every side.
+  const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  const side = picked === undefined ? screenSide : picked;
+  const fromName = useRecordName(props.from);
   const asks = useQuery({ queryKey: ["asks"], queryFn: api.asks });
   const client = useQueryClient();
   const { dismissAll } = useToasts();
   // "Asked. {assistant} is on it." says nothing once the answer it was about is on the screen: it goes then.
   const askedId = useRef<string | null>(null);
   useEffect(() => {
-    const mine = askedId.current ? asks.data?.find((item) => item.id === askedId.current) : undefined;
+    const everyAsk = asks.data?.flatMap((item) => [item, ...(item.follow_ups ?? [])]);
+    const mine = askedId.current ? everyAsk?.find((item) => item.id === askedId.current) : undefined;
     if (mine?.answer) {
       askedId.current = null;
       dismissAll();
@@ -64,12 +97,12 @@ export function Ask(props: { onClose: () => void; initial?: string; reveal?: str
 
   const submit = async () => {
     const text = question.trim();
-    if (!text || busy) return;
+    if (!text || busy || gate.blocked) return;
     setBusy(true);
     let waits: Waits = false;
     const asked = await act(
       async () => {
-        const made = await api.ask(text);
+        const made = await api.ask(text, side, undefined, { openedFrom: props.from });
         askedId.current = made.id;
         waits = await waitsForStart();
         return made;
@@ -83,6 +116,65 @@ export function Ask(props: { onClose: () => void; initial?: string; reveal?: str
     }
   };
 
+  // Picking one of several same-named files asks the same question again with that file, by its id; it is estimated and waits for
+  // the person's go like any question.
+  const askAgain = async (earlier: AskItem, picked: S["PointedPick"][]) => {
+    if (busy) return;
+    setBusy(true);
+    let waits: Waits = false;
+    await act(
+      async () => {
+        const made = await api.ask(earlier.question, earlier.pointed?.side ?? side, { ask: earlier.id, picked });
+        askedId.current = made.id;
+        waits = await waitsForStart();
+        return made;
+      },
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting")),
+    );
+    setBusy(false);
+  };
+
+  // A reply in a thread kept in Ask is the next ask of that thread: it stays on the thread's side and is estimated and waits for the
+  // person's go like any question.
+  const reply = async (head: AskItem, text: string) => {
+    if (busy) return false;
+    setBusy(true);
+    let waits: Waits = false;
+    const sentReply = await act(
+      async () => {
+        const made = await api.ask(text, null, undefined, { thread: head.id });
+        askedId.current = made.id;
+        waits = await waitsForStart();
+        return made;
+      },
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting")),
+    );
+    setBusy(false);
+    return !!sentReply;
+  };
+
+  // Continue in a conversation: nothing is sent. On the record the ask was opened from, the conversation is on that record's page;
+  // with none, the thread stays here as one row.
+  const carryOn = async (item: AskItem) => {
+    const done = await act(
+      () => api.continueAsk(item.id),
+      (made) => ({ message: t(made.about ? "ask.toast.continued_on" : "ask.toast.continued") }),
+    );
+    if (!done) return;
+    void client.invalidateQueries({ queryKey: ["asks"] });
+    if (done.about) {
+      void client.invalidateQueries({ queryKey: ["conversation", done.about.kind, done.about.id] });
+      props.onClose();
+      props.onOpenRecord?.(done.about.kind, done.about.id);
+    }
+  };
+
+  // Paste it opens Hand in; a dialog gives way to it, while the pane stays beside it.
+  const pasteIt = (request: PasteIt) => {
+    if (!props.pane) props.onClose();
+    requestPasteIt(request);
+  };
+
   const titleId = `${base}-title`;
   const body = (
     <>
@@ -94,6 +186,41 @@ export function Ask(props: { onClose: () => void; initial?: string; reveal?: str
         <Heading slot="title" id={titleId}>
           {t("ask.title")}
         </Heading>
+      )}
+      {(props.from || filter.offered) && (
+        <div className="ask-from" data-ask-from="">
+          {props.from && (
+            <p className="ask-from-line">
+              {t("ask.from_line", { record: fromName })}
+              {props.onOpenRecord && (
+                <>
+                  {" "}
+                  <Button
+                    variant="quiet"
+                    onClick={() => {
+                      props.onClose();
+                      props.onOpenRecord?.(props.from!.kind, props.from!.id);
+                    }}
+                  >
+                    {t("ask.return", { record: fromName })}
+                  </Button>
+                </>
+              )}
+            </p>
+          )}
+          {filter.offered && (
+            <FormField id={`${base}-side`} label={t("ask.side")}>
+              <Select id={`${base}-side`} value={side ?? ""} onChange={(e) => setPicked(e.target.value || null)}>
+                <option value="">{t("ask.side_every")}</option>
+                {filter.options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          )}
+        </div>
       )}
       <form
         onSubmit={(e) => {
@@ -123,11 +250,12 @@ export function Ask(props: { onClose: () => void; initial?: string; reveal?: str
             {t("ask.hint")}
           </span>
         </FormField>
+        <SubmitDisclosure kind="ask" side={side} words={question} {...gate.bind} />
         <DialogFooter>
           <Button variant="quiet" onClick={props.onClose}>
             {t("action.close")}
           </Button>
-          <Button variant="primary" type="submit" disabled={busy || !question.trim()} reason={question.trim() ? undefined : t("ask.reason")}>
+          <Button variant="primary" type="submit" disabled={busy || !question.trim() || gate.blocked} reason={question.trim() ? gate.reason : t("ask.reason")}>
             {t(busy ? "ask.sending" : "ask.go")}
           </Button>
         </DialogFooter>
@@ -149,7 +277,18 @@ export function Ask(props: { onClose: () => void; initial?: string; reveal?: str
         ) : asks.data.length === 0 ? null : (
           <RowList>
             {asks.data.slice(0, SHOWN).map((item) => (
-              <AskRow key={item.id} revealed={item.id === props.reveal} item={item} onApplied={props.onClose} mailTo={props.feedbackTo} />
+              <AskRow
+                key={item.id}
+                revealed={item.id === props.reveal || (item.follow_ups ?? []).some((f) => f.id === props.reveal)}
+                item={item}
+                onApplied={props.onClose}
+                onPick={askAgain}
+                onPaste={pasteIt}
+                onContinue={(x) => void carryOn(x)}
+                onReply={reply}
+                busy={busy}
+                mailTo={props.feedbackTo}
+              />
             ))}
           </RowList>
         )}
@@ -187,9 +326,22 @@ const TONE: Record<string, PillTone> = {
   failed: "danger",
 };
 
-function AskRow(props: { revealed?: boolean; item: AskItem; onApplied: () => void; mailTo?: string | null }) {
+function AskRow(props: {
+  revealed?: boolean;
+  item: AskItem;
+  onApplied: () => void;
+  onPick: (item: AskItem, picked: S["PointedPick"][]) => void;
+  onPaste: (request: PasteIt) => void;
+  onContinue: (item: AskItem) => void;
+  onReply: (head: AskItem, text: string) => Promise<boolean>;
+  busy: boolean;
+  mailTo?: string | null;
+}) {
   const { t } = useWords();
   const { item } = props;
+  const followUps = item.follow_ups ?? [];
+  const lastAsks = followUps.length > 0 ? followUps[followUps.length - 1].answer?.asks : item.answer?.asks;
+  const pointed = item.pointed && (item.pointed.read.length > 0 || item.pointed.unread.length > 0) ? item.pointed : null;
   const titleId = `ask-${item.id}`;
   const state = item.answer && (item.state === "review" || item.state === "done") ? "done" : item.state;
   const answered = state === "done";
@@ -214,27 +366,42 @@ function AskRow(props: { revealed?: boolean; item: AskItem; onApplied: () => voi
         </>
       }
     >
-      {(item.answer || proposals.length > 0 || reports.length > 0) && (
+      {(item.answer || proposals.length > 0 || reports.length > 0 || pointed) && (
         <RowBody>
-          {item.answer && (
-            <div className="ask-answer">
-              <SafeText text={item.answer.text} />
-              {item.answer.cites.length > 0 && (
-                <div className="because">
-                  <span className="what">{t("ask.based_on")}</span>
-                  <ul className="plain-list">
-                    {item.answer.cites.map((cite, i) => (
-                      <li key={i}>
-                        <SafeText text={`“${cite.quote}”`} />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+          {pointed && (
+            <PointedParts
+              pointed={pointed}
+              onPaste={(words) => props.onPaste({ project: pointed.side, words })}
+              onPick={(words, choice) => props.onPick(item, [{ words, file: choice.file }])}
+            />
+          )}
+          {item.answer && <AnswerBody answer={item.answer} />}
+          {item.answer?.asks && !item.thread && (
+            <Actions>
+              <Button onClick={() => props.onContinue(item)}>{t("ask.continue")}</Button>
+              <span className="hint">{t("ask.continue_hint")}</span>
+            </Actions>
           )}
           {item.answer && <Verdict request={item.id} verdict={item.verdict ?? null} />}
           {item.answer && <CorrectIt request={item.id} />}
+          {item.thread && (
+            <div className="ask-thread" data-ask-thread="">
+              {followUps.length > 0 && (
+                <>
+                  <span className="what">{t("ask.thread_replies")}</span>
+                  <ol className="plain-list">
+                    {followUps.map((turn) => (
+                      <li key={turn.id}>
+                        <strong>{turn.question}</strong>
+                        {turn.answer ? <AnswerBody answer={turn.answer} /> : <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>}
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+              <ThreadReply head={item} asks={lastAsks ?? null} busy={props.busy} onReply={props.onReply} />
+            </div>
+          )}
           {proposals.map((p) => (
             <Proposal key={p.id} proposal={p} onApplied={props.onApplied} />
           ))}
@@ -244,6 +411,59 @@ function AskRow(props: { revealed?: boolean; item: AskItem; onApplied: () => voi
         </RowBody>
       )}
     </Row>
+  );
+}
+
+// An answer, with the words it rests on, and what it asks the person shown apart from it.
+function AnswerBody(props: { answer: S["AnswerView"] }) {
+  const { t } = useWords();
+  const { answer } = props;
+  return (
+    <>
+      <div className="ask-answer">
+        <SafeText text={answer.text} />
+        {answer.cites.length > 0 && (
+          <div className="because">
+            <span className="what">{t("ask.based_on")}</span>
+            <Cites cites={answer.cites} />
+          </div>
+        )}
+      </div>
+      {answer.asks && (
+        <div className="ask-back" data-ask-back="">
+          <span className="what">{t("ask.asks")}</span>
+          <SafeText text={answer.asks} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// The person's reply in a thread kept in Ask: the next message of the same thread.
+function ThreadReply(props: { head: AskItem; asks: string | null; busy: boolean; onReply: (head: AskItem, text: string) => Promise<boolean> }) {
+  const { t } = useWords();
+  const [text, setText] = useState("");
+  const gate = useDisclosureGate();
+  const send = async () => {
+    const said = text.trim();
+    if (!said || gate.blocked) return;
+    if (await props.onReply(props.head, said)) setText("");
+  };
+  return (
+    <>
+      {/* A reply is sent like any message: the line says where it goes first, for the side the thread was started on. */}
+      <SubmitDisclosure kind="ask" side={props.head.side} words={text} {...gate.bind} />
+      <AskAboutThis
+        label={t("ask.reply_label")}
+        placeholder={props.asks ? t("ask.reply_placeholder") : undefined}
+        value={text}
+        onChange={setText}
+        onSend={() => void send()}
+        busy={props.busy}
+        blocked={gate.blocked}
+        sendLabel={t("ask.reply_send")}
+      />
+    </>
   );
 }
 

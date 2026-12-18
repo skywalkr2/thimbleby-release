@@ -9,7 +9,7 @@ import { isRestoreLine, RestoreLine } from "./RestoreLine";
 
 /** The restore lines of the queue on their own, as the Today queue draws them among the others. */
 function Lines() {
-  const queue = useQuery({ queryKey: ["today", "queue"], queryFn: api.todayQueue });
+  const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue() });
   return (
     <div>
       {(queue.data ?? []).filter(isRestoreLine).map((line) => (

@@ -23,6 +23,7 @@ from api.schemas import (
     NotifyWaiting,
     NotifyWebhookView,
 )
+from api.scoped import read_scoped
 from engine import (
     act_accounts,
     notice_apps,
@@ -37,13 +38,14 @@ from engine.applier import apply_as_person
 from engine.config import Config, ConfigError, load_config
 from engine.names import People
 from engine.notice_acts import NoticeActs
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_notification_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def current() -> Config:
         """The settings as the files hold them now; the running app may have started with older ones."""
@@ -183,7 +185,7 @@ def build_notification_router(ws: Workspace, cfg: Config, store: Store, events: 
         """End the standing yes for notices by mail, with Undo."""
         stands = standing_yes.active(store.read(), standing_yes.NOTICE)
         if stands is None:
-            raise HTTPException(status_code=409, detail="nothing to end")
+            raise HTTPException(status_code=409, detail=said("routes.nothing_to_end"))
         op = {"op": "standing_yes.end", "id": stands.id}
         cs_id = guard(lambda: apply_as_person(store, current(), [op], "Ended notices by mail"))
         events.changed()

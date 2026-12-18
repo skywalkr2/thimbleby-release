@@ -4,6 +4,12 @@
 #ifndef WindowsVersion
   #error Supply WindowsVersion
 #endif
+#ifndef AppPublisher
+  #error Supply AppPublisher
+#endif
+#ifndef AppCopyright
+  #error Supply AppCopyright
+#endif
 #ifndef SourceDir
   #error Supply SourceDir
 #endif
@@ -24,6 +30,9 @@
 AppId={{8B79A062-067C-46D5-94D7-A27CBAA00C33}
 AppName=Thimbleby
 AppVersion={#AppVersion}
+AppPublisher={#AppPublisher}
+VersionInfoCompany={#AppPublisher}
+VersionInfoCopyright={#AppCopyright}
 VersionInfoVersion={#WindowsVersion}.0
 DefaultDirName={localappdata}\Programs\Thimbleby
 DefaultGroupName=Thimbleby

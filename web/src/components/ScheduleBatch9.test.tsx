@@ -120,3 +120,26 @@ test("an all-day band with more entries than fit shows whole rows and a +N more 
     clientHeight.mockRestore();
   }
 });
+
+test("a day's only all-day entry shows as itself and never as only a count of what is left, even when its row is taller than the band (S-1197)", async () => {
+  width(1200);
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const el = this as HTMLElement;
+    if (el.hasAttribute("data-strip")) return { top: 0, bottom: 40, left: 0, right: 100, width: 100, height: 40, x: 0, y: 0, toJSON: () => ({}) };
+    return { top: 0, bottom: 90, left: 0, right: 100, width: 100, height: 90, x: 0, y: 0, toJSON: () => ({}) };
+  });
+  const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-strip") ? 40 : 0;
+  });
+  try {
+    await open("day", (date) => (date === TODAY ? { all_day: [allDay("Review the whole plan for the harbor print run with the shop", date)] } : {}));
+    const strip = document.querySelector("[data-strip]") as HTMLElement;
+    await waitFor(() => expect(within(strip).getByRole("button", { name: /Review the whole plan/ })).toBeInTheDocument());
+    const rows = Array.from(strip.querySelectorAll<HTMLElement>("[data-strip-row]"));
+    expect(rows.filter((r) => !r.hidden)).toHaveLength(1);
+    expect(within(strip).queryByRole("button", { name: /more all-day/ })).toBeNull();
+  } finally {
+    rect.mockRestore();
+    clientHeight.mockRestore();
+  }
+});

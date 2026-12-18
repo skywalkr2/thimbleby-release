@@ -64,6 +64,14 @@ export function shortTitle(text: string, due?: string | null, lines = 1): string
   return `${cut.replace(/[\s.,;:!?-]+$/, "")}…`;
 }
 
+/** A decision's or a question's own words on its row, the words the person answers: whole and wrapped up to a character bound (20
+ * characters for each of `ui.title_words`, 240 by default; how many lines that takes depends on the window's width), else cut as a
+ * short title, so a pasted wall of text never takes the screen. The whole title is on the line's opened view. */
+export function answerTitle(text: string): string {
+  const whole = fullTitle(text);
+  return whole.length <= baseWords * 20 ? whole : shortTitle(text);
+}
+
 /** A title for a row that is cut by its own box and not by counting words (the reviewer's rule: two lines, then an ellipsis, the
  * whole text on hover and focus). Its words are as `plainTitle` writes them, with doubled punctuation tidied; nothing is dropped. */
 export function fullTitle(text: string, due?: string | null): string {

@@ -112,6 +112,33 @@ test("two mailboxes that were not looked at before the same day say it once, and
   expect(screen.getAllByText(/Mail from before .* has not been read yet/)).toHaveLength(2);
 });
 
+test("an account set to From now on says mail before the day was left out by the person's choice, naming the account, never that it is not read yet", async () => {
+  const account = "person@example.com";
+  // Two sources of one account whose choice began on different days say it once, with the earliest day; another account keeps its own
+  // look-back line, since its older mail really is still to be read.
+  header([
+    mail({ id: "a", label: "Inbox", account, from_now_on: "2026-10-19", looked_back_to: "2026-10-19" }),
+    mail({ id: "b", label: "Sent mail", account, from_now_on: "2026-10-18", looked_back_to: "2026-10-12" }),
+    mail({ id: "c", label: "Other mail", account: "other@example.com" }),
+  ]);
+  const left = await screen.findByText(`${account}: mail from before ${day("2026-10-18")} was left out, as you chose`);
+  expect(left.getAttribute("data-coverage")).toBe("looked");
+  expect(screen.getAllByText(/was left out, as you chose/)).toHaveLength(1);
+  expect(screen.getAllByText(/has not been read yet/)).toHaveLength(1);
+  expect(screen.getByText(`Mail from before ${day("2026-10-05")} has not been read yet`)).toBeInTheDocument();
+  expect(screen.queryByText(`Mail from before ${day("2026-10-12")} has not been read yet`)).toBeNull();
+  expect(screen.queryByText(`Mail from before ${day("2026-10-19")} has not been read yet`)).toBeNull();
+});
+
+test("older mail that waits for the person's answer says so, naming the account, and is never said to be not read yet", async () => {
+  const account = "person@example.com";
+  header([mail({ id: "a", label: "Inbox", account, older_waits: true }), mail({ id: "b", label: "Sent mail", account, older_waits: true })]);
+  const note = await screen.findByText(`${account}: older mail waits for your choice of how far back to read`);
+  expect(note.getAttribute("data-coverage")).toBe("looked");
+  expect(screen.getAllByText(/waits for your choice/)).toHaveLength(1);
+  expect(screen.queryByText(/has not been read yet/)).toBeNull();
+});
+
 test("a source with no look-back date says nothing about it and offers no way to look further back", async () => {
   header([mail({ looked_back_to: null, look_back_choices: [] })]);
   await screen.findByText(/Checked 1 connection/);
@@ -159,17 +186,30 @@ test("picking how far shows the count and the cost before anything is read, and 
   await waitFor(() => expect(screen.queryByRole("combobox", { name: "How much further" })).toBeNull());
 });
 
-test("mail with no price says it uses the plan's allowance, and a held look says it waits for the go", async () => {
+test("mail with no price on a flat plan says it uses the plan's allowance, and a held look says it waits for the go", async () => {
   const user = userEvent.setup();
   open([mail()], {
     "GET watch/m/look-back?days=30": () => view({ count: 1, estimate_usd: null, unpriced: 1 }),
     "POST watch/m/look-back": () => view({ count: 1, taken: 1, started: false }),
+    "GET ai/accounts": () => [{ name: "plan", subscription: true } as unknown as S["AiAccountView"]],
   });
   await lookFurtherBack(user);
   await user.selectOptions(await screen.findByRole("combobox", { name: "How much further" }), "30");
   expect(await screen.findByText(`1 item from ${day("2026-07-07")} on. It uses your plan's allowance.`)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look back" }));
   expect(await screen.findByText("1 older item from Work mail is taken in. It waits for your go on Today before the assistant reads it.")).toBeInTheDocument();
+});
+
+test("mail with no price on an account that isn't a flat plan says the price isn't known, never covered", async () => {
+  const user = userEvent.setup();
+  open([mail()], {
+    "GET watch/m/look-back?days=30": () => view({ count: 1, estimate_usd: null, unpriced: 1 }),
+    "GET ai/accounts": () => [{ name: "paid", subscription: null } as unknown as S["AiAccountView"]],
+  });
+  await lookFurtherBack(user);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "How much further" }), "30");
+  const found = await screen.findByText(`1 item from ${day("2026-07-07")} on. The price isn't known.`);
+  expect(found).not.toHaveTextContent(/allowance|free|covered/i);
 });
 
 test("when the source doesn't reach that far back the answer says where its mail starts, before and after", async () => {
@@ -200,7 +240,7 @@ test("a cost is written 'about X, at most Y', and 'at most' is left out when the
   });
   const { t, estimate, money } = result.current;
   expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 0 }, estimate, t, money)).toBe("About $1.40 in all, at most $5.20.");
-  expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 3 }, estimate, t, money)).toBe("About $1.40 plus some of your plan's allowance, at most $5.20.");
+  expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 3 }, estimate, t, money, undefined, true)).toBe("About $1.40 for the priced work, at most $5.20 for that work. The rest uses your plan's allowance.");
   expect(costWords({ estimate_usd: 5.2, estimate_max_usd: 5.2, unpriced: 0 }, estimate, t, money)).toBe("About $5.20 in all.");
   expect(costWords({ estimate_usd: 5.201, estimate_max_usd: 5.204, unpriced: 0 }, estimate, t, money)).toBe("About $5.20 in all.");
   expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 0, capped: true }, estimate, t, money)).not.toContain("at most");
@@ -212,7 +252,25 @@ test("a most above the day's stop names the stop, and a most under it does not",
   });
   const { t, estimate, money } = result.current;
   expect(costWords({ estimate_usd: 0.72, estimate_max_usd: 5.94, unpriced: 0 }, estimate, t, money, 2)).toBe(
-    "About $0.72 in all, at most $5.94. No more than $2.00 is spent in a day.",
+    "About $0.72 in all, at most $5.94. The app starts no more than $2.00 of work a day, by its own estimates.",
   );
   expect(costWords({ estimate_usd: 0.72, estimate_max_usd: 1.5, unpriced: 0 }, estimate, t, money, 2)).toBe("About $0.72 in all, at most $1.50.");
+});
+
+test("work with no known price says the price isn't known unless the account is on a flat plan, and never free, zero or covered", () => {
+  const { result } = renderHook(() => ({ t: useWords().t, estimate: useEstimate(), money: useMoney() }), {
+    wrapper: ({ children }: { children: ReactNode }) => <WordingProvider>{children}</WordingProvider>,
+  });
+  const { t, estimate, money } = result.current;
+  // No price at all: a flat plan uses its allowance; any other account's price is not known.
+  expect(costWords({ estimate_usd: null, unpriced: 4 }, estimate, t, money, undefined, true)).toBe("It uses your plan's allowance.");
+  const unknown = costWords({ estimate_usd: null, unpriced: 4 }, estimate, t, money);
+  expect(unknown).toBe("The price isn't known.");
+  // A total with an unknown part is the known part and that some work has no known price.
+  const partly = costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 3 }, estimate, t, money, 2);
+  expect(partly).toBe("About $1.40 for the part with a known price, at most $5.20 for that part; some of the work has no known price. The app starts no more than $2.00 of work a day, by its own estimates.");
+  expect(costWords({ estimate_usd: 1.4, unpriced: 3, capped: true }, estimate, t, money)).toContain("some of the work has no known price");
+  for (const words of [unknown, partly]) expect(words).not.toMatch(/\$0(?!\.\d*[1-9])|free|covered|allowance/i);
+  // The daily limit is the app's own limit on what it starts, never one on the bill.
+  expect(partly).not.toMatch(/spent|billed|charged/i);
 });

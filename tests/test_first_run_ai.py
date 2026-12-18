@@ -59,6 +59,21 @@ def test_the_endpoints_route_carries_the_recommendation_and_the_step_links(tmp_p
         assert got["signup_url"] == kind["signup_url"] and got["credit_url"] == kind["credit_url"]
 
 
+def test_every_kind_on_offer_declares_where_its_data_goes_and_only_local_ones_say_local(tmp_path):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    shown = c.get(f"{api}/ai/endpoints").json()
+    assert shown and all(k["data_path"] in ("local", "remote", "unknown") for k in shown)
+    for k in shown:
+        if k["data_path"] == "local":
+            assert k["base_url"].startswith(("http://localhost", "http://127.0.0.1"))
+        if k["adapter"] == "cli-agent":
+            assert k["data_path"] == "unknown" and k["data_path_detail"] == "program"
+        if k["base_url"] and k["data_path"] == "remote":
+            assert k["data_path_detail"] in ("network", "service")
+    assert {k["id"] for k in shown if k["data_path"] == "local"} <= {k["id"] for k in shown if k["local"]}
+
+
 # ---- the data question: a new account reads only open material ------------------------------------------------------
 
 

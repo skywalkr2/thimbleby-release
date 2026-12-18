@@ -55,6 +55,20 @@ def test_the_summary_comes_from_the_manifest_not_the_description():
     assert packs.compatible(entry, "0.3.33") is True and packs.compatible(entry, "0.4.0") is False
 
 
+def test_the_summary_says_what_an_entry_will_ask_for_in_each_group_and_nothing_for_an_empty_one():
+    what = packs.summary(
+        {"channels": ["p/send", "p/write"], "sign_ins": ["p/account"], "connectors": []},
+        {"reads": ["coverage", "reading", "bogus"], "secrets": ["k"], "network": ["a.example.com"]},
+    )
+    assert what["core_reads"] == ["coverage", "reading"] and what["acts"] == 2
+    assert what["reaches"]["hosts"] == ["a.example.com"] and what["reaches"]["keys"] == 1
+    assert packs.summary({}, {"reads": ["reading"]})["core_reads"] == ["reading"]
+    none = packs.summary({}, {})
+    assert none["core_reads"] == [] and none["acts"] is None and none["reads"] == []
+    assert none["reaches"] == {"sign_ins": [], "hosts": [], "programs": [], "keys": 0}
+    assert none["keeps"] == "internal"
+
+
 def test_a_sign_in_is_named_by_the_label_its_add_on_declares_never_by_its_id():
     provides = {"sign_ins": ["print/account", "print/other"]}
     named = packs.summary(provides, {}, {"print/account": "your Print account"})["reaches"]["sign_ins"]

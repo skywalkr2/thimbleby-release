@@ -1,5 +1,6 @@
-"""This week (design 7.7): what is due by the end of the week, who is waiting on the person and which meetings to hold,
-across every project, from today through the configured last working day. Reads only.
+"""This week (design 7.7): what is due by the end of the week (a to-do past its day and still open too), who is
+waiting on the person and which meetings to hold, across every project, through the configured last working day.
+Reads only.
 
 The week's end is the last working day the reminders settings name (`steward.reminders.working_last_day`); on a day
 after it, the week is the next one. Something on hold is never due, so it is not listed.
@@ -126,13 +127,13 @@ def this_week(store: Any, cfg: Any, now: datetime) -> Week:
     waiting: dict[tuple[str, str | None], Waiting] = {}
     for record in reader.list("action"):
         d = record.data
-        if d.get("status") != "open" or standing_hold(reader, d, people):
+        if d.get("status") != "open" or standing_hold(reader, d, people, today=today):
             continue
         day = firm_due(d)
         owners = [o["person"] for o in d.get("owners") or [] if o.get("person")]
         mine = pm is not None and pm in owners
         kind = "due"
-        counted = day is not None and today <= day <= last
+        counted = day is not None and day <= last
         meeting = is_meeting_to_set_up(cfg, d)
         lead = lead_of(cfg, d)
         if day is not None and meeting and invitation_out(d):

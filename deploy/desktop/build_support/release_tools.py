@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import importlib.metadata
+import json
 import os
 import platform
 import re
@@ -18,7 +19,8 @@ def release_notes(changelog: str, version: str) -> str:
     """The text of a version's section of the change log: the lines under its `## <version> (<date>)` heading, up to the
     next `## ` heading. The versions are compared as versions, so `0.1.0a1` finds `## 0.1.0a1 (...)`. A version with no
     section, or an empty one, raises `ValueError` saying so, so a release is never made with empty notes. A section
-    still headed `(unreleased)` is refused too: its date is set to the tag's day before the tag is made."""
+    still headed `(unreleased)` is refused too: the section is frozen and dated when the candidate is cut, before its
+    build."""
     wanted = Version(version)
     found = False
     lines: list[str] = []
@@ -33,7 +35,8 @@ def release_notes(changelog: str, version: str) -> str:
                 found = False
             if found and (heading.group(2) or "").strip().lower() == "unreleased":
                 raise ValueError(
-                    f"CHANGELOG.md's section for {wanted} is still headed (unreleased); set it to the tag's day first"
+                    f"CHANGELOG.md's section for {wanted} is still headed (unreleased); "
+                    "date it when the candidate is cut, before its build"
                 )
             continue
         if found:
@@ -46,13 +49,38 @@ def release_notes(changelog: str, version: str) -> str:
     return text + "\n"
 
 
-def write_build_stamp(path: Path, env: Mapping[str, str]) -> bool:
-    """Stamp the build's number and commit where the app reads them (`engine/build_info.py`), from the build service's
-    run number and commit. A build with neither (one made by hand on a computer) is left unstamped, which About says."""
+MAKER_FILE = Path(__file__).resolve().with_name("maker.json")
+
+
+def read_maker(path: Path = MAKER_FILE) -> dict[str, str]:
+    """The maker's name and copyright line, kept once in the release metadata. A missing, unreadable or empty one
+    raises, so an installer is never built with no publisher."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"The maker file {path.name} can't be read") from error
+    maker, copyright_line = (data.get(key, "") if isinstance(data, dict) else "" for key in ("maker", "copyright"))
+    if (
+        not isinstance(maker, str)
+        or not maker.strip()
+        or not isinstance(copyright_line, str)
+        or not copyright_line.strip()
+    ):
+        raise SystemExit(f"The maker file {path.name} must name the maker and its copyright line")
+    return {"maker": maker.strip(), "copyright": copyright_line.strip()}
+
+
+def write_build_stamp(path: Path, env: Mapping[str, str], maker: str = "") -> bool:
+    """Stamp the build's number, commit and maker where the app reads them (`engine/build_info.py`), from the build
+    service's run number and commit. A build with no run number and commit (one made by hand on a computer) is left
+    without a number, which About says; the maker alone is still stamped when there is one."""
     number, commit = env.get("GITHUB_RUN_NUMBER", ""), env.get("GITHUB_SHA", "")
+    maker_line = f"maker: {json.dumps(maker)}\n" if maker.strip() else ""
     if not number.isdigit() or int(number) < 1 or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        if maker_line:
+            path.write_text(maker_line, encoding="utf-8")
         return False
-    path.write_text(f"number: {int(number)}\ncommit: {commit[:7]}\n", encoding="utf-8")
+    path.write_text(f"number: {int(number)}\ncommit: {commit[:7]}\n{maker_line}", encoding="utf-8")
     return True
 
 
@@ -66,9 +94,13 @@ def main() -> None:
         # A build started by hand from the Actions tab has no tag: it is the version the package says.
         tag = os.environ.get("RELEASE_TAG") or "v" + importlib.metadata.version("thimbleby")
         version, numeric = release_versions(tag)
+        maker = read_maker()
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
-            output.write(f"APP_VERSION={version}\nWINDOWS_VERSION={numeric}\n")
-        write_build_stamp(root / "catalog" / "build.yaml", os.environ)
+            output.write(
+                f"APP_VERSION={version}\nWINDOWS_VERSION={numeric}\n"
+                f"APP_PUBLISHER={maker['maker']}\nAPP_COPYRIGHT={maker['copyright']}\n"
+            )
+        write_build_stamp(root / "catalog" / "build.yaml", os.environ, maker["maker"])
     elif args.step == "notes":
         # Runs before anything is built, so a tag with no section in the change log stops there.
         try:

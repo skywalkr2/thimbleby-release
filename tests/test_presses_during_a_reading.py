@@ -16,6 +16,13 @@ from engine import watch
 from tests.test_handled import app, get, row  # noqa: F401  (the fixture)
 
 ANSWER_WITHIN = 1.0
+#: A guard against a hang, never a pass condition: every wait below ends the moment the event it is for happens, and
+#: only a press or thread that never gets there is reported once this long has passed.
+HANG_GUARD = 60.0
+
+
+#: The threads the presses ran on, so the fixture's end can wait for each before the workspace goes away.
+PRESSES: list[threading.Thread] = []
 
 
 def press(client, path, body=None):
@@ -26,12 +33,14 @@ def press(client, path, body=None):
         began = time.monotonic()
         out["response"] = client.post(path, json=body) if body is not None else client.post(path)
         out["seconds"] = time.monotonic() - began
-        # The reading still holds its lock: the answer came without waiting for it.
-        out["during_reading"] = not getattr(client, "release_reading", threading.Event()).is_set()
+        # The reading's lock is still held (the flag is cleared just before the lock is let go), so the answer came
+        # without waiting for it, and the lock was not let go by the guard running out.
+        out["during_reading"] = client.reading_holds.is_set() and not client.release_reading.is_set()
 
     thread = threading.Thread(target=run, daemon=True)
+    PRESSES.append(thread)
     thread.start()
-    thread.join(ANSWER_WITHIN * 3)
+    thread.join(HANG_GUARD)
     return out
 
 
@@ -40,26 +49,42 @@ def reading(app):  # noqa: F811
     """A long reading of the source: its read lock is held by another thread until the test ends."""
     ws, cfg, store, client, base = app
     held, release = threading.Event(), threading.Event()
+    #: Set while the lock is really held, cleared just before it is let go; `ran_out` records that the hang guard, not
+    #: the test, ended the hold.
+    holds, ran_out = threading.Event(), threading.Event()
 
     def long_read():
         with watch._read_lock(ws, "m"):
             held.set()
-            release.wait(30)
+            holds.set()
+            if not release.wait(HANG_GUARD):
+                ran_out.set()
+            holds.clear()
 
     thread = threading.Thread(target=long_read, daemon=True)
     thread.start()
-    assert held.wait(5)
+    assert held.wait(HANG_GUARD)
     # The worker's jobs loop is running, as it is for a person (the app is built without starting the worker).
     worker = client.app.state.worker
-    loop = threading.Thread(target=release.wait, args=(30,), daemon=True)
+    loop = threading.Thread(target=release.wait, args=(HANG_GUARD,), daemon=True)
     loop.start()
     worker._jobs = loop
     client.release_reading = release
+    client.reading_holds = holds
     yield app
     release.set()
-    thread.join(5)
-    loop.join(5)
+    # Nothing outlives the test: the reading, the presses and the threads the worker took apart end before the
+    # workspace is removed (a thread still using the store when its folder goes is what could end a worker's process).
+    thread.join(HANG_GUARD)
+    loop.join(HANG_GUARD)
+    for t in list(PRESSES) + list(worker._asks_apart):
+        t.join(HANG_GUARD)
+    running = [t for t in [thread, loop, *PRESSES, *worker._asks_apart] if t.is_alive()]
+    PRESSES.clear()
     worker._jobs = None
+    # Fail, before the store is closed under them, if the hang guard ended the hold or a thread is still going.
+    assert not ran_out.is_set(), "the reading's lock was let go by the hang guard while a press was under test"
+    assert not running, f"{len(running)} thread(s) of the reading, a press or the worker had not ended"
 
 
 #: The processor time each handler's own thread spent on its request, newest last (see `handler_work`).
@@ -189,11 +214,13 @@ def test_the_recent_past_is_handed_in_once_the_reading_ends(reading, monkeypatch
     ws, cfg, store, client, base = reading
     worker = client.app.state.worker
     handed: list[bool] = []
+    done = threading.Event()
     real = watch.hand_in_recent
 
     def hand_in(*args, **kwargs):
         result = real(*args, **kwargs)
         handed.append(client.release_reading.is_set())  # when the hand-in finished: after the reading, or during it
+        done.set()
         return result
 
     monkeypatch.setattr(watch, "hand_in_recent", hand_in)
@@ -201,7 +228,8 @@ def test_the_recent_past_is_handed_in_once_the_reading_ends(reading, monkeypatch
     (asked,) = [t for t in worker._asks_apart if t.is_alive()]
     assert handed == [], "nothing was handed in while the reading held the source"
     client.release_reading.set()
-    asked.join(10)
+    assert done.wait(HANG_GUARD), "the hand-in never ran after the reading ended"
+    asked.join(HANG_GUARD)
     assert not asked.is_alive()
     assert handed == [True], "the recent past was handed in once, after the reading ended"
 
@@ -216,4 +244,4 @@ def test_check_the_synced_folder_now_answers_at_once_while_a_write_of_it_runs(re
     worker.sync_if_changed = lambda: (asked.set(), real())[1]
     with worker._sync_lock:
         assert answered(press(client, f"{base}/sync/check")).status_code == 200
-        assert asked.wait(5), "the pass was asked for"
+        assert asked.wait(HANG_GUARD), "the pass was asked for"

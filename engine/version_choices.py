@@ -10,8 +10,8 @@ families in `engine.versions` read those settings, so a choice takes effect the 
 older-version rule never undoes it. A choice is also a correction: it records a signal.
 
 The question "Which copy is the current one?" is asked once for a family whose copies can't be told apart by version
-or date (`ask`); its answer names the current copy (`keep_answer`); setting it aside leaves the family to the modified
-time, which is the last resort (`given_up`).
+or date (`ask`); its answer names the current copy (`keep_answer`); setting it aside leaves both copies open and
+the family unasked.
 """
 
 from __future__ import annotations
@@ -350,11 +350,6 @@ def questions(view: Any, source: str) -> list[Any]:
         for q in view.list("question")
         if (q.data.get("resolves") or {}).get("kind") == VERSION_QUESTION and q.data["resolves"].get("source") == source
     ]
-
-
-def given_up(view: Any, source: str) -> set[str]:
-    """The families whose question was set aside: the modified time decides them, as the last resort."""
-    return {q.data["resolves"]["family"] for q in questions(view, source) if q.data["status"] == "dropped"}
 
 
 def ask(tx: Any, source: str, person: str, family: str, copies: Any, why: str) -> str | None:

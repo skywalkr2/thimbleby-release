@@ -6,13 +6,25 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from api.schemas import LookedAt, Ok, SideCount, ViewCount, WaitingCount, WaitingCounts
-from engine import sides, waiting
+from api.scoped import read_scoped
+from engine import handled, sides, waiting
 from engine.config import Config
 from engine.storage import Store
 from engine.today import zone
 from engine.views import view_records
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
+
+
+def first_tab(things: list[waiting.Thing]) -> str | None:
+    """The first Handled list that holds one of these things, in the lists' order; none when none is on a list."""
+    on = {t.tab for t in things}
+    return next((tab for tab in handled.TABS if tab in on), None)
+
+
+def tab_counts(things: list[waiting.Thing]) -> dict[str, int]:
+    """How many of these things are on each Handled list, in the lists' order; a list with none is left out."""
+    return {tab: n for tab in handled.TABS if (n := sum(1 for t in things if t.tab == tab))}
 
 
 def counted(
@@ -26,11 +38,27 @@ def counted(
     held = [*held, sides.UNASSIGNED] if held and any(t.side == sides.UNASSIGNED for t in found) else held
     return WaitingCount(
         total=len(found),
-        sides=[SideCount(side=side, count=loose + sum(1 for t in found if t.side == side)) for side in held],
+        tab=first_tab(found),
+        tabs=tab_counts(found),
+        sides=[
+            SideCount(
+                side=side,
+                count=loose + sum(1 for t in found if t.side == side),
+                tab=first_tab([t for t in found if t.side is None or t.side == side]),
+                tabs=tab_counts([t for t in found if t.side is None or t.side == side]),
+            )
+            for side in held
+        ],
         views=[
             ViewCount(
                 view=view_id,
                 count=sum(1 for t in found if t.side is None or view_id in t.views or (t.loose and t.side == side)),
+                tab=first_tab(
+                    [t for t in found if t.side is None or view_id in t.views or (t.loose and t.side == side)]
+                ),
+                tabs=tab_counts(
+                    [t for t in found if t.side is None or view_id in t.views or (t.loose and t.side == side)]
+                ),
             )
             for view_id, side in held_views or []
         ],
@@ -38,7 +66,7 @@ def counted(
 
 
 def build_waiting_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.get("/waiting")
     def counts() -> WaitingCounts:

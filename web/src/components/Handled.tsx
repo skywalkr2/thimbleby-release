@@ -1,6 +1,6 @@
-// Handled for you (design 7.20): what the app dealt with so the person didn't have to, on two tabs by whether the
-// assistant read it: what was sorted away before it read it (mail set aside and changes a rule closed, of any kind of
-// item) and mail it read with nothing to do. Rows are grouped by kind, by the reason they were handled or by sender,
+// Handled for you (design 7.20): what the app dealt with so the person didn't have to, on three tabs: the work taken care of
+// (HandledWork), and, by whether the assistant read it, what was sorted away before it read it (mail set aside and changes a
+// rule closed, of any kind of item) and mail it read with nothing to do. Rows are grouped by kind, by the reason they were handled or by sender,
 // collapsed, with a count and a Show more past a page of rows; a kind-of-item filter and a search narrow them. Every row says what kind of item it is and why, and offers Take a
 // closer look (or, for set-aside mail, Bring it in) in one click with Undo, each recording a correction. Bring it in asks
 // which side the mail belongs to, Personal or a business, only when there is more than one; with one it goes there at once.
@@ -12,7 +12,7 @@ import { useReviewTime } from "../lib/review-time";
 import { whenText as when } from "../lib/dates";
 import { useSetAside } from "../lib/set-aside";
 import { useSideFilter, useSides } from "../lib/sides";
-import { useLookedAt } from "../lib/waiting";
+import { useLookedAt, useWaiting, waitingTabsUnder, waitingTabUnder } from "../lib/waiting";
 import { recordView, toHash } from "../lib/views";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import { filterBarShown } from "../lib/filterbar";
@@ -22,6 +22,7 @@ import { Icon } from "../ui/Icon";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import styles from "./Handled.module.css";
 import { AssistantCloses } from "./HandledClosed";
+import { HandledWork } from "./HandledWork";
 import { HandledLearned } from "./HandledLearned";
 import { SafeText } from "./SafeText";
 import { SideFilter } from "./SideFilter";
@@ -39,11 +40,11 @@ import { TabStrip } from "../ui/TabStrip";
 import { Row, RowItem } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Item } from "../ui/ItemList";
-type Tab = S["HandledView"]["tab"];
+type Tab = "work" | S["HandledView"]["tab"];
 type Group = S["HandledView"]["group"];
 type Row = S["HandledRow"];
 type Item = S["HandledRow"]["item"];
-const TABS: Tab[] = ["set_aside", "read"];
+const TABS: Tab[] = ["work", "set_aside", "read"];
 const GROUPS: Group[] = ["kind", "reason", "sender", "account"];
 
 /** A sender as a person reads it: the name when there is one, else the address. "Name <address>" is shown as the name. */
@@ -55,10 +56,25 @@ function senderName(sender: string | null | undefined): string {
 /** How long typing waits before the list is asked for again. */
 const TYPING_MS = 250;
 
-export function Handled() {
-  const { t } = useWords();
+/** `start` is the view it opens on (Work taken care of unless a caller asks for another, as a link to one list does). */
+export function Handled(props: { start?: Tab } = {}) {
+  const { t, tn } = useWords();
   const ids = useId();
-  const [tab, setTab] = useState<Tab>("set_aside");
+  const waiting = useWaiting();
+  const side = useSideFilter();
+  // Followed from its count, the screen opens on the list that holds the rows counted; with nothing counted, or opened before the
+  // count is known (a page loaded straight onto this screen), on Work taken care of. Chosen once, on the first render, so the
+  // list never changes under the person when the count arrives later.
+  const landing = useRef<Tab | null>(null);
+  if (landing.current === null) landing.current = (waiting ? waitingTabUnder(waiting.handled, side.choice) : null) ?? "work";
+  // How many of the new rows each list holds: the whole count (every side and view) is kept from its first read, because the visit
+  // marks everything seen, and the share shown is the one for the side chosen now, so switching sides shows that side's own.
+  const arrived = useRef<S["WaitingCount"] | null>(null);
+  if (arrived.current === null && waiting) arrived.current = waiting.handled;
+  const newRows = { current: arrived.current ? waitingTabsUnder(arrived.current, side.choice) : null };
+  const [chosen, setChosen] = useState<Tab | null>(props.start ?? null);
+  const tab: Tab = chosen ?? landing.current ?? "work";
+  const setTab = setChosen;
   const [group, setGroup] = useState<Group | null>(null);
   const [item, setItem] = useState<Item | null>(null);
   const [more, setMore] = useState<Record<string, number>>({});
@@ -82,18 +98,26 @@ export function Handled() {
   }, [typed]);
 
   // With a side beside Personal the lists can be narrowed to one side: what came from a source serving it, or no one side.
-  const side = useSideFilter();
+  const { justMe } = useSides();
   const sideId = side.choice === "all" ? null : side.choice;
+  const onWork = tab === "work";
   const list = useQuery({
     queryKey: ["handled", tab, group, query, item, sideId],
-    queryFn: () => api.handled(tab, group, query, item, sideId),
+    queryFn: () => api.handled(tab === "work" ? "set_aside" : tab, group, query, item, sideId),
     placeholderData: keepPreviousData,
+    enabled: !onWork,
+  });
+  const work = useQuery({
+    queryKey: ["handled", "work", query, sideId],
+    queryFn: () => api.handledWorkList(query, sideId),
+    placeholderData: keepPreviousData,
+    enabled: onWork,
   });
   const shownGroup: Group = group ?? list.data?.group ?? "kind";
   const pageRows = list.data?.page_rows ?? 25;
   // A kind that the list no longer holds stops narrowing it.
-  const kinds = list.data?.kinds ?? [];
-  const counts = list.data?.counts;
+  const kinds = onWork ? [] : (list.data?.kinds ?? []);
+  const counts = onWork ? work.data?.counts : list.data?.counts;
   const toggle = (key: string) =>
     setOpened((now) => {
       const next = new Set(now);
@@ -108,11 +132,11 @@ export function Handled() {
         headingRef={heading}
         focusable
         title={t("handled.title")}
-        subtitle={list.data ? t(`handled.explain.${tab}`, { days: list.data.kept_days }) : undefined}
+        subtitle={(onWork ? work.data : list.data) ? t(`handled.explain.${tab}`, { days: (onWork ? work.data : list.data)?.kept_days ?? 0 }) : undefined}
         tabs={
           <TabStrip
             label={t("handled.tabs")}
-            options={TABS.map((name) => ({ value: name, label: t(`handled.tab.${name}`), count: counts ? counts[name] : undefined }))}
+            options={TABS.map((name) => ({ value: name, label: t(name === "work" && justMe ? "handled.tab.work.just_me" : `handled.tab.${name}`), count: counts ? counts[name] : undefined, note: name !== "work" && newRows.current?.[name] ? tn("handled.tab.new", newRows.current[name]) : undefined }))}
             value={tab}
             onChange={(name) => {
               setTab(name);
@@ -127,13 +151,18 @@ export function Handled() {
       {/* With nothing in the list (and nothing typed to narrow it) there is nothing to search or group, so the controls wait. */}
       {/* A short list (fewer than the filter bar's minimum) has nothing worth searching or grouping either, unless something is typed or a
           grouping other than the first is on, so the person can always take it off. */}
-      {list.data !== undefined && !(list.isSuccess && list.data.groups.length === 0 && !query && !typed && !item) && !(list.isSuccess && !filterBarShown(list.data.groups.reduce((n, g) => n + g.count, 0), !!query || !!typed || !!item || shownGroup !== GROUPS[0])) && (
+      {onWork && work.data !== undefined && (work.data.days.length > 0 || !!query || !!typed) && (
+        <div className={styles.bar}>
+          <SearchField id={`${ids}-search`} label={t("handled.search.work")} className={styles.search} value={typed} onChange={setTyped} />
+        </div>
+      )}
+      {!onWork && list.data !== undefined && !(list.isSuccess && list.data.groups.length === 0 && !query && !typed && !item) && !(list.isSuccess && !filterBarShown(list.data.groups.reduce((n, g) => n + g.count, 0), !!query || !!typed || !!item || shownGroup !== GROUPS[0])) && (
         <div className={styles.bar}>
           <SearchField id={`${ids}-search`} label={t("handled.search")} className={styles.search} value={typed} onChange={setTyped} />
           <SegmentedControl label={t("handled.group")} options={GROUPS.map((name) => ({ value: name, label: t(`handled.group.${name}`) }))} value={shownGroup} onChange={setGroup} />
         </div>
       )}
-      {kinds.length > 1 || item ? (
+      {!onWork && (kinds.length > 1 || item) ? (
         <TabStrip
           label={t("handled.filter")}
           value={item ?? ""}
@@ -142,7 +171,24 @@ export function Handled() {
         />
       ) : null}
       {picked.selected.size > 0 && <MailSelectionBar records={[...picked.selected]} onClear={picked.clear} />}
-      <ListState query={list} failed={t("handled.load_failed")}>
+      {onWork && (
+        <ListState query={work} failed={t("handled.load_failed")}>
+          {(data) => (
+            <HandledWork
+              data={data}
+              sideId={sideId}
+              query={query}
+              onClear={() => {
+                setTyped("");
+                setQuery("");
+              }}
+              sideNamed={side.choice !== "all" ? side.named : null}
+              showAll={() => side.set("all")}
+            />
+          )}
+        </ListState>
+      )}
+      {!onWork && <ListState query={list} failed={t("handled.load_failed")}>
         {(data) =>
           data.groups.length === 0 ? (
             query ? (
@@ -199,7 +245,7 @@ export function Handled() {
           </div>
           )
         }
-      </ListState>
+      </ListState>}
       {tab === "read" && <AssistantCloses />}
     </section>
   );

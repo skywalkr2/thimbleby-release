@@ -100,7 +100,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) 
 
 test("a rule that contradicts one in force is a line on Today asking which wins, with the three answers", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route("**/api/changes", (route) => route.fulfill({ json: [change("held")] }));
+  await page.route("**/api/changes/REQ-1", (route) => route.fulfill({ json: change("held") }));
   await page.route("**/api/today/queue", (route) =>
     route.fulfill({
       json: [

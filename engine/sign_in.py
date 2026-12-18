@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from engine.state_file import write_whole
+from engine.state_file import changing, write_whole
 
 #: How long a started sign-in waits for the service's answer.
 PENDING_SECONDS = 600
@@ -432,43 +432,51 @@ def access_token(
     """A current access token for one account (the only one signed in, when none is named), renewed first when it is
     about to run out. Raises SignInError when the person needs to sign in (again)."""
     now = time.time() if now is None else now
-    chosen = choose(keys, sign_in, account)
-    tokens, address = chosen.tokens, chosen.address
-    if tokens.get("refused"):
-        raise SignInError(f"The sign-in to {_named(sign_in, address)} was withdrawn. Sign in again.", account=address)
-    if float(tokens.get("expires_at") or 0) - now > RENEW_SECONDS:
-        return tokens["access_token"]
-    if not tokens.get("refresh_token") or not client_id:
-        raise SignInError(f"The sign-in to {_named(sign_in, address)} ran out. Sign in again.", account=address)
-    form = {
-        "grant_type": "refresh_token",
-        "refresh_token": tokens["refresh_token"],
-        "client_id": client_id,
-        "scope": " ".join(sign_in.scopes),
-    }
-    if client_secret:
-        form["client_secret"] = client_secret
-    from engine.connectors import ConnectorError
+    first = choose(keys, sign_in, account)
+    # The read, the renewal and the write are one step on this account's file, and the file is read again inside it: two
+    # threads that find the token near its end renew it once, and a renewal that worked is never kept as withdrawn.
+    with changing(_path(keys, sign_in, first.key)):
+        chosen = choose(keys, sign_in, account)
+        tokens, address = chosen.tokens, chosen.address
+        if tokens.get("refused"):
+            raise SignInError(
+                f"The sign-in to {_named(sign_in, address)} was withdrawn. Sign in again.", account=address
+            )
+        if float(tokens.get("expires_at") or 0) - now > RENEW_SECONDS:
+            return tokens["access_token"]
+        if not tokens.get("refresh_token") or not client_id:
+            raise SignInError(f"The sign-in to {_named(sign_in, address)} ran out. Sign in again.", account=address)
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": client_id,
+            "scope": " ".join(sign_in.scopes),
+        }
+        if client_secret:
+            form["client_secret"] = client_secret
+        from engine.connectors import ConnectorError
 
-    try:
-        response = web.post(sign_in.token_url, data=form)
-        renewed = _tokens(
-            response, now, keep_refresh=tokens["refresh_token"], keep_expires=tokens.get("refresh_expires_at")
-        )
-    except (ConnectorError, SignInError) as err:
-        if isinstance(err, ConnectorError) and err.kind not in ("auth", "no_access"):
-            raise  # the service is failing or out of reach: try again later, the sign-in still stands
-        keep(keys, sign_in, {**tokens, "refused": True}, address)
-        raise SignInError(
-            f"The sign-in to {_named(sign_in, address)} was withdrawn. Sign in again.", refused=True, account=address
-        ) from None
-    renewed["signed_in_at"] = tokens.get("signed_in_at")
-    renewed["account"] = tokens.get("account")
-    if tokens.get("acting"):
-        renewed["acting"] = True
-    renewed["scope"] = renewed.get("scope") or tokens.get("scope")
-    keep(keys, sign_in, renewed, address)
-    return renewed["access_token"]
+        try:
+            response = web.post(sign_in.token_url, data=form)
+            renewed = _tokens(
+                response, now, keep_refresh=tokens["refresh_token"], keep_expires=tokens.get("refresh_expires_at")
+            )
+        except (ConnectorError, SignInError) as err:
+            if isinstance(err, ConnectorError) and err.kind not in ("auth", "no_access"):
+                raise  # the service is failing or out of reach: try again later, the sign-in still stands
+            keep(keys, sign_in, {**tokens, "refused": True}, address)
+            raise SignInError(
+                f"The sign-in to {_named(sign_in, address)} was withdrawn. Sign in again.",
+                refused=True,
+                account=address,
+            ) from None
+        renewed["signed_in_at"] = tokens.get("signed_in_at")
+        renewed["account"] = tokens.get("account")
+        if tokens.get("acting"):
+            renewed["acting"] = True
+        renewed["scope"] = renewed.get("scope") or tokens.get("scope")
+        keep(keys, sign_in, renewed, address)
+        return renewed["access_token"]
 
 
 def account_status(account: Account, now: float | None = None) -> str:

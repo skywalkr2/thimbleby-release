@@ -160,3 +160,20 @@ def test_the_changeset_is_returned_unchanged_when_there_is_no_booking(env):
     _, cfg, store = env
     cs = CHANGESET.validate_python({"ops": []}, context={"op_models": store.plugins.ops})
     assert booking_entries.add_to(cs, cfg, store.read(), "no markup here") is cs
+
+
+@pytest.mark.parametrize(
+    "name, window",
+    [
+        ("lodging_jsonld.html", True),
+        ("rental_car_jsonld.html", True),
+        ("restaurant_jsonld.html", False),
+        ("flight_microdata.html", False),
+        ("event_jsonld.html", False),
+        ("train_jsonld.html", False),
+    ],
+)
+def test_a_stay_and_a_rental_car_are_windows_that_never_clash_and_what_the_person_attends_is_not(env, name, window):
+    _, cfg, _ = env
+    (op,) = booking_entries.entries(cfg, read(name)).ops
+    assert op.get("window", False) is window

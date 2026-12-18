@@ -31,7 +31,7 @@ const page = (kind: string, id: string, name: string, details: S["RecordPageView
   activity: [],
 });
 
-function serve(kind: string, id: string, fields: Record<string, unknown>, fieldViews: S["FieldView"][], shown: () => unknown) {
+function serve(kind: string, id: string, fields: Record<string, unknown>, fieldViews: S["FieldView"][], shown: () => unknown, more: Record<string, () => unknown> = {}) {
   const k = encodeURIComponent(kind);
   fakeApi({
     [`GET record?kind=${k}&id=${id}`]: () => ({ kind, id, version: 3, fields: { id, ...fields }, long_text: [] }),
@@ -45,6 +45,7 @@ function serve(kind: string, id: string, fields: Record<string, unknown>, fieldV
     "GET me": () => ({ person: "PER-1", full_name: "Robin Sample" }),
     [`GET plugin-actions?kind=${k}&id=${id}`]: () => [],
     [`GET task-kinds?kind=${k}&id=${id}`]: () => [],
+    ...more,
   });
 }
 
@@ -88,4 +89,42 @@ test("a to-do's page writes a date in its words as a day, in the heading and the
   // The to-do page's Due line writes the date as a day; its evidence quote is internal and not shown there.
   expect(details.textContent).toContain(`Due${day("2026-11-09")}`);
   expect(document.body.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+});
+
+test("a promise's page says who it was promised to and who said it once, and the news reads without a capital after a comma", async () => {
+  serve(
+    "action",
+    "ACT-3",
+    { text: "Send the cover proofs", due: "2026-11-09", promised_to: ["PER-3"], basis: "said", said_by: "PER-3" },
+    [field("text", "long_text"), field("promised_to", "other"), field("said_by", "other"), field("basis", "other")],
+    () => page("action", "ACT-3", "Send the cover proofs"),
+    {
+        "GET promises/ACT-3": () => ({
+          action: "ACT-3",
+          version: 3,
+          text: "Send the cover proofs",
+          status: "open",
+          quote: "I will send the cover proofs on Monday.",
+          owners: [{ id: "PER-1", name: "Robin Sample" }],
+          mine: true,
+          promised_to: [{ id: "PER-3", name: "Sam Okoro" }],
+          due: "2026-11-09",
+          due_words: null,
+          due_check: false,
+          basis: "said",
+          said_by: "Sam Okoro",
+          origin: null,
+          news: [{ on: "2026-11-02", text: "The cover proofs", delivered: true, credited: ["Robin Sample"], quote: null }],
+        }),
+      },
+  );
+  renderApp(<RecordPage kind="action" id="ACT-3" onBack={() => {}} />);
+  const why = await screen.findByRole("region", { name: "Why this is here" });
+  await waitFor(() => expect(why.querySelector('[data-promise="to"]')).toHaveTextContent("Sam Okoro"));
+  // One "Promised to" and one "Said by" on the whole page; the basis does not repeat the speaker.
+  expect(screen.getAllByText("Promised to")).toHaveLength(1);
+  expect(screen.getAllByText("Said by")).toHaveLength(1);
+  expect(document.querySelector('[data-promise="basis"]')?.textContent).not.toMatch(/Sam Okoro|said by/i);
+  expect(document.body.textContent).not.toMatch(/delivered, [A-Z]/);
+  expect(document.body.textContent).toContain("Delivered: The cover proofs.");
 });

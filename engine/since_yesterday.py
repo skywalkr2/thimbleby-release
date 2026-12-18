@@ -18,6 +18,8 @@ records the moment the list was last drawn and opened, and only ever moves forwa
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal
@@ -173,9 +175,24 @@ def _local_day(stamp: Any, cfg: Any) -> str | None:
     return moment.astimezone(zone(cfg)).date().isoformat() if moment is not None else None
 
 
-def build(ws: Any, view: Any, cfg: Any, people: Any, now: datetime, since: datetime | None = None) -> Plan:
+def build(
+    ws: Any,
+    view: Any,
+    cfg: Any,
+    people: Any,
+    now: datetime,
+    since: datetime | None = None,
+    *,
+    with_names: bool = True,
+    named_acts: frozenset[str] | None = None,
+    leaving: frozenset[str] = frozenset(),
+) -> Plan:
     """The list as of `now`, for the person who runs the app. `since` reaches back further than the usual window, for
-    the brief that covers everything since the last one."""
+    the brief that covers everything since the last one. With `with_names` false, who said what an entry rested on is
+    not worked out (`said_by`, `said_by_name` and `by_you` stay empty): for a reader that only counts entries. With
+    `named_acts`, who said it is worked out only for the entries of those acts (the others leave them empty): for a
+    reader that goes on to use only those. The changes in `leaving` are not read, and have no entry: for a reader that
+    drops what they would list anyway."""
     start = window_start(cfg, now, looked_at(view, people.pm))
     since = start if since is None else min(start, since)
     found: dict[tuple[str, str], tuple[datetime, Entry]] = {}
@@ -186,21 +203,47 @@ def build(ws: Any, view: Any, cfg: Any, people: Any, now: datetime, since: datet
         if held is None or (moment, entry.ref) > (held[0], held[1].ref):
             found[key] = (moment, entry)
 
-    every = {c.ref: c for c in closes.collect(view)}
-    for cs in view.shared_list("changeset"):
+    every = {c.ref: c for c in closes.collect(view, since, now, leaving)}
+    recent = [
+        cs
+        for cs in closes.changesets_since(view, since, leaving)
+        if (moment := _moment(cs.data["created_at"])) is not None
+        and since < moment <= now
+        and cs.data["status"] != "rejected"
+    ]
+    # What the changes in the window name is read in a few reads, whatever their number.
+    requests = view.get_many("request", [c.data["request"] for c in recent if c.data.get("request")])
+    # The saved items are read only for who said what an entry rested on.
+    sources = (
+        view.get_many("source", [r.data["source"] for r in requests.values() if r.data.get("source")])
+        if with_names
+        else {}
+    )
+    targets: dict[str, set[str]] = {"action": set(), "question": set()}
+    for cs in recent:
+        for outcome in cs.data["ops"]:
+            if outcome.get("status") == "applied" and (named := _target_of(outcome)) is not None:
+                targets[named[0]].add(named[1])
+    for kind, ids in targets.items():
+        view.get_many(kind, ids)
+    firsts = view.first_entries("action", targets["action"])
+    for cs in recent:
         moment = _moment(cs.data["created_at"])
-        if moment is None or not (since < moment <= now) or cs.data["status"] == "rejected":
-            continue
-        request = view.get("request", cs.data["request"]) if cs.data.get("request") else None
+        assert moment is not None
+        request = requests.get(cs.data["request"]) if cs.data.get("request") else None
         if cs.data.get("action") or (request is not None and request.data.get("origin") == "pm"):
             continue  # the person's own change
-        who = _who(ws, view, cfg, people, request, cs)
+        who = (
+            functools.cache(lambda cs=cs, request=request: _who(ws, view, cfg, people, request, cs, sources))
+            if with_names
+            else _no_one
+        )
         for outcome in cs.data["ops"]:
             if outcome.get("status") != "applied":
                 continue
             if any(p.get("severity") == "hold" for p in outcome.get("problems") or []):
                 continue  # the person released it from held: their decision
-            for key, entry in _entries_of(view, cfg, cs, outcome, request, who, every):
+            for key, entry in _entries_of(view, cfg, cs, outcome, request, who, every, firsts, named_acts):
                 keep(key, moment, entry)
     for close in every.values():
         moment = _moment(close.when)
@@ -241,14 +284,24 @@ class _Who:
     by_you: bool
 
 
-def _who(ws: Any, view: Any, cfg: Any, people: Any, request: Any, cs: Any) -> _Who:
+def _no_one() -> _Who:
+    return _Who(None, None, False)
+
+
+def _who(
+    ws: Any, view: Any, cfg: Any, people: Any, request: Any, cs: Any, sources: Mapping[str, Any] | None = None
+) -> _Who:
     """Who said what a change rested on: the one person the input came from, or the sender as written when that is not
     a known person. A change the engine made from the person's own sent mail is theirs."""
     if cs.data.get("by_rule") == RULE_REPLIED:
         return _Who(people.pm, people.name(people.pm) if people.pm else None, people.pm is not None)
     if request is None:
         return _Who(None, None, False)
-    source = view.get("source", request.data["source"]) if request.data.get("source") else None
+    source = None
+    if request.data.get("source"):
+        source = (
+            sources.get(request.data["source"]) if sources is not None else view.get("source", request.data["source"])
+        )
     if source is not None and (source.data.get("watched") or {}).get("by_you") and people.pm:
         return _Who(people.pm, people.name(people.pm), True)  # their own work in a watched source, mail they sent
     title = title_for(
@@ -264,8 +317,29 @@ def _who(ws: Any, view: Any, cfg: Any, people: Any, request: Any, cs: Any) -> _W
     return _Who(title.person, name, title.person is not None and title.person == people.pm)
 
 
+def _target_of(outcome: dict[str, Any]) -> tuple[str, str] | None:
+    """The kind and id of the record an op of a change is about, when it is one of the ops listed here."""
+    op = outcome.get("op") or {}
+    name = op.get("op", "")
+    if name == "event.set" or name not in _ACT_OF:
+        return None
+    kind = "question" if name.startswith("question.") else "action"
+    record_id = op.get("id")
+    if name == "action.add":
+        record_id = next((r["id"] for r in outcome.get("records") or [] if r.get("kind") == "action"), None)
+    return (kind, record_id) if record_id else None
+
+
 def _entries_of(
-    view: Any, cfg: Any, cs: Any, outcome: dict[str, Any], request: Any, who: _Who, every: dict[str, closes.Close]
+    view: Any,
+    cfg: Any,
+    cs: Any,
+    outcome: dict[str, Any],
+    request: Any,
+    who: Callable[[], _Who],
+    every: dict[str, closes.Close],
+    firsts: Mapping[str, dict[str, Any]] | None = None,
+    named_acts: frozenset[str] | None = None,
 ) -> list[tuple[tuple[str, str], Entry]]:
     op = outcome.get("op") or {}
     name = op.get("op", "")
@@ -285,8 +359,12 @@ def _entries_of(
     if target is None or target.data.get("status") == "held":
         return []
     if name == "action.add":
-        first = view.ledger(kind="action", record_id=target.id)
-        if first and first[0].get("changeset") != cs.id:
+        first = (
+            firsts.get(target.id)
+            if firsts is not None
+            else next(iter(view.ledger(kind="action", record_id=target.id)), None)
+        )
+        if first is not None and first.get("changeset") != cs.id:
             act = "merged"
     title = _text_of(view, kind, target.id) or target.id
     quote = _clip((op.get("evidence") or {}).get("quote"))
@@ -306,6 +384,7 @@ def _entries_of(
         detail = _clip(op.get("text"))
     elif name == "question.done":
         detail = _clip(op.get("answer"))
+    said = who() if named_acts is None or act in named_acts else _no_one()
     entry = Entry(
         ref=base,
         act=act,
@@ -315,9 +394,9 @@ def _entries_of(
         seen=seen,
         undo="changeset",
         quote=quote,
-        said_by=who.person,
-        said_by_name=who.name,
-        by_you=who.by_you,
+        said_by=said.person,
+        said_by_name=said.name,
+        by_you=said.by_you,
         reason=_clip(op.get("reason")) if act == "dropped" else None,
         day=str(day) if day else None,
         detail=detail,

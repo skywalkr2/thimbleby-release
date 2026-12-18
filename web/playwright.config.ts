@@ -4,7 +4,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
-import { daytimeAt, momentAt, mondayAt } from "./e2e/clock";
+import { daytimeAt, momentAt, mondayAt, weekdayAt } from "./e2e/clock";
 import { namedProjects, selectServers } from "./playwright.select";
 
 // PW_PORT_OFFSET moves every port the tests use by that much, so two runs (two checkouts) can share a computer.
@@ -53,6 +53,13 @@ const capture = { port: 8800 + offset };
 const scheduleReview = { port: 8743 + offset };
 // And the count of requests one click makes on Today: a fresh demo of its own, because the click keeps a review for good.
 const oneClick = { port: 8745 + offset };
+// And the copy-attestation check: a fresh demo of its own, because it copies a message and leaves it unsent.
+const copyAttest = { port: 8746 + offset };
+// And the put-off check: a fresh demo with a to-do told and a question sent long enough ago that a follow-up is due.
+const followupsDefer = { port: 8748 + offset };
+// And the drop-and-note journey: a fresh demo with the stand-in channel for a plain mailbox, a person told about three to-dos and a
+// held drop of two of them.
+const dropNote = { port: 8733 + offset };
 
 // And the check that a business is a group and not a project: a workspace made like the "Just me" one, to which the test adds a
 // business and a project before it looks at their pages.
@@ -63,9 +70,24 @@ const sides = { port: 8763 + offset };
 // every choice of the filter.
 const sideFilter = { port: 8765 + offset };
 
+// And the briefing's side scope: a job beside Personal, three watched sources (the job's mail, a calendar for Personal and a spare
+// one for no side) and a meeting moved overnight on each side, the job's overlapping a Personal entry, on a Tuesday morning (the
+// morning brief is the only form due), so the briefing is read under each side and under All.
+const briefScope = { port: 8752 + offset };
+const tuesdayMorningAt = weekdayAt(2).replace("T12:00:00Z", "T09:00:00Z");
+
 // And people and record pages: a workspace like the side filter's, but a server of its own, because the tests add people, a business and
 // a job to it, which the side filter's counts must not see.
 const peopleRecords = { port: 8767 + offset };
+
+// The evidence links' replay of the ways a person is sent to a line of Today: a workspace like the side filter's with three clashes on
+// one side (so two fold) and the evidence, on a server of its own, because it switches sides and changes the stored pick, and the
+// people and record tests add to the data it reads.
+const evidenceLinks = { port: 8802 + offset };
+
+// And the Friday evening of a person with no work side: its server's clock starts at 7 PM on a Friday (outside the working
+// hours, before the quiet hours), with one decision that came in minutes before, which Today must show at once.
+const personalEvening = { port: 8803 + offset, clockAt: "2026-12-11T19:00:00Z" };
 
 // And the first day: a workspace made as a person with no work makes it, with a business set up through the setup route and
 // nothing else in it but one run waiting for the first go, read as it stands (the check on rows of empty parts, and the
@@ -75,12 +97,15 @@ const firstDay = { port: 8764 + offset };
 // screen's own race and never another scenario writing Settings at the same moment.
 const quickEdits = { port: 8766 + offset };
 const assistantBusy = { port: 8776 + offset };
+const draftOffer = { port: 8801 + offset };
 // The data-and-trust checks edit records (several quick edits, a follow-on), so they have a server of their own.
 const dataTrust = { port: 8775 + offset };
 
 // And a person with several businesses whose names are long: Personal beside a job and three businesses (the many-sides seed),
 // read at a phone, a tablet and a desktop width.
 const manySides = { port: 8771 + offset };
+// And the same-name check: the many-sides seed on a server of its own, because it adds projects the long-names checks would count.
+const sameName = { port: 8747 + offset };
 
 // The journeys start the app as a person does (a new workspace, then the serve command) beside a process that plays the
 // outside services; each pair works in one state folder that the start-up script clears. Two pairs: one for the
@@ -107,12 +132,23 @@ const frame = pair(8709, 8710, 8711);
 // The people the assistant offers after setup (batch PO1, H5-78 and H5-79): a fresh install whose People step is skipped, then a look's
 // people arrive; they are a line on Today, taken in one change each, and the walkthrough stays shut.
 const peopleOffers = pair(8715, 8716, 8717);
+// The mail step's screening words after the AI step was left out (S-0916): a fresh install walked past Your AI account by
+// choosing to do it later.
+const aiSkippedMail = pair(8820, 8821, 8822);
+// The backup key at setup (S-1110): a fresh install whose home folder holds a cloud drive's folder, walked to the Backups step.
+const backupKey = pair(8830, 8831, 8832);
+// The mail step after a sign-in (S-1109, S-1117): a fresh install with the mail add-on on, walked to Mail and calendar, where what is
+// read is recorded from the return until it settles, and a second account is connected.
+const setupMail = pair(8840, 8841, 8842);
 // A person with three accounts of one mail and calendar service: the app with the mail add-on on, beside fake services that play
 // three people (`--accounts 3`), signed in one after the other through the service's own page.
 const accounts = pair(8768, 8769, 8770);
 // The rough paths (U4-0b): a fresh install with the mail add-on on, where a person presses only Continue and skip, then does
 // the things that go wrong on the screens after it (Today, Settings, the pick-lists).
 const rough = pair(8740, 8741, 8742);
+// A command-line AI account added in setup, then read on every screen that says whether the assistant is ready (S-1136), and a hand-in
+// stopped for want of access to its material, put right from Today (S-1137): a fresh install with a stand-in agent program to name.
+const agentAccount = pair(8609, 8610, 8611);
 
 // The review's setup and Settings fixes (batch R2): a workspace made as a person makes it, with the mail add-on on, beside fake
 // services that play three people, so setup is walked from its first screen and Settings is read on the same workspace.
@@ -134,6 +170,10 @@ const re4 = pair(8600, 8601, 8602);
 // walked from a fresh install with both signed in and a month read in full, and what the service was asked is checked against its
 // own penalty windows.
 const re5 = pair(8603, 8604, 8605);
+
+// A check while the inbox and calendar are both held (S-0930): one account signed in through the service's own page, then the
+// made-up service asks to wait on its reads; what Check now says is read on Today.
+const outage = pair(8606, 8607, 8608);
 /** Seconds the made-up mail service refuses an account's every request after a refusal; the journey reads it to check the windows. */
 const QUOTA_PENALTY = 6;
 process.env.JOURNEY_RE5_QUOTA_PENALTY = String(QUOTA_PENALTY);
@@ -153,8 +193,11 @@ process.env.JOURNEY_MAIL_FAKE_PORT = String(mail.fakePort);
 process.env.JOURNEY_NEW_START_FAKE_PORT = String(newStart.fakePort);
 process.env.JOURNEY_EVENING_FAKE_PORT = String(evening.fakePort);
 process.env.JOURNEY_SETTINGS_FAKE_PORT = String(settingsFixes.fakePort);
+process.env.JOURNEY_BACKUP_KEY_FAKE_PORT = String(backupKey.fakePort);
+process.env.JOURNEY_SETUP_MAIL_FAKE_PORT = String(setupMail.fakePort);
 process.env.JOURNEY_FRAME_FAKE_PORT = String(frame.fakePort);
 process.env.JOURNEY_ACCOUNTS_FAKE_PORT = String(accounts.fakePort);
+process.env.JOURNEY_OUTAGE_FAKE_PORT = String(outage.fakePort);
 process.env.JOURNEY_ROUGH_FAKE_PORT = String(rough.fakePort);
 process.env.JOURNEY_R2_FAKE_PORT = String(reviewR2.fakePort);
 process.env.JOURNEY_THREE_FAKE_PORT = String(threeMailboxes.fakePort);
@@ -184,9 +227,9 @@ const freshServer = (p: ReturnType<typeof pair>, flags: string, env: Record<stri
   });
 
 // Started after the app, which clears the state folder first.
-const fakeServices = (p: ReturnType<typeof pair>, flags = "") =>
+const fakeServices = (p: ReturnType<typeof pair>, flags = "", at: string = momentAt) =>
   on(p.port, {
-    ...atMoment,
+    env: { E2E_CLOCK_AT: at },
     command: `uv run python -m tests.fake_services --port ${p.fakePort} --https-port ${p.httpsPort} --state "${p.state}" ${flags}`,
     cwd: "..",
     url: `http://127.0.0.1:${p.fakePort}/__e2e/info`,
@@ -213,23 +256,30 @@ export const allProjects = [
       ...(s.base === "/" ? [{ name: `${s.name}-tables`, testMatch: /tables\.spec\.ts/, use, dependencies: [s.name] }] : []),
     ];
   }),
-  { name: "layout", testMatch: /(layout|sh1-shell|handled|guards|internals|changed-rows|changed-widths|today-work|shared-rules|today-todos-46|counts-status|qf1-forms-and-todos|guess-and-ai-defaults|hand-over-one-door|states-phone|w1-today-lines|learned-review|learned-on-its-own|read-back|u5-changed|u6-[a-z]+)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
+  { name: "layout", testMatch: /(?:^|[\\/])(layout|sh1-shell|handled|hold-actions|held-person-details|guards|internals|changed-rows|changed-widths|changed-outcomes|today-work|shared-rules|today-todos-46|counts-status|qf1-forms-and-todos|guess-and-ai-defaults|hand-over-one-door|states-phone|states-reads-once|w1-today-lines|learned-review|learned-on-its-own|read-back|u5-changed|read-now-busy|u6-[a-z]+)\.spec\.ts$/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
   { name: "access", testMatch: /(work-access|ai-costs)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${access.port}/` } },
   { name: "one-click", testMatch: /today-one-click\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${oneClick.port}/` } },
+  { name: "drop-note", testMatch: /drop-note\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${dropNote.port}/` } },
+  { name: "followups-defer", testMatch: /followups-defer\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${followupsDefer.port}/` } },
+  { name: "copy-attestation", testMatch: /copy-attestation\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${copyAttest.port}/` } },
   { name: "schedule-review", testMatch: /schedule-review\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${scheduleReview.port}/` } },
   { name: "root-timeline", testMatch: /timeline\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${timeline.port}/` } },
-  { name: "capacity", testMatch: /(today-(capacity|review|rail)|u5-today)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capacity.port}/` } },
+  { name: "capacity", testMatch: /(today-(capacity|review|rail|layout|steady)|review-shell|review-outcomes|density|u5-today)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capacity.port}/` } },
   { name: "outgoing", testMatch: /outgoing\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${outgoing.port}/` } },
   { name: "report-problem", testMatch: /report-problem\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${reportForm.port}/` } },
   { name: "acts", testMatch: /acts-journey\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${acts.port}/` } },
-  { name: "meetings", testMatch: /meetings-journey\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${meetings.port}/` } },
-  { name: "capture", testMatch: /capture-journey\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capture.port}/` } },
-  { name: "just-me", testMatch: /just-me\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${justMe.port}/` } },
+  { name: "meetings", testMatch: /(meetings-journey|briefing-page)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${meetings.port}/` } },
+  { name: "capture", testMatch: /capture-(journey|continuity)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capture.port}/` } },
+  { name: "just-me", testMatch: /(just-me|ai-data-path)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${justMe.port}/` } },
   { name: "sides", testMatch: /side-is-a-group\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sides.port}/` } },
-  { name: "side-filter", testMatch: /side-filter\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sideFilter.port}/` } },
-  { name: "people-records", testMatch: /(people-records|person-quality-setup-46)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${peopleRecords.port}/` } },
+  { name: "side-filter", testMatch: /(side-filter|pointed-parts)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sideFilter.port}/` } },
+  { name: "briefing-scope", testMatch: /briefing-scope\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${briefScope.port}/` } },
+  { name: "people-records", testMatch: /(people-records|person-quality-setup-46|canonical-navigation|side-people)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${peopleRecords.port}/` } },
+  { name: "evidence-links", testMatch: /evidence-links\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${evidenceLinks.port}/` } },
+  { name: "personal-evening", testMatch: /personal-evening\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${personalEvening.port}/` } },
   { name: "first-day", testMatch: /first-day.*\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${firstDay.port}/` } },
   { name: "quick-edits", testMatch: /quick-edits\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${quickEdits.port}/` } },
+  { name: "draft-offer", testMatch: /draft-offer\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${draftOffer.port}/` } },
   { name: "assistant-busy", testMatch: /assistant-busy\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${assistantBusy.port}/` } },
   { name: "data-and-trust", testMatch: /data-and-trust\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${dataTrust.port}/` } },
   { name: "late", testMatch: /late-evening\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${late.port}/` } },
@@ -250,11 +300,17 @@ export const allProjects = [
     testMatch: /journeys-new-start\.spec\.ts/,
     use: { baseURL: `http://127.0.0.1:${newStart.port}/`, ignoreHTTPSErrors: true },
   },
+  { name: "same-name-sides", testMatch: /same-name-sides\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sameName.port}/` } },
   { name: "long-names", testMatch: /long-names\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${manySides.port}/` } },
   {
     name: "accounts",
     testMatch: /(^|\/)accounts\.spec\.ts$/,
     use: { baseURL: `http://127.0.0.1:${accounts.port}/`, ignoreHTTPSErrors: true },
+  },
+  {
+    name: "check-outage",
+    testMatch: /check-outage\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${outage.port}/`, ignoreHTTPSErrors: true },
   },
   {
     name: "journeys-rough",
@@ -275,6 +331,26 @@ export const allProjects = [
     name: "people-offers",
     testMatch: /people-offers\.spec\.ts/,
     use: { baseURL: `http://127.0.0.1:${peopleOffers.port}/`, ignoreHTTPSErrors: true },
+  },
+  {
+    name: "backup-key-setup",
+    testMatch: /backup-key-setup\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${backupKey.port}/`, ignoreHTTPSErrors: true },
+  },
+  {
+    name: "setup-mail",
+    testMatch: /setup-mail\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${setupMail.port}/`, ignoreHTTPSErrors: true },
+  },
+  {
+    name: "agent-account",
+    testMatch: /agent-account\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${agentAccount.port}/` },
+  },
+  {
+    name: "ai-skipped-mail",
+    testMatch: /ai-skipped-mail\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${aiSkippedMail.port}/`, ignoreHTTPSErrors: true },
   },
   {
     name: "journeys-three-mailboxes",
@@ -302,7 +378,7 @@ export const allProjects = [
     use: { baseURL: `http://127.0.0.1:${reviewR2.port}/`, ignoreHTTPSErrors: true },
   },
   // The screens of the same review that need the demo data (follow-ups, to-dos): the layout server.
-  { name: "review-r2-demo", testMatch: /review-r2-demo\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
+  { name: "review-r2-data", testMatch: /review-r2-data\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
   // And the long-name sides: the side picker and the menu's names.
   { name: "review-r2-sides", testMatch: /review-r2-sides\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${manySides.port}/` } },
   { name: "review-r3", testMatch: /review-r3\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${reviewR3.port}/` } },
@@ -342,6 +418,27 @@ export const allServers = [
       command: `uv run python -m tests.e2e_server --port ${access.port} --base-path / --standin-account${clockFlag}`,
       cwd: "..",
       url: `http://127.0.0.1:${access.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(copyAttest.port, {
+      command: `uv run python -m tests.e2e_server --port ${copyAttest.port} --base-path /${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${copyAttest.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(dropNote.port, {
+      command: `uv run python -m tests.e2e_server --port ${dropNote.port} --base-path / --drop-note${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${dropNote.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(followupsDefer.port, {
+      command: `uv run python -m tests.e2e_server --port ${followupsDefer.port} --base-path / --waiting${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${followupsDefer.port}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
     }),
@@ -422,10 +519,24 @@ export const allServers = [
       reuseExistingServer: false,
       timeout: 60_000,
     }),
+    on(briefScope.port, {
+      command: `uv run python -m tests.e2e_server --port ${briefScope.port} --base-path / --brief-scope --plain-stages --clock-at ${tuesdayMorningAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${briefScope.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
     on(peopleRecords.port, {
-      command: `uv run python -m tests.e2e_server --port ${peopleRecords.port} --base-path / --sides --assistant-found --plain-stages${clockFlag}`,
+      command: `uv run python -m tests.e2e_server --port ${peopleRecords.port} --base-path / --sides --assistant-found --evidence --plain-stages --clock-at ${mondayAt}`,
       cwd: "..",
       url: `http://127.0.0.1:${peopleRecords.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(evidenceLinks.port, {
+      command: `uv run python -m tests.e2e_server --port ${evidenceLinks.port} --base-path / --sides --fold-clashes --assistant-found --evidence --plain-stages --clock-at ${tuesdayMorningAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${evidenceLinks.port}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
     }),
@@ -433,6 +544,13 @@ export const allServers = [
       command: `uv run python -m tests.e2e_server --port ${quickEdits.port} --base-path /${clockFlag}`,
       cwd: "..",
       url: `http://127.0.0.1:${quickEdits.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(draftOffer.port, {
+      command: `uv run python -m tests.e2e_server --port ${draftOffer.port} --base-path / --draft-offer${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${draftOffer.port}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
     }),
@@ -457,6 +575,13 @@ export const allServers = [
       reuseExistingServer: false,
       timeout: 60_000,
     }),
+    on(personalEvening.port, {
+      command: `uv run python -m tests.e2e_server --port ${personalEvening.port} --base-path / --personal-evening --plain-stages --clock-at ${personalEvening.clockAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${personalEvening.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
     on(justMe.port, {
       command: `uv run python -m tests.e2e_server --port ${justMe.port} --base-path / --just-me --plain-stages${clockFlag}`,
       cwd: "..",
@@ -475,6 +600,13 @@ export const allServers = [
       command: `uv run python -m tests.e2e_server --port ${manySides.port} --base-path / --many-sides --plain-stages${clockFlag}`,
       cwd: "..",
       url: `http://127.0.0.1:${manySides.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(sameName.port, {
+      command: `uv run python -m tests.e2e_server --port ${sameName.port} --base-path / --many-sides --plain-stages${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${sameName.port}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
     }),
@@ -505,8 +637,10 @@ export const allServers = [
     // A month read in full is also the go for what it brings (the person's pick), so a real-sized mailbox's month is worked by
     // the made-up assistant at its made-up prices: about two dollars, the default daily limit. The limit is raised here so the
     // journey tests the walk, not the default limit's edge (a limit reached is shown by test_first_reading_waits.py and test_silent_stops.py).
-    freshServer(re4, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30" }),
-    fakeServices(re4, "--accounts 1 --big-mailbox"),
+    // The real-sized journey reads Today's lines, and the since-yesterday line waits for the person's hours (`steward.hold_outside_hours`),
+    // so it runs in the daytime whatever moment the run is pinned to.
+    freshServer(re4, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30", E2E_CLOCK_AT: daytimeAt }),
+    fakeServices(re4, "--accounts 1 --big-mailbox", daytimeAt),
     // Two real-sized accounts read a month each: the same limit as above, raised for the same reason.
     freshServer(re5, "--mail --small-pages", { COCKPIT__AI__BUDGETS__PER_DAY_USD: "10", COCKPIT__AI__BUDGETS__PER_MONTH_USD: "30" }),
     fakeServices(re5, `--accounts 2 --big-mailbox --quota-rate 1 --quota-penalty ${QUOTA_PENALTY}`),
@@ -514,6 +648,8 @@ export const allServers = [
     fakeServices(re3, "--accounts 2 --account-links"),
     freshServer(reviewR2, "--mail --no-sent-mail"),
     fakeServices(reviewR2, "--accounts 3"),
+    freshServer(outage, "--mail --no-sent-mail"),
+    fakeServices(outage, "--accounts 1"),
     freshServer(accounts, "--mail --no-sent-mail --test-routes"),
     fakeServices(accounts, "--accounts 3"),
     freshServer(journeys, "--add-ons"),
@@ -533,6 +669,14 @@ export const allServers = [
     fakeServices(frame),
     freshServer(peopleOffers, ""),
     fakeServices(peopleOffers),
+    freshServer(agentAccount, "--agent --log"),
+    fakeServices(agentAccount),
+    freshServer(aiSkippedMail, "--mail"),
+    fakeServices(aiSkippedMail),
+    freshServer(backupKey, ""),
+    fakeServices(backupKey),
+    freshServer(setupMail, "--mail"),
+    fakeServices(setupMail, "--accounts 2"),
     // A first evening: the same start as the new-start journey, with the fake services' evening mail and model list.
     freshServer(evening, "--add-ons --catalog-by-environment --log --no-sent-mail"),
     fakeServices(evening, "--catalog journey_mail --evening"),

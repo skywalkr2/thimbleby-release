@@ -53,7 +53,12 @@ function Reading(props: { reading: S["ProjectReading"]; area: boolean }) {
   const { reading } = props;
   // An account is named as the person named it, never by the host and port it is reached at.
   const names = reading.readers.map((r) => (isHostName(r.name) ? nameOf(r.account) : r.name)).join(", ");
-  const summary = reading.state === "none" ? t("knows.reading.none") : t(reading.state === "local" ? "knows.reading.local" : "knows.reading.away", { names });
+  // Away, but only through accounts whose path isn't known: it "may" be sent, never said to be (it still counts as away).
+  const onlyMaybe = reading.state === "away" && reading.readers.filter((r) => r.leaves).every((r) => r.unknown);
+  const summary =
+    reading.state === "none"
+      ? t("knows.reading.none")
+      : t(reading.state === "local" ? "knows.reading.local" : onlyMaybe ? "knows.reading.may_send" : "knows.reading.away", { names });
   return (
     <>
       {props.area && <p className="hint">{t("knows.area")}</p>}
@@ -87,7 +92,7 @@ function Readers(props: { project: string; name: string; choices: S["ReaderChoic
         <div key={c.account}>
           <label className="check-line">
             <input type="checkbox" checked={c.reads} disabled={!!c.locked} onChange={(e) => change(c.account, e.target.checked)} />
-            <span>{t("knows.readers.row", { name: isHostName(c.name) ? nameOf(c.account) : c.name, where: t(c.leaves ? "knows.readers.away" : "knows.readers.local") })}</span>
+            <span>{t("knows.readers.row", { name: isHostName(c.name) ? nameOf(c.account) : c.name, where: t(c.leaves ? (c.unknown ? "knows.readers.may_send" : "knows.readers.away") : "knows.readers.local") })}</span>
           </label>
           {c.locked && <p className="hint">{t("knows.readers.locked")}</p>}
         </div>

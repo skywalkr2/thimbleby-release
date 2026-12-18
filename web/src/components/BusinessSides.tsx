@@ -4,7 +4,7 @@
 // form, so a side can be added here after setup as it is in setup, and a person with only their own life can add the first.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
 import { insideLines } from "../lib/work-lines";
@@ -12,6 +12,7 @@ import { useLoadFailure } from "../lib/load-failure";
 import { useWords } from "../lib/wording";
 import { SavedSide } from "./WalkthroughWork";
 import { SideServedBy } from "./SideServedBy";
+import { SideHours } from "./SideHours";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
@@ -37,6 +38,9 @@ export function BusinessSides() {
   const sides = state.data?.sides ?? [];
   // Removing a side changes what is filed where: its projects, the to-dos and people on it, and the organization that went with it.
   const refresh = () => Promise.all([refreshKinds(client, ["project", "action", "person", "organization", "note"]), client.invalidateQueries({ queryKey: ["business"] })]);
+  // A removed side's row leaves when the removal is answered; the reads that follow confirm it, however long they take.
+  const gone = (project: string) =>
+    client.setQueryData<S["BusinessState"]>(["business"], (view) => (view ? { ...view, sides: (view.sides ?? []).filter((side) => side.project !== project) } : view));
   return (
     <section aria-labelledby="business-sides">
       <div className={styles.top}>
@@ -65,6 +69,7 @@ export function BusinessSides() {
                 position={position}
                 inside={insideLines(projects.data ?? [], side.project, (name, jobs) => t("walkthrough.work.group_line", { name, jobs }))}
                 onChanged={refresh}
+                onGone={gone}
                 onProblem={(err) => setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t))}
                 onClear={() => setProblem("")}
                 removal="ask"
@@ -74,6 +79,7 @@ export function BusinessSides() {
           </RowList>
         </>
       )}
+      {state.data && <SideHours state={state.data} />}
       {problem && (
         <p className="problem-note" role="alert">
           {problem}

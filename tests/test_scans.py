@@ -12,7 +12,9 @@ import yaml
 from engine.selfcheck import FIXTURES, run
 from engine.selfcheck.scans import (
     ADAPTERS,
+    MAKER,
     REPO,
+    maker_terms,
     scan_boundary,
     scan_patterns,
     scan_providers,
@@ -56,6 +58,17 @@ def test_specificity_hides_private_values(tmp_path):
     root = tree(tmp_path, {"api/y.py": f"# talks to {secret}\n"})
     found = scan_specificity([], private, root=root)
     assert len(found) == 1 and secret not in str(found[0])
+
+
+def test_specificity_catches_the_maker_s_name_in_code_and_tests(tmp_path):
+    root = tree(tmp_path, {})
+    (root / MAKER).parent.mkdir(parents=True)
+    shutil.copy(REPO / MAKER, root / MAKER)
+    short = min(maker_terms(root), key=len)
+    (root / "web/src/shell").mkdir(parents=True)
+    (root / "web/src/shell/Side.test.tsx").write_text(f'const side = {{ name: "{short}" }};\n', encoding="utf-8")
+    found = scan_specificity(list(FIXTURES), root=root)
+    assert [(f.path, f.line) for f in found] == [("web/src/shell/Side.test.tsx", 1)]
 
 
 def test_specificity_ignores_fixture_folders(tmp_path):

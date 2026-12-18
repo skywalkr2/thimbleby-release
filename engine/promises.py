@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from engine import action_reads, person_facts
 from engine.blocked import standing_hold
 from engine.firm_due import firm_due
 from engine.origin import origins
@@ -57,13 +58,23 @@ def held_endings(changesets: dict[str, dict[str, Any]], live: set[str]) -> set[s
     return found
 
 
+#: The statuses of a change that can still hold an op for the person's Keep: it waits, some of it was taken back, or
+#: it was set aside with ops unanswered. A change that was applied whole, or undone whole, holds none.
+_CAN_HOLD = ("held", "partly_undone", "rejected")
+
+
 def pending_endings(reader: Any, hidden: frozenset[str] | set[str] = frozenset()) -> set[str]:
     """The actions an ending waits on for the person's Keep, from the requests still open (`hidden`: requests Today
-    holds back, which leave nothing waiting)."""
-    changesets = {c.id: c.data for c in reader.shared_list("changeset")}
+    holds back, which leave nothing waiting). Only the changes that can hold an op are read (found by their status, a
+    read in the database that parses none), and only the requests that made them."""
+    if reader.shared_loaded("changeset"):
+        changesets = {c.id: c.data for c in reader.shared_list("changeset") if c.data["status"] in _CAN_HOLD}
+    else:
+        waiting = reader.ids_valued("changeset", "status", _CAN_HOLD)  # by the index on the status: no change is read
+        changesets = {c.id: c.data for c in reader.get_many("changeset", waiting).values()}
     live = {
         str(r.data["changeset"])
-        for r in reader.marked("request", "changeset")
+        for r in reader.requests_of_changesets(changesets)
         if r.data.get("changeset") in changesets and not r.data.get("dismissed") and r.id not in hidden
     }
     return held_endings(changesets, live)
@@ -81,6 +92,7 @@ def late(
       it and once it has passed (a past one with no news since its day); with none, after
       `ui.followups.undated_after_days` with no news since it was made or since its latest news. One chased lately
       waits as long again.
+    - Never one the person put off until a later day (`engine.deferral`): it comes back on that day.
     - A reply that didn't answer (a non-answer, written by the news op) is news that mustn't silence the chase: the
       first restarts the clock once, for the dated window (`ui.followups.action_due_within_days`) of a dated promise
       and the undated wait of an undated one, and a second brings the line back at once with `replies` counted.
@@ -89,7 +101,9 @@ def late(
     found: list[Late] = []
     if pm is None:
         return found
-    from engine import days_off
+    from engine import days_off, deferral
+
+    off_the_chase = deferral.put_off(reader, today)
 
     off_today: dict[str, bool] = {}
 
@@ -104,12 +118,14 @@ def late(
     wait = timing.question_after_days
 
     def stance(owner: str, data: dict[str, Any]) -> str | None:
-        return None if data.get("reply_owed") else stance_of(reader, rule, owner)
+        return None if data.get("reply_owed") else stance_of(reader, rule, owner, person_facts.side_of(reader, data))
 
-    for record in reader.list("action"):
+    for record in action_reads.open_only(reader):
         d = record.data
-        if d.get("status") != "open" or standing_hold(reader, d, pm=pm) or record.id in pending:
+        if d.get("status") != "open" or standing_hold(reader, d, pm=pm, today=today) or record.id in pending:
             continue
+        if record.id in off_the_chase:
+            continue  # put off by the person until a later day: not chased until then (engine/deferral.py)
         owners = [o["person"] for o in d.get("owners") or [] if o.get("person")]
         if not owners:
             continue
@@ -215,7 +231,7 @@ def view(store: Any, cfg: Any, action_id: str) -> dict[str, Any] | None:
     d = record.data
     people = People(store, cfg)
     owners = d.get("owners") or []
-    names = [people.owner(o) for o in owners]
+    names = [people.owner(o, d) for o in owners]
     news = [
         {
             "on": n["on"],

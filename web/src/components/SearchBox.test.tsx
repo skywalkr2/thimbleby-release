@@ -42,6 +42,17 @@ test("a result opens its record; Ask about it opens Ask with the words, unsent",
   expect(calls.some((c) => c.route === "POST ask")).toBe(false);
 });
 
+test("Ask about it carries where it was asked", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET search": () => ({ results }), "POST ask": () => ({ id: "ASK-1" }) });
+  const onAsk = vi.fn();
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} from={{ kind: "project", id: "PRJ-9" }} />);
+  await user.type(screen.getByRole("searchbox"), "priya");
+  await user.click(await screen.findByRole("button", { name: /Ask Helper about/ }));
+  // The record page the field was on goes with the words, so Ask can say where it came from; nothing is sent yet.
+  expect(onAsk).toHaveBeenCalledWith("priya", { kind: "project", id: "PRJ-9" });
+});
+
 test("with nothing typed there is nothing to ask or find, and nothing found says so", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET search": () => ({ results: [] }) });
@@ -85,13 +96,32 @@ test("results drop down from the field and close on Escape; the field does not t
   expect(screen.queryByRole("list", { name: "Results" })).toBeNull();
 });
 
-test("Enter in the field opens the first row, or asks when there is none", async () => {
+test("Enter in the field opens the first row", async () => {
   const user = userEvent.setup();
   const { onOpenRecord } = open();
   await user.type(screen.getByRole("searchbox"), "ladder");
   await screen.findByRole("button", { name: /Priya Example/ });
   await user.keyboard("{Enter}");
   expect(onOpenRecord).toHaveBeenCalledWith("person", "P-1");
+});
+
+test("Enter with nothing found, or before the search has answered, never opens Ask; the question stays its own row (S-1138)", async () => {
+  const user = userEvent.setup();
+  let release: (v: unknown) => void = () => undefined;
+  const gate = new Promise((r) => (release = r));
+  fakeApi({ "GET search": async () => (await gate, { results: [] }) });
+  const onAsk = vi.fn();
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} />);
+  await user.type(screen.getByRole("searchbox"), "proposal");
+  await user.keyboard("{Enter}");
+  expect(onAsk).not.toHaveBeenCalled();
+  release(null);
+  expect(await screen.findByText(/Nothing found for “proposal”/)).toBeInTheDocument();
+  await user.keyboard("{Enter}");
+  expect(onAsk).not.toHaveBeenCalled();
+  expect(screen.getByRole("searchbox")).toHaveValue("proposal");
+  await user.click(screen.getByRole("button", { name: /Ask .* about “proposal”/ }));
+  expect(onAsk).toHaveBeenCalledWith("proposal");
 });
 
 function alone(justMe: boolean) {
@@ -151,12 +181,23 @@ test("each result has a glyph and no square tag, and Asking is set apart from th
   expect(panel.textContent).toContain("Searching is free.");
 });
 
-test("nothing found says which records were searched and that mail and notes are not", async () => {
+const COVERS = "Search looks through your people, projects, open to-dos, files and what has been learned. It does not search the schedule, finished to-dos, mail or notes.";
+
+test("nothing found names every kind search reads and every kind it leaves out (S-1115)", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET search": () => ({ results: [] }) });
   renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={() => undefined} />);
   await user.type(screen.getByRole("searchbox"), "zzz");
-  expect(await screen.findByText("Nothing found for “zzz” in your people, projects, to-dos and files. Mail and notes are not searched.")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing found for “zzz”.")).toBeInTheDocument();
+  expect(screen.getByText(COVERS)).toBeInTheDocument();
+});
+
+test("the same coverage is on screen with results showing, so a person finds it without a failed search (S-1115)", async () => {
+  const user = userEvent.setup();
+  open();
+  await user.type(screen.getByRole("searchbox"), "ladder");
+  await screen.findByRole("button", { name: /Priya Example/ });
+  expect(screen.getByText(COVERS)).toBeInTheDocument();
 });
 
 test("results are grouped under what they are and counted, and the question to ask is the last of the same list", async () => {

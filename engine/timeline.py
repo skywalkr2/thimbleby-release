@@ -20,12 +20,14 @@ from engine import day_clashes, days_off
 from engine.firm_due import firm_due
 from engine.schedule import Entry, clashes_between, entry_on, work_days
 from engine.sides import (
+    personal_project,
     project_names,
     projects_of,
     side_ids,
     side_names,
     side_of_agenda_item,
     side_of_project,
+    top_of,
 )
 from engine.today import agenda, zone
 from engine.views import views_of_project
@@ -76,6 +78,7 @@ class Lane:
     owner: str | None = None
     team: str | None = None
     days_off: list[OffDay] = field(default_factory=list)
+    works_on: list[date] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
 
 
@@ -227,6 +230,23 @@ def _workspace_off(cfg: Any, first: date, last: date) -> list[OffDay]:
     return sorted(found, key=lambda o: (o.day, o.kind))
 
 
+def _side_choice(
+    view: Any, cfg: Any, project: str, shared: list[OffDay], first: date, last: date
+) -> tuple[list[OffDay], list[date]]:
+    """How a work side's own holiday choices (`Project.holidays`) change a lane on it: the holidays it takes off that
+    the workspace doesn't, and the workspace's holidays it works. Nothing for a lane on Personal or on no side."""
+    top = top_of(view, project)
+    record = view.get("project", top) if top else None
+    if record is None or top == personal_project(view, cfg) or top not in side_ids(view, cfg):
+        return [], []
+    if not record.data.get("holidays"):
+        return [], []
+    kept = set(days_off.holidays_off(cfg, None, first, last, side=record.data))
+    workspace = {(o.day, o.reason) for o in shared if o.kind == "holiday"}
+    off = [OffDay(day, "holiday", reason) for day, reason in sorted(kept - workspace)]
+    return off, sorted({day for day, reason in workspace - kept})
+
+
 def _lane_off(view: Any, cfg: Any, owner: str | None, shared: list[OffDay], first: date, last: date) -> list[OffDay]:
     """The days off a lane has beyond the workspace's: its owner's teams' and the owner's own away periods."""
     if not owner:
@@ -270,6 +290,7 @@ def timeline(store: Any, cfg: Any, now: datetime, start: date | None = None, ran
         parent = _parent_of(view, project)
         owner = _owner_of(view, project)
         teams = days_off.teams_of(view, owner) if owner else []
+        side_off, works_on = _side_choice(view, cfg, project, shared, start, last)
         lanes[project] = Lane(
             project=project,
             name=names.get(project, ""),
@@ -279,7 +300,8 @@ def timeline(store: Any, cfg: Any, now: datetime, start: date | None = None, ran
             parent=parent,
             owner=owner,
             team=teams[0] if teams else None,
-            days_off=_lane_off(view, cfg, owner, shared, start, last),
+            days_off=sorted(side_off + _lane_off(view, cfg, owner, shared, start, last), key=lambda o: (o.day, o.kind)),
+            works_on=works_on,
             items=items,
         )
 

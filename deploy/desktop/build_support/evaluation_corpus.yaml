@@ -1,0 +1,23 @@
+# The evaluation corpus an installed app carries (design 11, "The installers"; decisions, "The packaged evaluation
+# corpus"). The one allowlist of what is bundled from the fictional workspace named by `source`; nothing else of
+# `workspaces/` ships. The files are internal resources the skill check reads (`engine.shipped.evaluation`), never a
+# workspace a person starts from and never copied into one: the evaluator copies them into its own throwaway workspace
+# for each run.
+#
+# What the evaluator reads from its template folder:
+#   evals/       the golden cases, their shared starting records (`given_file`) and the real answers beside them
+#   pairs/       the learning pairs
+#   scenarios/   the multi-day scenarios
+#   replays/     the replays the capability matrix counts
+#   config/      the settings a case run starts from (copied into the throwaway workspace)
+#   data/        the starting records a case run starts from (loaded into the throwaway workspace)
+# Not read by the evaluator, so not bundled: briefs/ (the sample mornings), history/ (a test workspace's full export), inbox/.
+source: tests/workspaces/made-up-b
+destination: evaluation-corpus
+paths:
+  - evals
+  - pairs
+  - scenarios
+  - replays
+  - config
+  - data

@@ -3,6 +3,7 @@
 // losing it. Focus returns to what opened it when it closes.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog, Heading } from "react-aria-components";
+import { useBackCloses } from "../lib/back-closes";
 import { useCursorRef } from "../lib/cursor";
 import { useWords } from "../lib/wording";
 import { restoreFocus } from "../components/ModalPanel";
@@ -66,6 +67,13 @@ export function Drawer(props: {
     if (props.dirty) setGuarding(true);
     else close();
   };
+  // The browser's Back is Close: with unsaved text it asks first, as Esc does, and the entry it took off is put back.
+  const attemptRef = useRef(attempt);
+  attemptRef.current = attempt;
+  useBackCloses(props.open, () => {
+    attemptRef.current();
+    return !props.dirty;
+  });
   return (
     <Overlay
       kind="drawer"

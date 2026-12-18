@@ -24,7 +24,7 @@ import os
 import platform
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -244,10 +244,13 @@ def look(
     system: str | None = None,
     keys: Sequence[str] = (),
     fetch: Callable[[str], bytes] | None = None,
+    retry_minutes: int = 60,
 ) -> Offer | None:
-    """Read the feed now and keep what it says. Returns the offer kept (none when there is nothing newer). Nothing here
-    raises: a failed look keeps the offer already found, and its first failure in a row is logged once. The newest
-    release is kept only with its signed list, verified against `keys`; `fetch` reads the list and its signature."""
+    """Read the feed now and keep what it says. A look that found no network or failed is due again after
+    `retry_minutes` (`updates.retry_minutes`), not after the full check interval. Returns the offer kept (none when
+    there is nothing newer). Nothing here raises: a failed look keeps the offer already found, and its first failure
+    in a row is logged once. The newest release is kept only with its signed list, verified against `keys`; `fetch`
+    reads the list and its signature."""
     import httpx
 
     from engine.connectors import ConnectorError
@@ -285,7 +288,7 @@ def look(
                     unsigned, found = release.version, None
         except httpx.HTTPError:
             failed, reason = True, "offline"
-        except (ConnectorError, ValueError, TypeError, AttributeError) as err:
+        except Exception as err:  # whatever went wrong, the look is a failed one and tried again soon
             failed = True
             reason = err.kind if isinstance(err, ConnectorError) else "unreadable"
         finally:
@@ -297,8 +300,10 @@ def look(
             if not state.get("failing"):
                 log.warning("the look at the release feed failed (%s); it is tried again at the next look", reason)
             state["failing"] = True
+            state["retry_at"] = (now + timedelta(minutes=retry_minutes)).isoformat()
         else:
             state["failing"] = False
+            state.pop("retry_at", None)
             state["found"] = found
             if unsigned is not None and state.get("unsigned") != unsigned:
                 log.warning(
@@ -330,9 +335,16 @@ def _verified(found: dict[str, Any], keys: Sequence[str]) -> release_manifest.Li
 
 
 def due(private_dir: Path, now: datetime, every_hours: int) -> bool:
-    """Whether the last look was at least `every_hours` ago (or there was none)."""
+    """Whether the last look was at least `every_hours` ago (or there was none). After a look that found no network
+    or failed, whether its retry time has come instead."""
+    state = _read(private_dir)
+    if state.get("retry_at"):
+        try:
+            return now >= datetime.fromisoformat(str(state["retry_at"]))
+        except ValueError:
+            return True
     try:
-        last = datetime.fromisoformat(str(_read(private_dir).get("checked_at")))
+        last = datetime.fromisoformat(str(state.get("checked_at")))
     except ValueError:
         return True
     return (now - last).total_seconds() >= every_hours * 3600
@@ -403,4 +415,5 @@ def check_now(ws: Any, cfg: Any, **more: Any) -> Offer | None:
     """The look the menu asks for, whatever the hour: the build's feed, this workspace's settings."""
     address = feed_address(None, cfg.updates.feed_address)
     more.setdefault("keys", trusted_keys(cfg.updates))
+    more.setdefault("retry_minutes", cfg.updates.retry_minutes)
     return look(ws.private_dir, address, include_prereleases=cfg.updates.include_prereleases, **more)

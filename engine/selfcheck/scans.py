@@ -26,6 +26,11 @@ CODE_DIRS = ("engine", "api", "web/src", "web/e2e", "plugins", "tests")
 CODE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".yaml", ".yml", ".json", ".md"}
 SKIP_PARTS = {"__pycache__", "node_modules", "fixtures", ".pytest_cache"}
 ADAPTERS = Path("engine/ai/adapters")
+#: The made-up workspaces are the source of the terms the scans look for, so the scans never read them as code.
+TEST_DATA = Path("tests/workspaces")
+# The maker's name belongs to the installers, the About line and the licence files, never to code or test data.
+MAKER = Path("deploy/desktop/build_support/maker.json")
+_LEGAL_FORMS = {"llc", "inc", "inc.", "ltd", "ltd.", "limited", "gmbh", "corp", "corp.", "co", "co.", "plc", "sa", "bv"}
 #: The named place for public-service data: the names and public addresses of real businesses whose public services
 #: everyone uses (shipping carriers' tracking pages, say). Data files only; a web address there is not "a URL in code".
 PUBLIC_SERVICES = Path("engine/defaults/public_services")
@@ -84,7 +89,7 @@ class Finding:
 
 
 def code_files(root: Path = REPO, *, exclude: Iterable[Path] = ()) -> Iterator[Path]:
-    excluded = [root / e for e in exclude]
+    excluded = [root / e for e in (*exclude, TEST_DATA)]
     for top in CODE_DIRS:
         base = root / top
         if not base.is_dir():
@@ -177,6 +182,19 @@ def workspace_terms(ws_root: Path) -> set[str]:
     return terms
 
 
+def maker_terms(root: Path = REPO) -> set[str]:
+    """The maker's name as the build files hold it, and the same name without its legal form."""
+    path = root / MAKER
+    if not path.is_file():
+        return set()
+    name = str(json.loads(path.read_text(encoding="utf-8")).get("maker") or "").strip()
+    if not name:
+        return set()
+    words = name.replace(",", " ").split()
+    short = " ".join(words[:-1]) if len(words) > 1 and words[-1].lower() in _LEGAL_FORMS else ""
+    return {name} | ({short} if short else set())
+
+
 def _term_pattern(term: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
@@ -188,6 +206,7 @@ def scan_specificity(
     fixture_workspaces: list[Path], private_workspace: Path | None = None, root: Path = REPO
 ) -> list[Finding]:
     public = set().union(*(workspace_terms(ws) for ws in fixture_workspaces)) if fixture_workspaces else set()
+    public |= maker_terms(root)
     private = workspace_terms(private_workspace) if private_workspace else set()
     patterns = [(t, _term_pattern(t), False) for t in sorted(public)]
     patterns += [(t, _term_pattern(t), True) for t in sorted(private - public)]

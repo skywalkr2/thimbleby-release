@@ -1,6 +1,7 @@
 // What every journey checks on each screen the person sees, and how it reaches the made-up services.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { choose } from "./choose";
 
 /** Where the fake services answer over plain HTTP (the config sets the ports; the mail and new-start journeys have their own). */
 /** How long the first screen after a fresh sign-in may take to show: it loads the setup screens' code, which takes
@@ -9,7 +10,7 @@ export const FIRST_SCREEN = { timeout: 15_000 };
 
 export const fakeAddress = (
   variable: "JOURNEY_FAKE_PORT" | "JOURNEY_MAIL_FAKE_PORT" | "JOURNEY_NEW_START_FAKE_PORT"
-    | "JOURNEY_EVENING_FAKE_PORT" | "JOURNEY_SETTINGS_FAKE_PORT" | "JOURNEY_FRAME_FAKE_PORT" | "JOURNEY_ROUGH_FAKE_PORT" | "JOURNEY_R2_FAKE_PORT" | "JOURNEY_THREE_FAKE_PORT" | "JOURNEY_RE3_FAKE_PORT" | "JOURNEY_RE4_FAKE_PORT" | "JOURNEY_RE5_FAKE_PORT",
+    | "JOURNEY_EVENING_FAKE_PORT" | "JOURNEY_SETTINGS_FAKE_PORT" | "JOURNEY_FRAME_FAKE_PORT" | "JOURNEY_ROUGH_FAKE_PORT" | "JOURNEY_R2_FAKE_PORT" | "JOURNEY_THREE_FAKE_PORT" | "JOURNEY_RE3_FAKE_PORT" | "JOURNEY_RE4_FAKE_PORT" | "JOURNEY_RE5_FAKE_PORT" | "JOURNEY_BACKUP_KEY_FAKE_PORT" | "JOURNEY_SETUP_MAIL_FAKE_PORT",
   fallback: number,
 ) =>
   `http://127.0.0.1:${process.env[variable] ?? fallback}`;
@@ -124,10 +125,10 @@ export async function readScreen(page: Page): Promise<string> {
 }
 
 /** After a restart the notice says "Restarted" as soon as the new start answers, but the page's data is refreshed only
- * when its event stream has connected again. Waits for the header's status to leave offline, connecting and restarting,
+ * when its event stream has connected again. Waits for the header's status to leave offline, connecting, checking, opening and restarting,
  * which is the state the next step needs: the page holds what the new start holds. */
 export async function connectedAgain(page: Page) {
-  await expect(page.getByRole("button", { name: /^App status: (?!Offline|Connecting|Restarting)/ })).toBeVisible({
+  await expect(page.getByRole("button", { name: /^App status: (?!Offline|Connecting|Restarting|Checking|Opening|Getting your day ready)/ })).toBeVisible({
     timeout: 90_000,
   });
 }
@@ -136,6 +137,10 @@ export async function connectedAgain(page: Page) {
  * at another screen has no Welcome, so nothing happens there. */
 export async function pressStart(page: Page) {
   const welcome = page.getByRole("heading", { level: 2, name: "Welcome", exact: true });
+  // The screen may still be drawing (the address was just set): wait until it shows its Welcome or its step list, which is
+  // what tells a fresh start from a resumed one, instead of reading the page in the instant before either is there.
+  const steps = page.getByRole("navigation", { name: "Setup steps" }).or(page.getByRole("button", { name: "Steps", exact: true }));
+  await welcome.or(steps).first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
   if (await welcome.isVisible()) await page.getByRole("main").getByRole("button", { name: "Start", exact: true }).click();
 }
 
@@ -180,6 +185,28 @@ export async function expectFoundLine(line: Locator, source: string, atLeast: nu
   const words = text.slice(text.indexOf(`${title} item`) + `${title} item`.length);
   const listed = [...words.matchAll(/(\d+) (?:to-dos?(?: closed)?|questions?|notes?|things? recorded|people|persons?|projects?|drafts?|other changes?)/g)].reduce((n, m) => n + Number(m[1]), 0);
   expect(title, `the line's title and the words under it (${words.slice(0, 80)}) are one count`).toBe(listed);
+  expect(title).toBeGreaterThanOrEqual(atLeast);
+}
+
+/** Handled's batches that need no decision (design 7.7, 7.20): routine acknowledgements are not rows of Today, so a
+ * test that looks one over opens Handled for you, chooses Work taken care of, and uses its row. */
+export async function openBatches(page: Page): Promise<Locator> {
+  await openView(page, "Handled for you");
+  // Handled opens on the list that holds the rows that are new (S-1059), which is Set aside when mail was set aside; the batches
+  // are on Work taken care of, so the person chooses that list.
+  await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /taken care of/i }).click();
+  return page.locator("[data-handled-batches] li[data-row]");
+}
+
+/** A source's batch row on Handled names what was found and how many items it holds (the count is the row's title). */
+export async function expectBatchTitle(row: Locator, source: string, atLeast: number, timeout = 60_000) {
+  const pattern = new RegExp(`Look over what was found in ${source}: (\\d+) items?`);
+  await expect(row).toContainText(pattern, { timeout });
+  const text = (await row.innerText()).replace(/\s+/g, " ");
+  const title = Number(pattern.exec(text)?.[1]);
+  const words = text.slice(text.indexOf(`${title} item`) + `${title} item`.length);
+  const listed = [...words.matchAll(/(\d+) (?:to-dos?(?: closed)?|questions?|notes?|things? recorded|people|persons?|projects?|drafts?|other changes?)/g)].reduce((n, m) => n + Number(m[1]), 0);
+  expect(title, `the row's title and the words under it (${words.slice(0, 80)}) are one count`).toBe(listed);
   expect(title).toBeGreaterThanOrEqual(atLeast);
 }
 
@@ -365,9 +392,12 @@ export async function pickFolder(page: Page, scope: Locator, way: string[]) {
   await expect(dialog).toHaveCount(0);
 }
 
-/** Leaves the screen's step out the way a person does: the button, then the confirmation that says what that gives up. */
+/** Leaves the screen's step out the way a person does: the button, then the confirmation that says what that gives up. People is
+ * the one step left out in the press itself, with nothing asked. */
 export async function leaveOut(page: Page, main: Locator) {
+  const people = await main.getByRole("heading", { level: 2, name: "People", exact: true }).isVisible();
   await main.getByRole("button", { name: "I'll do this later" }).click();
+  if (people) return;
   await page.getByRole("dialog").getByRole("button", { name: "Leave it out" }).click();
 }
 
@@ -382,12 +412,49 @@ export async function toToday(page: Page) {
  * first go); this turns it on, then Continue goes on to the next screen. */
 export async function turnOnAndGoOn(main: Locator) {
   await main.getByRole("button", { name: "Turn on" }).click();
-  await expect(main.getByText(/ is on\.$/)).toBeVisible();
-  await main.getByRole("button", { name: "Continue" }).click();
+  // Turning on is a request to the server and its answer is what says it is on: the wait ends the moment the line is there, and is
+  // as long as a screen's first draw under load, never the default five seconds.
+  await expect(main.getByText(/ is on\.$/)).toBeVisible(FIRST_SCREEN);
+  // The Continue that saved the account may still be reading the screen again (its button is busy and ignores a press), so the press that
+  // goes on waits for that to end.
+  const goOn = main.getByRole("button", { name: "Continue" });
+  await expect(goOn).not.toHaveAttribute("aria-busy", "true", FIRST_SCREEN);
+  await goOn.click();
 }
 
 /** Opens a What changed card's "What <assistant> did (N)" fold, where the list of what it did is, when it is closed. */
 export async function openFold(card: Locator): Promise<void> {
+  // A change's items are read when it is opened, so the fold is there only once they have come.
+  await expect(card.locator('[aria-busy="true"]')).toHaveCount(0);
   const fold = card.getByRole("button", { name: /^What .+ did \(\d+\)$/ }).first();
   if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+}
+
+/** Continue on the Backups step. With no backup key set the app makes one, shows it once and Continue becomes "I've saved it":
+ * the key is read from the screen, then saved as a person would, which makes the first (locked) copy. Returns the key shown, or
+ * null when one was already set and nothing was shown. */
+export async function continueBackups(main: Locator): Promise<string | null> {
+  await main.getByRole("button", { name: "Continue" }).click();
+  const saved = main.getByRole("button", { name: "I've saved it" });
+  await expect(saved).toBeVisible({ timeout: 30_000 });
+  const key = await main.locator("[data-made-key] input").inputValue();
+  await saved.click();
+  return key;
+}
+
+/** Answers the Mail step's "Read in full from" question the way a person who wants the last week read does: for every account
+ * that still asks it, picks the reach and presses its button, then waits for each question to go. Older mail is not read before
+ * this answer, so a journey that needs the first window read answers here before it presses Continue. */
+export async function answerHowFarBack(main: Locator, reach = "1 week"): Promise<void> {
+  const questions = main.locator("[data-full-read]");
+  await expect(questions.first()).toBeVisible({ timeout: 60_000 });
+  const accounts = (await questions.evaluateAll((els) => els.map((el) => el.getAttribute("data-account") ?? ""))).filter(Boolean);
+  for (const account of accounts) {
+    const one = main.locator(`[data-full-read][data-account="${account}"]`);
+    const pick = one.getByRole("combobox");
+    await expect(pick).toBeVisible({ timeout: 60_000 });
+    await choose(pick, reach);
+    await one.getByRole("button", { name: "Read it" }).click();
+    await expect(one).toHaveCount(0, { timeout: 120_000 });
+  }
 }

@@ -4,7 +4,7 @@
 // first Start is pressed on Today, the assistant's scripted answer to the message is one to-do, and To-dos shows it once.
 import { expect } from "@playwright/test";
 import { test } from "./test";
-import { collectProblems, fakeAddress, pressStart, startOnToday, type Info, pickFolder, leaveOut, turnOnAndGoOn } from "./journey-helpers";
+import { collectProblems, fakeAddress, pressStart, startOnToday, type Info, pickFolder, leaveOut, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_THREE_FAKE_PORT", 8721);
 const LOADED = { timeout: 60_000 };
@@ -41,7 +41,7 @@ test.describe.serial("journey: one sent message in three mailboxes", () => {
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible(LOADED);
+    await expect(main.getByText("Works. The check passed.")).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
     await turnOnAndGoOn(main);
@@ -89,30 +89,18 @@ test.describe.serial("journey: one sent message in three mailboxes", () => {
     const lineBox = (await main.locator("[data-set-aside-line]").boundingBox())!;
     expect(Math.round(barBox.y + barBox.height)).toBe(page.viewportSize()!.height);
     expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(barBox.y + 1);
+    // The older mail waits for the answer to how far back, so the person answers it (a week) before going on.
+    await answerHowFarBack(main);
     await main.getByRole("button", { name: "Continue" }).click();
-    // The account's "Read in full from" is unanswered, so Continue asks first (H5-12); going on without choosing goes on.
-    await page.getByRole("button", { name: "Go on without choosing" }).click();
     // The first reading of the three accounts is waited for on screen, then People follows by itself.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
     await leaveOut(page, main);
     await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible(LOADED);
     await pickFolder(page, main, ["offsite"]);
     await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
-    await main.getByRole("button", { name: "Continue" }).click();
-    // With three accounts still being read, the settings can change under the step (the app says so); pressing Continue again goes on.
-    const stale = main.getByRole("alert").filter({ hasText: "The settings changed since you opened them" });
-    await expect(main.getByRole("heading", { level: 2, name: "Where things stand" }).or(stale)).toBeVisible(LOADED);
-    if (await stale.isVisible()) {
-      // Looking again, as the message says: the page is read afresh and the step goes on from where it was.
-      await page.reload();
-      await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible(LOADED);
-      const folder = main.getByLabel("Folder", { exact: true });
-      if ((await folder.inputValue()) === "") {
-        await pickFolder(page, main, ["offsite"]);
-        await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
-      }
-      await main.getByRole("button", { name: "Continue" }).click();
-    }
+    await continueBackups(main);
+    // The sign-ins changed the settings while the step was open; Continue saves on what the server holds now, so the
+    // step goes on with no refusal and no reload.
     await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible(LOADED);
     await main.getByRole("button", { name: "Go to Today" }).click();
     await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);

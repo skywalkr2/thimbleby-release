@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -185,7 +187,7 @@ def store_blob(store: Store, data: bytes) -> str:
     path = blob_path(store, digest)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".part")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")  # one name per writer
         tmp.write_bytes(data)
         tmp.replace(path)
     return digest

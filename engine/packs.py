@@ -144,7 +144,6 @@ class Entry(BaseModel):
     price: Price = Field(default_factory=Price)
     homepage: str | None = Field(None, max_length=500)
     install: str = Field("", max_length=500)
-    demo: bool = False
     ai_jobs: list[AiJob] = Field(default_factory=list, max_length=20)
     provides: dict[str, Any] = Field(default_factory=dict)
     requires: dict[str, Any] = Field(default_factory=dict)
@@ -421,6 +420,8 @@ def summary(
         "reads": [
             kind for kind in READS_WORDS if any(kind in reads(c, said) for c in _list(provides.get("connectors")))
         ],
+        "core_reads": [r for r in ("coverage", "reading") if r in _list(requires.get("reads"))],
+        "acts": len(_list(provides.get("channels"))) or None,
     }
 
 

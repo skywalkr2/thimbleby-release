@@ -32,7 +32,7 @@
 /* An item: a button the size of a finger, with its shape drawn inside. A bar is a button over several days with the shape at its
    start; a selected one has a ring. Color never stands alone: the shape, the icon and the words in its name tell the kind and state. */
 .mark { position: relative; z-index: 2; display: flex; align-items: center; width: 100%; height: 100%; min-width: 0; padding: 0 var(--space-1); font: inherit; color: var(--text); background: transparent; border: 0; border-radius: var(--radius-sm); cursor: pointer; }
-.mark[data-bar] { height: var(--target-min); margin-top: var(--space-1); justify-content: flex-start; background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.mark[data-bar]:not([data-stub]) { height: var(--target-min); margin-top: var(--space-1); justify-content: flex-start; background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .mark:not([data-bar]) { justify-content: flex-start; gap: var(--space-1); }
 .mark[data-flip] { flex-direction: row-reverse; }
 /* The label of a point: the day in its own column, then the title in the control weight, on the page's own surface so the days-off hatching and
@@ -41,6 +41,16 @@
 .pointDate { flex: none; min-width: 2.75rem; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .pointTitle { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: break-word; text-align: start; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-medium); }
 .quiet { margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow-wrap: anywhere; }
+.mark[data-bar] .label { background: transparent; flex: 1 1 auto; }
+.mark[data-bar] .pointDate { min-width: 0; white-space: nowrap; }
+.mark[data-stub] .label { flex-direction: column; align-items: flex-start; gap: 0; }
+.mark[data-stub] .pointTitle { -webkit-line-clamp: 1; line-clamp: 1; max-width: 100%; }
+.mark[data-stub] { gap: var(--space-1); height: 100%; margin-top: 0; justify-content: flex-start; }
+.mark[data-below] { flex-wrap: wrap; align-content: flex-start; row-gap: var(--space-1); padding-top: var(--space-1); }
+.mark[data-below] .label { flex: 0 0 100%; }
+.lead { flex: none; height: 1px; }
+.stub { flex: none; align-self: center; height: var(--target-min); background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--border-strong); border-radius: var(--radius-sm); }
+.mark[data-color] .stub { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
 .mark:hover { background: var(--surface-hover); }
 .mark:focus-visible, .row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .mark[data-selected], .row[data-selected] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -55,7 +65,7 @@
 .mark[data-color="blue"] { --cal: var(--cal-1); } .mark[data-color="teal"] { --cal: var(--cal-2); } .mark[data-color="green"] { --cal: var(--cal-3); } .mark[data-color="orange"] { --cal: var(--cal-4); }
 .mark[data-color="red"] { --cal: var(--cal-5); } .mark[data-color="pink"] { --cal: var(--cal-6); } .mark[data-color="purple"] { --cal: var(--cal-7); } .mark[data-color="gray"] { --cal: var(--cal-8); }
 .mark[data-color] .shape[data-shape="circle"] { background: var(--cal); }
-.mark[data-color][data-bar] { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
+.mark[data-color][data-bar]:not([data-stub]) { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
 .mark[data-color][data-selected] { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
 .shape[data-state="overdue"], .key[data-state="overdue"] { border-color: var(--danger); color: var(--danger); }
 .shape[data-state="done"], .key[data-state="done"] { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }

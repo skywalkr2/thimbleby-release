@@ -7,9 +7,13 @@ removes text (and adds markers), so a quote from the cleaned text is still found
 
 from __future__ import annotations
 
+import os
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from engine.config.schema import CleaningSettings
 
@@ -32,8 +36,78 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.translate(table)).strip().lower()
 
 
-def clean(text: str, settings: CleaningSettings, known_texts: Iterable[str] = ()) -> Cleaned:
-    known = [normalize(t) for t in known_texts if t.strip()]
+class NormalizedFiles:
+    """Saved text files as `normalize` makes them, kept between inputs so each file is read and normalized once, not for
+    every input that quotes something. A file's entry holds only while its size and modified time are what they were
+    when it was read, so a file that was rewritten or removed is never answered from memory. The memory held is bounded
+    by the number of characters; the least recently used files go first."""
+
+    def __init__(self, max_chars: int) -> None:
+        self._max = max_chars
+        self._held: OrderedDict[str, tuple[int, int, str]] = OrderedDict()
+        self._chars = 0
+        self._lock = threading.Lock()
+
+    def text(self, path: Path) -> str:
+        """The normalized text of a file, or an empty string when there is no such file."""
+        try:
+            info = os.stat(path)
+        except OSError:
+            return ""
+        key = str(path)
+        with self._lock:
+            held = self._held.get(key)
+            if held is not None and held[0] == info.st_size and held[1] == info.st_mtime_ns:
+                self._held.move_to_end(key)
+                return held[2]
+        try:
+            found = normalize(path.read_text(encoding="utf-8")) if info.st_size else ""
+        except OSError:
+            return ""
+        with self._lock:
+            before = self._held.pop(key, None)
+            if before is not None:
+                self._chars -= len(before[2])
+            if len(found) <= self._max:
+                self._held[key] = (info.st_size, info.st_mtime_ns, found)
+                self._chars += len(found)
+                while self._chars > self._max:
+                    _, (_, _, dropped) = self._held.popitem(last=False)
+                    self._chars -= len(dropped)
+        return found
+
+
+class _Known:
+    """The saved texts a quote is compared with, read and normalized only as far as a comparison needs: none when the
+    input quotes nothing, and no more than up to the first text that holds the quote."""
+
+    def __init__(self, normalized: Iterable[str]) -> None:
+        self._rest = iter(normalized)
+        self._seen: list[str] = []
+
+    def holds(self, body: str) -> bool:
+        if any(body in k for k in self._seen):
+            return True
+        for k in self._rest:
+            if not k:
+                continue
+            self._seen.append(k)
+            if body in k:
+                return True
+        return False
+
+
+def clean(
+    text: str,
+    settings: CleaningSettings,
+    known_texts: Iterable[str] = (),
+    known_normalized: Iterable[str] | None = None,
+) -> Cleaned:
+    """`known_texts` (or `known_normalized`, the same texts already as `normalize` makes them) may be a generator: it
+    is read only as far as a quoted block needs."""
+    known = _Known(
+        known_normalized if known_normalized is not None else (normalize(t) for t in known_texts if t.strip())
+    )
     lines = text.replace("\r\n", "\n").split("\n")
 
     kept: list[str] = []
@@ -56,7 +130,7 @@ def clean(text: str, settings: CleaningSettings, known_texts: Iterable[str] = ()
                 i += 1
             quoted = [b.lstrip()[1:].lstrip() if b.lstrip().startswith(">") else "" for b in block]
             body = normalize(" ".join(q for q in quoted if q))
-            if settings.remove_quoted and body and any(body in k for k in known):
+            if settings.remove_quoted and body and known.holds(body):
                 removed_quoted += len(block)
                 continue
             for b in block:

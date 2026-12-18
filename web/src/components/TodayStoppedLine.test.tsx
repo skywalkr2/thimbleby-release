@@ -29,7 +29,7 @@ function show(lines: Line[], extra: Routes = {}) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   const calls = fakeApi({
     "GET today/queue": () => lines,
-    "GET changes": () => [{ id: "REQ-9", version: 4, state: "needs_you", link: MESSAGE_LINK, refused: false } as S["ChangeItem"]],
+    "GET changes/REQ-9": () => ({ id: "REQ-9", version: 4, state: "needs_you", link: MESSAGE_LINK, refused: false }) as S["ChangeItem"],
     "GET followups": () => [],
     "GET plugin-today": () => [],
     "GET stages/records": () => [],
@@ -109,4 +109,24 @@ test("Try again queues the item again", async () => {
   await screen.findByText(/couldn't read the email/);
   await user.click(await within(row("refused")).findByRole("button", { name: "Try again" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST requests/REQ-9/retry")).toBe(true));
+});
+
+test("a line stopped because no account may read the material says so, and its one action lets that account see it, naming the source (S-1137)", async () => {
+  const user = userEvent.setup();
+  const blocked = { id: "REQ-9", version: 4, state: "needs_you", link: null, refused: false, source: "SRC-1", source_title: "Your pasted notes", cause: { kind: "data_level", level: "restricted", account: "codex", because: "side", side_name: "Personal" } } as unknown as S["ChangeItem"];
+  const { calls } = show([line("refused", { key: "refused:REQ-9", group: "risk", request: "REQ-9", title: { kind: "text", text: "Review the proposal" } as never })], {
+    "GET changes/REQ-9": () => blocked,
+    "POST requests/REQ-9/allow-data": () => ({ request: "REQ-9", account: "codex", level: "restricted", saved: { changes: [], fingerprint: "fp", needs_restart: false } }),
+  });
+  const found = await waitFor(() => {
+    const el = row("refused");
+    expect(el).not.toBeNull();
+    return el;
+  });
+  expect(await within(found).findByText(/codex isn't allowed to see private material, so nothing was changed\./)).toBeInTheDocument();
+  // S-1196: it says why the material is private, in the level's one word.
+  expect(within(found).getByText(/It counts as private because it is on the Personal side\./)).toBeInTheDocument();
+  expect(within(found).queryByRole("button", { name: "Try again" })).toBeNull();
+  await user.click(within(found).getByRole("button", { name: "Let codex see private material, such as “Your pasted notes”" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST requests/REQ-9/allow-data")).toBe(true));
 });

@@ -24,11 +24,16 @@ _QUEUE = WriteContext(actor="pm", trust="trusted", op="action.hand_over")
 IN_HAND = ("queued", "running", "needs_you")
 
 
+def _handed_over(view: Any) -> list[Any]:
+    """Every request for work on a to-do, matched in the database: the requests for other work are never parsed."""
+    return view.find("request", {"task": TASK})
+
+
 def _requests(view: Any, action_id: str) -> list[Any]:
     return [
         r
-        for r in view.list("request")
-        if r.data["task"] == TASK and (r.data.get("about") or {}).get("id") == action_id and not r.data.get("dismissed")
+        for r in _handed_over(view)
+        if (r.data.get("about") or {}).get("id") == action_id and not r.data.get("dismissed")
     ]
 
 
@@ -111,7 +116,7 @@ class Handed:
 def handed(view: Any) -> list[Handed]:
     """Every action the assistant has in hand, in the order they were handed over."""
     found = []
-    for r in sorted(view.list("request"), key=lambda r: (str(r.data["created_at"]), r.id)):
+    for r in sorted(_handed_over(view), key=lambda r: (str(r.data["created_at"]), r.id)):
         about = r.data.get("about") or {}
         if r.data["task"] != TASK or about.get("kind") != "action" or r.data.get("dismissed"):
             continue

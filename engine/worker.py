@@ -14,10 +14,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from engine import language_words, problems, running
+from engine import helper_health, language_words, problems, running, screen_priority
 from engine.ai.router import Router
 from engine.config import Config
 from engine.dispatcher import needs_you, process
+from engine.packet_helpers import PacketPool
 from engine.shipped import product as shipped_product
 from engine.storage import Store, StoreError, WriteContext
 from engine.storage.lease import LeaseLost
@@ -72,6 +73,7 @@ LIVE_KEYS = (
     "workspace.project.personal",
     "workspace.project.business",
     "workspace.project.sides",
+    "workspace.project.personal_hours",
     "workspace.our_accounts",
     "storage.backups.",
     "storage.export.every_minutes",
@@ -113,6 +115,13 @@ LIVE_KEYS = (
     "dispatch.knowledge.person_look_series",
     "dispatch.knowledge.person_look_slot_weeks",
     "dispatch.knowledge.pack_searches",
+    "dispatch.knowledge.correction_days",
+    "dispatch.knowledge.lessons_budget",
+    "dispatch.knowledge.people_budget",
+    "dispatch.knowledge.actions_budget",
+    "dispatch.knowledge.questions_budget",
+    "dispatch.knowledge.calendar_budget",
+    "dispatch.cleaning.compare_sources",
 )
 
 
@@ -135,10 +144,36 @@ def changes_who_takes_work(key: str) -> bool:
     accounts of a tier, the tier a kind of work uses, the routing rules), so work held for an account's usage limit may
     try again at once. A tier's second try only comes after a first try, so it changes nothing held."""
     return (
-        key.startswith(("ai.providers.", "ai.routing", "ai.budgets"))
+        key.startswith(("ai.providers.", "ai.routing"))
         or (key.startswith("ai.tiers.") and key.endswith((".use", ".fallback")))
         or (key.startswith("ai.tasks.") and key.endswith(".tier"))
     )
+
+
+def changes_spending_limits(key: str) -> bool:
+    """Whether a changed settings key is one of the app's own spending limits. A change to them lets work held by a
+    limit try again (the limit is checked again as it starts), and leaves an account's pause alone: a raised limit
+    here gives an account no more credit or plan allowance at its service."""
+    return key.startswith("ai.budgets")
+
+
+def release_budget_waits(store: Store) -> int:
+    """Let the requests waiting for one of the app's own spending limits try again now: the limits changed. Each is
+    admitted again as it starts, so one that still doesn't fit waits again. Returns how many were let go."""
+    ctx = WriteContext(actor="engine", trust="trusted", op="worker.release")
+    released = 0
+    with store.transaction() as tx:
+        for r in tx.requests_unfinished():
+            if r.data["state"] == "queued" and (r.data.get("cause") or {}).get("kind") == "budget":
+                tx.update(
+                    "request",
+                    r.id,
+                    {"cause": None, "waiting": "With the assistant, next in line"},
+                    ctx,
+                    read_version=r.version,
+                )
+                released += 1
+    return released
 
 
 def code_fingerprint() -> str:
@@ -157,6 +192,19 @@ def waits_for_its_time(request: dict[str, Any], now: datetime) -> bool:
         return False
     until = datetime.fromisoformat(str(cause["until"]))
     return (until if until.tzinfo else until.replace(tzinfo=UTC)) > now
+
+
+def waits_for_its_pictures(view: Any, request: Any) -> bool:
+    """Whether a message that came with pictures is still waiting for their reading: a reading queued, running or
+    waiting for the person's go holds it. A reading that stopped for any other reason no longer does, so the message
+    goes without it and says so."""
+    if request.data.get("task") != "ask" or not request.data.get("about"):
+        return False
+    return any(
+        r.data["state"] in ("queued", "running")
+        or (r.data["state"] == "needs_you" and r.data.get("approval") == "required")
+        for r in view.find("request", {"for_message": request.id})
+    )
 
 
 def release_paused(store: Store) -> int:
@@ -332,14 +380,17 @@ def retry_on_load(store: Store, now: datetime) -> list[str]:
 
 def run_rank(data: dict[str, Any]) -> int:
     """Where a queued request goes in the order of work, lowest first; each group keeps the order it was made in. The
-    person's own hand-ins, answers and corrections come first; then what the person waits on while setting up (the
-    look at who they deal with, and a source's first window); then the background work, the read of older mail among
-    it. The background work runs whenever nothing ahead of it is queued."""
+    person's own hand-ins, answers and corrections come first (0); then what the person waits on while setting up (the
+    look at who they deal with, and a source's first window) (1); then ordinary new mail and the other background work
+    (2); and last the read of older mail (3), so new mail never waits behind a page of history. Each group runs
+    whenever nothing ahead of it is queued."""
     from engine import person_look
 
     if data.get("origin") == "pm":
         return 0
-    if data.get("task") == person_look.TASK or (data.get("intake") and not data.get("intake_older")):
+    if data.get("intake_older"):
+        return 3
+    if data.get("task") == person_look.TASK or data.get("intake"):
         return 1
     return 2
 
@@ -460,12 +511,14 @@ class Worker:
             "sync": self._sync_loop,
             "jobs": self._jobs_loop,
         }
+        #: The clock the loops' beats, passes and turns are measured on (a test moves its own).
+        self.monotonic: Callable[[], float] = time.monotonic
         self._loop_threads: dict[str, threading.Thread] = {}
         self._beats: dict[str, float] = {}
         self._watchdog: threading.Thread | None = None
         #: When the watchdog last checked in (monotonic), and which start of it is the current one: the loops start it
         #: again when it stopped or went quiet, and an older one that wakes up leaves.
-        self._watchdog_beat = time.monotonic()
+        self._watchdog_beat = self.monotonic()
         self._watchdog_gen = 0
         self._watchdog_lock = threading.Lock()
         #: How many times the watchdog started a stopped loop again, and when it last did (the app's clock).
@@ -483,8 +536,6 @@ class Worker:
         self._sync_lock = threading.Lock()
         self._started_with = (config_fingerprint(ws), code_fingerprint())
         self._config_seen = self._started_with[0]
-        #: The config files as the last `apply_live` read them; a save landing after that read is judged next time.
-        self._config_judged = self._config_seen
         self.restart_needed: str | None = None
         self.restart_requested = False
         self._restart_lock = threading.Lock()
@@ -492,17 +543,92 @@ class Worker:
         self._doing: dict[str, str] = {}
         self._stuck_logged: set[str] = set()
         self._pass_started: dict[str, float] = {}
-        #: The settings keys whose change waits for the restart, and "code" when the program itself changed.
+        #: The loops whose pass the log already said is past its deadline while still moving.
+        self._over_logged: set[str] = set()
+        #: Whether the last requests turn ended with work left, so the next one starts at once.
+        self.more_queued = False
+        #: Sorting tried in this drain of the queue, and requests still waiting for theirs: kept across turns, so a
+        #: bounded turn never tries a request's sorting again, and forgotten once the queue is empty.
+        self._sort_tried: set[str] = set()
+        self._settings_read: tuple[Any, Config] | None = None  # the settings read last, and what they were read from
+        self._unfinished_parsed: dict[str, Any] = {}  # the queue as the last step read it, by request
+        self._sort_waiting: set[str] = set()
+        #: What stopped the held sorting on the accounts' side when it was last tried, when, and how many times it was
+        #: tried again: it is tried again when that changes, or after a doubling wait, never at every turn or pass.
+        self._sort_held: tuple[Any, float, int] | None = None
+        #: What the restart waits for: the settings keys whose saved value needs a restart to be used, "code" when the
+        #: program itself changed, the add-ons and a staged restore. A restart is needed exactly while this names one.
+        #: The helper processes that build packets (created on first use, by the request loop only).
+        self._packet_pool: PacketPool | None = None
+        self._pool_lock = threading.Lock()
+        #: Whether Today's note that the pool stopped using helpers is made (see `_note_pool`).
+        self._pool_noted = False
+        #: The task kind and the seconds in the build, the assistant's answer, the screens' turn and the app's own work,
+        #: for the step the request loop last ran (`dispatcher.process` fills it).
+        self.last_timings: dict[str, Any] = {}
         self.restart_for: list[str] = []
+        #: The settings part of `restart_for` as the last valid read of the settings worked it out.
+        self._settings_reasons: list[str] = []
         #: The restart is needed only because a restore is staged (cancelling it lifts the hold).
         self._held_for_restore = False
+
+    def packet_pool(self) -> PacketPool | None:
+        """The one pool of helper processes that build packets, made on first use with the settings now in use; None
+        while the settings ask for no helpers (packets are then built in the app). The lock makes it safe for any
+        thread that reaches it."""
+        with self._pool_lock:
+            if self._packet_pool is None:
+                if self.cfg.steward.packet_helpers <= 0:
+                    return None
+                self._packet_pool = PacketPool(
+                    self.ws.root, self.cfg.steward.packet_helpers, self.cfg.steward.packet_helper_timeout_seconds
+                )
+            return self._packet_pool
+
+    def _configure_pool(self) -> None:
+        """Give a running pool the size and time limit now in use (a changed size replaces its helpers, and changed
+        settings give helpers another chance after the pool stopped using them)."""
+        with self._pool_lock:
+            pool = self._packet_pool
+        if pool is not None:
+            pool.configure(self.cfg.steward.packet_helpers, self.cfg.steward.packet_helper_timeout_seconds)
+            self._note_pool(pool)
+
+    def _note_pool(self, pool: PacketPool) -> None:
+        """Keep Today's note of a pool that stopped using helpers in step with the pool: made once when it stops, ended
+        when helpers are used again."""
+        if pool.stopped:
+            if not self._pool_noted:
+                self._pool_noted = True
+                helper_health.note_stopped(self.ws, pool.stopped_for or "", self.now())
+                self.events.changed()
+        elif self._pool_noted:
+            self._pool_noted = False
+            helper_health.clear(self.ws)
+            self.events.changed()
+
+    @staticmethod
+    def _built_in_helper(request: Any, attempted: set[str]) -> bool:
+        """Whether the packet of this request is built by a helper when it runs: not a batch of mail to sort, a voice
+        note or a picture (each has its own path in the app), and not an answer kept to be applied."""
+        from engine import read_image, transcribe
+
+        d = request.data
+        if d.get("sort_pending") and request.id not in attempted:
+            return False
+        return d["task"] not in (transcribe.TASK, read_image.TASK) and not d.get("held_answer")
+
+    def _step_ended(self) -> None:
+        """A step of the request loop is over. Nothing here: the measuring tools wrap it to close the step they time."""
 
     def apply_live(self) -> bool:
         """Take in changed settings now when every changed key is live (an AI account, the person's name); returns
         whether anything was taken in. A change to any other key leaves the settings in use as they were, for the
         restart the person chooses. A file that doesn't load changes nothing."""
-        seen = self._config_judged = config_fingerprint(self.ws)
+        seen = config_fingerprint(self.ws)
         if seen == self._config_seen:
+            # The saved files are the ones the settings in use came from: no setting waits for a restart.
+            self._set_settings_reasons([])
             return False
         from engine.config import ConfigError, load_config
 
@@ -510,10 +636,11 @@ class Worker:
             fresh = load_config(self.ws.config_dir, env=dict(os.environ))
         except ConfigError as err:
             log.warning("Changed settings weren't taken in: %s", err)
-            # Files that don't load are judged again at the next read, so they ask for no restart: a save caught half
-            # way through its files loads at the next read, and a file still being edited loads once it is finished.
-            self._config_judged = self._config_seen
+            # Files that don't load start no hold and clear none: the reasons the last valid read named stay, and the
+            # next read judges the files again once a save is finished.
             return False
+        if config_fingerprint(self.ws) != seen:
+            return False  # a save landed while the files were read: the next read judges the finished set
         before = {k: v for k, v, _ in self.cfg.flat()}
         after = {k: v for k, v, _ in fresh.flat()}
         # A setting given on the command line stays as it was started with; the files can't change it here.
@@ -526,14 +653,14 @@ class Worker:
         if waiting:
             # A key that needs a restart keeps waiting, with the values it was started with; the live keys saved
             # beside it are taken in now.
-            self.restart_for = sorted(set(self.restart_for) | set(waiting))
+            self._set_settings_reasons(waiting)
             changed = {k for k in changed if is_live(k)}
             self._take_in(fresh, changed, set(waiting), before)
             if changed:
                 log.info("Took in changed settings: %s", ", ".join(sorted(changed)))
+                self._configure_pool()
                 self.events.changed()
-                if any(changes_who_takes_work(k) for k in changed):
-                    release_paused(self.store)
+                self._release_for(changed)
             return bool(changed)
         for name in {k.split(".", 1)[0] for k in changed}:
             self.cfg.files[name] = fresh.files[name]
@@ -541,12 +668,60 @@ class Worker:
                 del self.cfg.sources[key]
             self.cfg.sources.update({k: v for k, v in fresh.sources.items() if k.startswith(name + ".")})
         self._config_seen = seen
-        if any(changes_who_takes_work(k) for k in changed):
-            release_paused(self.store)
+        self._set_settings_reasons([])
+        self._release_for(changed)
         if changed:
             log.info("Took in changed settings: %s", ", ".join(sorted(changed)))
+            self._configure_pool()
             self.events.changed()
         return bool(changed)
+
+    def _set_settings_reasons(self, keys: list[str]) -> None:
+        """Replace the settings part of what the restart waits for with the keys the latest valid read found, keeping
+        the code, add-on and restore entries as they are."""
+        keys = sorted(keys)
+        if keys == self._settings_reasons:
+            return
+        others = [r for r in self.restart_for if r not in self._settings_reasons]
+        self._settings_reasons = keys
+        self.restart_for = keys + others
+        self._sync_restart()
+        self.events.changed()
+
+    def _sync_restart(self) -> None:
+        """A restart is needed exactly while `restart_for` names a reason. When the last reason goes, the prompt clears
+        and the work held for it is released. Nothing restarts here."""
+        if self.restart_for:
+            if self.restart_needed is None:
+                self.restart_needed = RESTART_NEEDED
+        elif self.restart_needed is not None:
+            self.restart_needed = None
+            self._held_for_restore = False
+            self._release_restart_holds()
+
+    def _release_restart_holds(self) -> None:
+        """Let the requests held for the restart go on, except those that also wait for an account, a spending limit or
+        their time: those keep that wait."""
+        ctx = WriteContext(actor="engine", trust="trusted", op="worker.release")
+        now = self.now()
+        with self.store.transaction() as tx:
+            for r in tx.requests_unfinished():
+                if r.data["state"] == "queued" and held_for_restart(r.data.get("waiting")):
+                    other = waits_for_its_time(r.data, now) or (r.data.get("cause") or {}).get("kind") in (
+                        "paused",
+                        "budget",
+                    )
+                    changes = {"waiting": "With the assistant, next in line" if other else None}
+                    tx.update("request", r.id, changes, ctx, read_version=r.version)
+        self.poke()
+
+    def _release_for(self, changed: set[str]) -> None:
+        """Let held work try again as far as the change allows: a change to who takes the work lifts the accounts'
+        pauses and every wait on them; a change to the spending limits lets only the work held by a limit go."""
+        if any(changes_who_takes_work(k) for k in changed):
+            release_paused(self.store)
+        elif any(changes_spending_limits(k) for k in changed) and release_budget_waits(self.store):
+            self.poke()
 
     def _take_in(self, fresh: Any, live: set[str], waiting: set[str], before: dict[str, Any]) -> None:
         """Take in the live keys of `fresh` while every key that waits for a restart keeps the value in use."""
@@ -572,11 +747,9 @@ class Worker:
         """Old code never runs new settings: once settings that need a restart or code changed, no new job starts in
         this process. Live settings are taken in first and don't count."""
         self.apply_live()
-        code = code_fingerprint()
-        if self.restart_needed is None and (self._config_seen, code) != (self._config_judged, self._started_with[1]):
-            self.restart_needed = RESTART_NEEDED
-            if code != self._started_with[1] and "code" not in self.restart_for:
-                self.restart_for.append("code")
+        if code_fingerprint() != self._started_with[1] and "code" not in self.restart_for:
+            self.restart_for.append("code")
+        self._sync_restart()
         return self.restart_needed is not None
 
     def _hold_queued(self) -> None:
@@ -621,8 +794,15 @@ class Worker:
         running.note(self.ws, self.now(), grace + self.RUNNING_SLACK)
 
     def start(self) -> None:
+        helper_health.clear(self.ws)  # a new start has not given up on its helpers yet
         self.note_running(force=True)
         self.check_readers()
+        from engine.ai import spending
+
+        try:
+            spending.recover_interrupted(self.store, WriteContext(actor="engine", trust="trusted", op=_RESUME_OP))
+        except Exception:  # what can't be recorded stays noted, and is tried again at the next start
+            log.exception("Couldn't record the AI calls a stop cut off")
         if any(requeue_interrupted(self.store)) | bool(retry_on_load(self.store, self.now())):
             self.events.changed()
         from engine import source_intake
@@ -639,24 +819,29 @@ class Worker:
 
     #: How often the watchdog looks at the background loops.
     WATCHDOG_CHECK_SECONDS = 30
+    #: The longest held mail sorting waits before it is tried again when nothing visible changed (engineering policy).
+    SORT_RETRY_SECONDS = 3600.0
     _LOOP_ATTRS = {"requests": "_thread", "backups": "_backups", "sync": "_sync", "jobs": "_jobs"}
 
     def _start_loop(self, name: str) -> None:
         thread = threading.Thread(target=self._loop_fns[name], name=f"cockpit-{name}", daemon=True)
-        self._beats[name] = time.monotonic()
+        self._beats[name] = self.monotonic()
         self._loop_threads[name] = thread
         setattr(self, self._LOOP_ATTRS[name], thread)
         thread.start()
 
-    def _beat_of(self, name: str) -> None:
-        self._beats[name] = time.monotonic()
+    def _beat_of(self, name: str, doing: str | None = None) -> None:
+        """The loop moves on to a step (its progress); `doing` names the step, for a stall report."""
+        self._beats[name] = self.monotonic()
+        if doing is not None:
+            self._doing[name] = doing
 
     def _guarded(self, name: str, where: str, step: Any) -> None:
         """One pass of a loop: a beat first, the check that the watchdog is still watching, then the step. Any failure,
         an exit included, is logged and shown as an automation issue, and the loop goes on to its next pass."""
         self._beat_of(name)
         self._doing[name] = where
-        self._pass_started[name] = time.monotonic()
+        self._pass_started[name] = self.monotonic()
         try:
             self._ensure_watchdog()
         except (Exception, SystemExit):
@@ -672,9 +857,10 @@ class Worker:
             self._pass_started.pop(name, None)
 
     def passes_over_deadline(self, now_monotonic: float | None = None) -> list[str]:
-        """The loops whose current pass has run longer than the whole-pass deadline. This is the work's own time
-        limit; a loop that keeps checking in between steps is over its deadline without being stuck."""
-        now = time.monotonic() if now_monotonic is None else now_monotonic
+        """The loops whose current pass has run longer than the whole-pass deadline. That is the pass's duration, told
+        apart from whether it moves: a loop that keeps starting steps is over its deadline without being stalled, so
+        this is logged and shown in the loops' state, never as stuck."""
+        now = self.monotonic() if now_monotonic is None else now_monotonic
         limit = self.cfg.steward.job_deadline_minutes * 60.0
         return sorted(n for n, t in list(self._pass_started.items()) if now - t > limit)
 
@@ -684,7 +870,7 @@ class Worker:
     def loop_health(self, now_monotonic: float | None = None) -> dict[str, str]:
         """For each loop that was started: ok, stopped (its thread ended while the app is not closing or restarting)
         or stuck (it has not begun a pass or a request for longer than the configured limit)."""
-        now = time.monotonic() if now_monotonic is None else now_monotonic
+        now = self.monotonic() if now_monotonic is None else now_monotonic
         ending = self._stop.is_set() or self.restarting
         health = {}
         for name, thread in self._loop_threads.items():
@@ -710,7 +896,7 @@ class Worker:
 
     def stuck_since(self, now_monotonic: float | None = None) -> datetime | None:
         """When the longest-stuck loop last checked in, on the app's clock; none when no loop is stuck."""
-        now = time.monotonic() if now_monotonic is None else now_monotonic
+        now = self.monotonic() if now_monotonic is None else now_monotonic
         ages = [
             now - (self._watchdog_beat if n == "watchdog" else self._beats[n])
             for n, h in self.loop_health(now).items()
@@ -718,10 +904,33 @@ class Worker:
             if h == "stuck"
             or (n == "watchdog" and h == "stopped" and now - self._watchdog_beat > self.stuck_limit_seconds())
         ]
-        # A pass past its whole-job deadline is shown the same way, from when it started, even while it keeps checking
-        # in. It is never started again: a second copy would race the first and could repeat its operations.
-        ages += [now - self._pass_started[n] for n in self.passes_over_deadline(now) if n in self._pass_started]
+        # A long pass that keeps starting steps is making progress, so it is never counted here, however long it runs.
         return self.now() - timedelta(seconds=max(ages)) if ages else None
+
+    def loop_states(self, now_monotonic: float | None = None) -> list[dict[str, Any]]:
+        """Each loop's state, its parts kept apart: whether its thread is alive; what it is doing; how long its current
+        step has run without the loop moving on (progress); how long its current pass has run (duration) and whether
+        that is past `steward.job_deadline_minutes`; and whether it is stalled (alive, and its step has run past
+        `steward.background_stuck_after_minutes`). Deadlines on single operations (an AI step, a fetch) are kept by
+        those operations and end them; they are not judged here."""
+        now = self.monotonic() if now_monotonic is None else now_monotonic
+        health = self.loop_health(now)
+        over = set(self.passes_over_deadline(now))
+        states = []
+        for name in sorted(self._loop_threads):
+            started = self._pass_started.get(name)
+            states.append(
+                {
+                    "loop": name,
+                    "alive": health.get(name) != "stopped",
+                    "doing": self._doing.get(name) if started is not None else None,
+                    "step_seconds": round(now - self._beats.get(name, now), 1),
+                    "pass_seconds": round(now - started, 1) if started is not None else None,
+                    "over_deadline": name in over,
+                    "stalled": health.get(name) == "stuck",
+                }
+            )
+        return states
 
     def stuck_since_text(self) -> str | None:
         since = self.stuck_since()
@@ -730,7 +939,7 @@ class Worker:
     def watchdog_check(self, now_monotonic: float | None = None) -> None:
         """Start again, in this process, each loop whose thread ended. A stuck loop is only reported, because a second
         copy would race the first. The app is never restarted from here."""
-        self._watchdog_beat = time.monotonic() if now_monotonic is None else now_monotonic
+        self._watchdog_beat = self.monotonic() if now_monotonic is None else now_monotonic
         for name, health in self.loop_health(now_monotonic).items():
             if health != "stopped" or name not in self._loop_fns:
                 continue
@@ -752,12 +961,19 @@ class Worker:
         for name, h in health.items():
             if h == "stuck" and name not in self._stuck_logged:
                 self._stuck_logged.add(name)
-                now = time.monotonic() if now_monotonic is None else now_monotonic
+                now = self.monotonic() if now_monotonic is None else now_monotonic
                 quiet = int(now - self._beats.get(name, now))
                 log.error(
                     "The %s loop has not checked in for %d seconds; it was %s", name, quiet, self._doing.get(name, "?")
                 )
-        if any(h == "stuck" for h in health.values()) or self.passes_over_deadline(now_monotonic):
+        over = set(self.passes_over_deadline(now_monotonic))
+        self._over_logged &= over
+        for name in sorted(over - self._over_logged):
+            self._over_logged.add(name)
+            log.warning(
+                "The %s pass is past its deadline and still moving; it was %s", name, self._doing.get(name, "?")
+            )
+        if any(h == "stuck" for h in health.values()):
             self.events.changed()
             # The loop that sends notices may be the one that is stuck, so the watchdog sends this one: the stuck
             # line counts in the notice like any other line of Today's Decide group.
@@ -770,7 +986,7 @@ class Worker:
         """Start the watchdog, replacing one that stopped or went quiet: an older copy that wakes up later leaves."""
         with self._watchdog_lock:
             self._watchdog_gen += 1
-            self._watchdog_beat = time.monotonic()
+            self._watchdog_beat = self.monotonic()
             self._watchdog = threading.Thread(
                 target=self._watchdog_loop, args=(self._watchdog_gen,), name="cockpit-watchdog", daemon=True
             )
@@ -838,6 +1054,10 @@ class Worker:
             self.events.changed()
             self._sync.join(timeout=short or 60)
             self.release_folder()
+        with self._pool_lock:
+            pool, self._packet_pool = self._packet_pool, None
+        if pool is not None:
+            pool.close()
 
     def do_apart(self, where: str, work: Any) -> bool:
         """Do a person's ask that reads a source or asks the assistant (work that waits for a read under way, or runs
@@ -937,6 +1157,7 @@ class Worker:
             for source in sources_of_account(self.cfg, sign_in, address):
                 if self._stop.is_set():
                     return read
+                self._beat_of("jobs", f"reading {source}")
                 try:
                     result = refresh(self.ws, self.store, self.cfg, source, now, self.router_factory())
                 except (Exception, SystemExit) as err:
@@ -964,10 +1185,13 @@ class Worker:
         """An add-on that is running was replaced on disk from the screen: the running app must not mix its old and new
         files, so a restart is waiting, with the add-ons named as what it is for. Installing or removing one that isn't
         running changes nothing the app is using, so it doesn't come here."""
+        with self._pool_lock:
+            pool = self._packet_pool
+        if pool is not None:
+            pool.rebuild()  # helpers hold the add-ons they started with
         if ADD_ONS not in self.restart_for:
             self.restart_for.append(ADD_ONS)
-        if self.restart_needed is None:
-            self.restart_needed = RESTART_NEEDED
+        self._sync_restart()
         self.events.changed()
 
     def restore_staged(self) -> None:
@@ -977,8 +1201,8 @@ class Worker:
         if RESTORE not in self.restart_for:
             self.restart_for.append(RESTORE)
         if self.restart_needed is None:
-            self.restart_needed = RESTART_NEEDED
             self._held_for_restore = True
+        self._sync_restart()
         self.events.changed()
 
     def restore_cancelled(self) -> None:
@@ -986,15 +1210,7 @@ class Worker:
         held is released."""
         if RESTORE in self.restart_for:
             self.restart_for.remove(RESTORE)
-        if self._held_for_restore and not self.restart_for and self.restart_needed == RESTART_NEEDED:
-            self.restart_needed = None
-            self._held_for_restore = False
-            ctx = WriteContext(actor="engine", trust="trusted", op="worker.release")
-            with self.store.transaction() as tx:
-                for r in tx.requests_unfinished():
-                    if r.data["state"] == "queued" and held_for_restart(r.data.get("waiting")):
-                        tx.update("request", r.id, {"waiting": None}, ctx, read_version=r.version)
-            self.poke()
+        self._sync_restart()
         self.events.changed()
 
     @property
@@ -1037,25 +1253,68 @@ class Worker:
             self.events.changed()
         return made
 
-    def run_pending(self) -> int:
-        """Process every queued request now. Returns how many were processed."""
-        done = 0
+    def _screens_first(self) -> None:
+        """Before a step of background work: wait, up to `steward.screen_wait_seconds`, while a screen is being
+        answered or one ended in the last `steward.screen_quiet_seconds` (they share the interpreter); the step then
+        starts whether or not the screen is done."""
+        screen_priority.wait_for_screens(
+            self.cfg.steward.screen_wait_seconds,
+            self._stop.is_set,
+            quiet_seconds=self.cfg.steward.screen_quiet_seconds,
+        )
+
+    def run_pending(self, turn_seconds: float | None = None) -> int:
+        """Process queued requests in the order of work: until the queue is empty or, given `turn_seconds` (the
+        background loop gives `steward.requests_turn_seconds`), until that turn's time has passed, judged between
+        requests and never inside one. Each step reads the queue again, so a request handed in meanwhile takes its
+        place in the order and one cancelled meanwhile is not run. `more_queued` says whether work is left, and the
+        loop starts the next turn at once; a turn always makes at least one step. Returns how many were processed."""
+        done = steps = 0
+        self.more_queued = False
+        limit = float("inf") if turn_seconds is None else float(turn_seconds)
+        began = self.monotonic()
         self.queue_catch_up_learning()
-        attempted: set[str] = set()  # requests whose sorting was tried in this pass of the queue
-        waiting_for_sort: set[str] = set()
+        attempted = self._sort_tried  # requests whose sorting was tried in this drain of the queue
+        waiting_for_sort = self._sort_waiting
+        if waiting_for_sort and self._sort_may_run_again():
+            attempted.difference_update(waiting_for_sort)  # its accounts may take it now: tried once more
+            waiting_for_sort.clear()
         while not self._stop.is_set():
             self._beat_of("requests")
+            pool = self.packet_pool()
+            helped = pool is not None and pool.in_use
+            if not helped:
+                self._screens_first()  # no helper: the whole step is work in the app, so its turn comes first
             now = self.now()
-            queued = [
+            ready = [
                 r
-                for r in self.store.read().requests_unfinished()
-                if r.data["state"] == "queued" and not waits_for_its_time(r.data, now)
+                for r in self.store.read().requests_unfinished_reusing(self._unfinished_parsed)
+                if r.data["state"] == "queued"
+                and not waits_for_its_time(r.data, now)
+                and not waits_for_its_pictures(self.store.read(), r)
             ]
             # A request still waiting for its sorting is tried once, so any hold on it is shown, and never run.
-            queued = [r for r in queued if r.id not in waiting_for_sort]
+            queued = [r for r in ready if r.id not in waiting_for_sort]
             if not queued:
+                # The drain is over. What still waits for its sorting stays held until its accounts may take it
+                # (`_sort_may_run_again`); everything else is forgotten.
+                still = {r.id for r in ready if r.id in waiting_for_sort}
+                waiting_for_sort.intersection_update(still)
+                attempted.intersection_update(still)
+                if not waiting_for_sort:
+                    self._sort_held = None
                 break
+            if steps and self.monotonic() - began >= limit:
+                self.more_queued = True
+                break
+            steps += 1
             queued.sort(key=lambda r: run_rank(r.data))
+            # A request whose packet a helper builds doesn't compete with the screens until the assistant has answered,
+            # so its turn is asked for then (`process`). Everything else in the loop runs in the app from the start
+            # (sorting a batch of mail, a voice note, a picture, an answer kept to be applied), and waits first.
+            via_helper = helped and self._built_in_helper(queued[0], attempted)
+            if helped and not via_helper:
+                self._screens_first()
             if queued[0].data.get("sort_pending") and queued[0].id not in attempted:
                 # Mail the sorting couldn't be run for when it was handed in is sorted one batch at a time, in the order
                 # of work, before its request runs; the rest of the queue (the look at who the person deals with first)
@@ -1079,9 +1338,14 @@ class Worker:
                     queued[0].id,
                     now=now,
                     started=self.events.changed,  # the screens learn the assistant is at work, not only that it is done
+                    pool=pool,
+                    before_in_app=self._screens_first if via_helper else None,
+                    timings=self.last_timings,
                 )
                 if queued[0].data.get("sort_pending"):
                     waiting_for_sort.add(queued[0].id)
+                    if self._sort_held is None:  # what held it, noted now, so a change is seen however soon it comes
+                        self._sort_held = (self._sort_eligibility(), self.monotonic(), 0)
                     continue
             except StoreError as err:  # a write refused with a plain reason
                 log.warning("Request %s couldn't be processed: %s", queued[0].id, err)
@@ -1094,6 +1358,10 @@ class Worker:
                     queued[0].id,
                     "Something went wrong processing this. Try again; if it keeps happening, report it.",
                 )
+            finally:
+                self._step_ended()
+                if pool is not None:
+                    self._note_pool(pool)
             done += 1
             self.events.changed()
         if not self._stop.is_set() and not self._changed_since_start():
@@ -1103,6 +1371,41 @@ class Worker:
                 self.events.changed()
             self.remind_acts()
         return done
+
+    def _sort_eligibility(self) -> tuple[Any, ...]:
+        """What can stop the sorting on the accounts' side, read with no AI call: the accounts paused now, the spending
+        limit reached, and the account settings and their checks as the files hold them."""
+        from engine.ai.checked import CHECKED_FILE
+        from engine.ai.measure import limit_reached
+        from engine.ai.pauses import Pauses, pauses_path
+
+        def stamp(path: Any) -> float | None:
+            try:
+                return path.stat().st_mtime_ns
+            except OSError:
+                return None
+
+        return (
+            frozenset(Pauses(pauses_path(self.store), now=self.now).active()),
+            limit_reached(self.store, self.cfg, self.now()),
+            stamp(self.ws.config_dir / "ai.yaml"),
+            stamp(self.ws.private_dir / CHECKED_FILE),
+        )
+
+    def _sort_may_run_again(self) -> bool:
+        """Whether sorting held on the accounts may be tried again now: what held it has changed (a pause ended, the
+        limit lifted, an account was added, changed or checked), or `SORT_RETRY_SECONDS` have passed since it was last
+        tried, for a cause none of those shows. Never at every turn or pass while nothing changed."""
+        now = self.monotonic()
+        state = self._sort_eligibility()
+        if self._sort_held is None:
+            self._sort_held = (state, now, 0)
+            return True
+        held, since, tries = self._sort_held
+        if state != held or now - since >= self.SORT_RETRY_SECONDS:
+            self._sort_held = (state, now, tries + 1)
+            return True
+        return False
 
     def sort_pending_mail(self, now: datetime, only: set[str] | None = None) -> None:
         """Run the assistant's sorting for the queued mail requests still marked as waiting for it (`only` limits it to
@@ -1135,15 +1438,31 @@ class Worker:
             self._problem("reminders that reach you while the app is closed")
         self.notice_acts()
 
+    def _settings_now(self) -> Config:
+        """The settings as the files and the environment hold them now. They are read again only when a file's size or
+        modification time, or the environment, is not what it was when they were last read."""
+        from engine.config import load_config
+
+        folder = self.ws.config_dir
+        stamp = tuple(
+            (str(path), (found := path.stat()).st_mtime_ns, found.st_size)
+            for path in sorted(folder.rglob("*"))
+            if path.is_file()
+        )
+        key = (stamp, tuple(sorted(os.environ.items())))
+        if self._settings_read is None or self._settings_read[0] != key:
+            self._settings_read = (key, load_config(folder, env=dict(os.environ)))
+        return self._settings_read[1]
+
     def notice_acts(self) -> None:
         """Draft, approve under the person's standing yes and send the notices that reach them by mail while the app
         isn't open (`engine.notice_acts`). A failure is logged and never stops the worker."""
-        from engine.config import ConfigError, load_config
+        from engine.config import ConfigError
         from engine.notice_acts import NoticeActs
 
         try:
             try:
-                cfg = load_config(self.ws.config_dir, env=dict(os.environ))  # the settings as the files hold them now
+                cfg = self._settings_now()  # the settings as the files hold them now
             except ConfigError:
                 cfg = self.cfg
             if self._notice_acts is None:
@@ -1217,7 +1536,7 @@ class Worker:
 
         if new_terms.clear_old_entries(self.store, self.cfg) is not None:
             self.events.changed()
-        expired = expire_due(self.store, now, self.cfg.dispatch.knowledge.proposals_expire_days)
+        expired = expire_due(self.store, now, self.cfg.dispatch.knowledge.proposals_expire_days, self.cfg)
         self._swept_on = now.date()
         if expired:
             self.events.changed()
@@ -1551,6 +1870,7 @@ class Worker:
                     include_prereleases=settings.include_prereleases,
                     now=now,
                     keys=update_offer.trusted_keys(settings),
+                    retry_minutes=settings.retry_minutes,
                 )
             except Exception:  # the look is made again the next time it is due; nothing here may stop the app
                 log.exception("looking for a newer version failed")
@@ -1696,7 +2016,8 @@ class Worker:
         due = self.store.plugins.due_jobs(now)
         for name in due:
             # A beat per job: one slow job is told apart from a loop that stopped.
-            self._beat_of("jobs")
+            self._screens_first()
+            self._beat_of("jobs", f"running the scheduled job {name}")
             self.store.plugins.run_job(name, now)
         if due:
             self.events.changed()
@@ -1720,6 +2041,8 @@ class Worker:
         for source in sources:
             if self._stop.is_set():
                 break
+            self._screens_first()
+            self._beat_of("jobs", f"reading {source}")  # each source is its own step
             try:
                 result = refresh(self.ws, self.store, self.cfg, source, now, self.router_factory())
             except (Exception, SystemExit) as err:
@@ -1737,7 +2060,13 @@ class Worker:
             from engine import reading_lane
 
             sliced, more = reading_lane.run_slices(
-                self.ws, self.store, self.cfg, now, self.router_factory(), self._stop
+                self.ws,
+                self.store,
+                self.cfg,
+                now,
+                self.router_factory(),
+                self._stop,
+                beat=lambda doing: self._beat_of("jobs", doing),
             )
             if sliced:
                 self.events.changed()
@@ -1783,92 +2112,111 @@ class Worker:
         return min(self.JOBS_WAIT_SECONDS, max(left, 5.0))
 
     def _jobs_pass(self) -> None:
+        # Each check waits for a screen being answered, as each watched source and plug-in job does: they share the
+        # interpreter, and a screen read beside a check takes many times as long.
         self.note_running()
+        self._screens_first()
         try:
             self.run_due_jobs()
         except (Exception, SystemExit):  # a job's failure is recorded on its run; nothing here may stop the thread
             log.exception("running scheduled jobs failed")
             self._problem("running scheduled jobs failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.read_accounts_now()
         except (Exception, SystemExit):  # a failed read is recorded on its run; nothing here may stop the thread
             log.exception("reading a signed-in account's sources failed")
             self._problem("reading watched sources failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.run_due_watches()
         except (Exception, SystemExit):  # a failed read is recorded on its run; nothing here may stop the thread
             log.exception("reading watched sources failed")
             self._problem("reading watched sources failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.watch_models_if_due()
         except (Exception, SystemExit):  # the look is made again the next time round; nothing here may stop the thread
             log.exception("starting the look at newer models failed")
             self._problem("starting the look at newer models failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.read_costs_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("reading what the providers charged failed")
             self._problem("reading what the providers charged failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.look_for_update_if_due()
         except (Exception, SystemExit):  # the look is made again the next time round; nothing here may stop the thread
             log.exception("starting the look for a newer version failed")
         self._beat_of("jobs")
+        self._screens_first()
         try:
             self.export_if_due()
         except (Exception, SystemExit):  # a failed export is logged by the export; nothing here may stop the thread
             log.exception("the scheduled export failed")
             self._problem("the scheduled export failed")
+        self._screens_first()
         try:
             self.sweep_proposals_if_due()
         except (Exception, SystemExit):  # the sweep runs again the next time round; nothing here may stop the thread
             log.exception("expiring old proposals failed")
             self._problem("expiring old proposals failed")
+        self._screens_first()
         try:
             self.sweep_kept_secrets_if_due()
         except (Exception, SystemExit):  # the sweep runs again the next time round; nothing here may stop the thread
             log.exception("removing old kept secrets failed")
             self._problem("removing old kept secrets failed")
+        self._screens_first()
         try:
             self.roll_series_if_due()
         except (Exception, SystemExit):  # the roll runs again the next time round; nothing here may stop the thread
             log.exception("moving items to the next instance of a series failed")
             self._problem("moving items to the next instance of a series failed")
+        self._screens_first()
         try:
             self.look_at_the_person_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("queueing the look at who the person deals with failed")
             self._problem("queueing the look at who the person deals with failed")
+        self._screens_first()
         try:
             self.read_the_week_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("queueing the reading of the week ahead failed")
             self._problem("queueing the reading of the week ahead failed")
+        self._screens_first()
         try:
             self.offer_goals_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("queueing the offer of goals for the week failed")
             self._problem("queueing the offer of goals for the week failed")
+        self._screens_first()
         try:
             self.read_areas_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("queueing the reading of areas of life failed")
             self._problem("queueing the reading of areas of life failed")
+        self._screens_first()
         try:
             self.read_arrivals_if_due()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("reading a carrier's page for a delivery failed")
             self._problem("reading a carrier's page for a delivery failed")
+        self._screens_first()
         try:
             self.ask_about_meetings()
         except (Exception, SystemExit):  # asked again the next time round; nothing here may stop the thread
             log.exception("asking about a meeting failed")
             self._problem("asking about a meeting failed")
+        self._screens_first()
         try:
             self.notify_if_due()
         except (
@@ -1892,15 +2240,18 @@ class Worker:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            self.more_queued = False
             self._guarded("requests", "processing requests", self._request_pass)
             if self.restart_due():
                 return
+            if self.more_queued:
+                continue  # the turn ended with work left: the next turn starts at once, as a new pass
             self._wake.wait(timeout=5)
             self._wake.clear()
 
     def _request_pass(self) -> None:
         self.note_running()
-        self.run_pending()
+        self.run_pending(turn_seconds=self.cfg.steward.requests_turn_seconds)
 
     def restart_due(self) -> bool:
         """Restart once the person asked for it, between requests. The app never restarts on its own: a change that

@@ -1,5 +1,5 @@
 // The style guide (design 7.11): every shared component in every state, the type scale and the color roles, in light and
-// dark. It is shown only for a demo workspace or in development, and is not in the sidebar (#styleguide).
+// dark. It is shown only for a workspace of made-up data or in development, and is not in the sidebar (#styleguide).
 import { useEffect, useId, useState } from "react";
 import { Button as AriaButton, Dialog, DialogTrigger, Heading } from "react-aria-components";
 import { addDays, todayOn } from "../lib/dates";

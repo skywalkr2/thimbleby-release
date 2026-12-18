@@ -21,8 +21,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from engine.bookings import Booking, read_bookings
 from engine.html_text import carries_structured_data
 from engine.records import canonical_time
-from engine.same_entry import same_entry
+from engine.same_entry import Held, code_of, same_entry
 from engine.sides import word
+
+#: The booking kinds that are a stretch of time rather than something the person attends at a moment.
+WINDOW_KINDS = frozenset({"lodging", "rental_car"})
 
 
 @dataclass(frozen=True)
@@ -91,19 +94,39 @@ def entries(cfg: Any, text: str) -> Made:
         op: dict[str, Any] = {"op": "event.add", "title": title, "start": start, "evidence": {"quote": quote}}
         if end is not None and end != start:
             op["end"] = end
+        if booking.kind in WINDOW_KINDS:
+            op["window"] = True
         ops.append(op)
     return Made(tuple(ops), tuple(skipped))
 
 
-def _held(view: Any) -> list[tuple[str, str]]:
-    """The title and start of every entry already held: the app's own and each date of a calendar source's events."""
+def _held(view: Any) -> list[tuple[str, str, Held]]:
+    """The title, start and own identity of every entry already held: the app's own and each date of a calendar source's
+    events."""
     from engine.today import _dates
 
-    held = [(e.data["title"], e.data["start"]) for e in view.list("event") if e.data.get("title")]
+    held = [
+        (
+            e.data["title"],
+            e.data["start"],
+            Held(
+                frozenset(i for i in (e.data.get("key"), code_of((e.data.get("evidence") or {}).get("quote"))) if i),
+                e.data.get("source") or None,
+                None,
+                f"{e.data['title']} {e.data.get('where') or ''}",
+            ),
+        )
+        for e in view.list("event")
+        if e.data.get("title")
+    ]
     for snap in view.list("snapshot"):
         event = snap.data.get("event")
         if event and not snap.data.get("gone"):
-            held.extend((d["title"], d["start"]) for d in _dates(event, snap.data["title"], snap.data["key"]))
+            ids = frozenset(i for i in (event.get("uid"),) if i)
+            held.extend(
+                (d["title"], d["start"], Held(ids, None, None, f"{d['title']} {d.get('where') or ''}"))
+                for d in _dates(event, snap.data["title"], snap.data["key"])
+            )
     return held
 
 
@@ -111,8 +134,9 @@ def add_to(changeset: Any, cfg: Any, view: Any, text: str) -> Any:
     """The changeset with the entries the input's bookings make added, and without an `event.add` of the assistant's
     own for the same booking: one that starts at the same moment and shares a word of four or more letters with the
     booking's title. An entry of the assistant's at that moment about something else is kept. An entry that is already
-    in the calendar (the app's own or a connected one) at the same moment with the same or a containing title is not
-    made again. Returns the changeset unchanged when the input carries no booking."""
+    in the calendar (the app's own or a connected one) at the same moment with the same or a containing title, and with
+    its confirmation or an id of its own to show it is the same booking, is not made again. Returns the changeset
+    unchanged when the input carries no booking."""
     made = entries(cfg, text)
     if made.skipped:
         said = [" ".join(reason.split())[:200] for reason in made.skipped]
@@ -127,7 +151,10 @@ def add_to(changeset: Any, cfg: Any, view: Any, text: str) -> Any:
     fresh = [
         EventAddOp.model_validate(o)
         for o in made.ops
-        if not any(same_entry(o["title"], o["start"], title, start, zone) for title, start in have)
+        if not any(
+            same_entry(o["title"], o["start"], title, start, zone, _booking_held(o), held)
+            for title, start, held in have
+        )
     ]
     if not fresh:
         return changeset
@@ -137,6 +164,12 @@ def add_to(changeset: Any, cfg: Any, view: Any, text: str) -> Any:
         if not (getattr(op, "op", None) == "event.add" and any(_same_booking(op, new) for new in fresh))
     ]
     return changeset.model_copy(update={"ops": [*kept, *fresh]})
+
+
+def _booking_held(op: dict[str, Any]) -> Held:
+    """What a booking's entry carries of its own: its confirmation, when the words that quote it are one."""
+    code = code_of(op["evidence"]["quote"])
+    return Held(frozenset([code] if code else []), None, None, op["title"])
 
 
 def _words(title: str | None) -> set[str]:

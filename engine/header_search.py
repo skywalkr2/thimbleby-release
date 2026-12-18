@@ -41,8 +41,20 @@ def search(store: Any, cfg: Any, query: str, today: date, limit: int = PER_KIND)
         for p in view.list("person")
         if _matches(words, p.data.get("full_name"), p.data.get("role"), *p.data.get("aliases", []))
     ]
+    from engine import sides
+
+    named = [str(p.data["name"]).casefold() for p in view.list("project")]
+    side_names = sides.side_names(view, cfg)
+
+    def detail(p: Any) -> str | None:
+        """What tells a project apart: its summary, and, when another project has its name, the side it is on."""
+        if named.count(str(p.data["name"]).casefold()) < 2:
+            return p.data.get("summary")
+        side = sides.side_of_project(view, cfg, p.id)
+        return " · ".join(x for x in (side_names.get(side or ""), p.data.get("summary")) if x) or None
+
     projects = [
-        Hit("project", p.id, p.data["name"], p.data.get("summary"))
+        Hit("project", p.id, p.data["name"], detail(p))
         for p in view.list("project")
         if _matches(words, p.data.get("name"), *p.data.get("aliases", []))
     ]

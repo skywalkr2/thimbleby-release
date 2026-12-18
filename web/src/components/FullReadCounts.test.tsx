@@ -48,7 +48,12 @@ test("the full-read choice asks for its counts once while open: not again on win
 
 test("a source whose read stopped shows the read waiting with its time and no full-read choice, and asks no counts", async () => {
   const at = inHours(2);
-  const waiting = source({ full_read_open: false, older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 } });
+  // The card reads the source's one reading state (S-0928), as `/api/watch` serves it beside the older read.
+  const waiting = source({
+    full_read_open: false,
+    older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 },
+    reading: { phase: "held", why: "throttled", until: at, taken: 412, about: null, last_read_at: null, check: "ok", window: "partial", window_finished_at: null },
+  } as unknown as Partial<S["WatchSourceView"]>);
   const calls = fakeApi({ "GET watch/m/full-read": () => offered });
   renderApp(
     <>
@@ -57,18 +62,20 @@ test("a source whose read stopped shows the read waiting with its time and no fu
     </>,
   );
   const said = await screen.findByRole("status");
-  expect(said.textContent).toMatch(/^Taking in 412 older items from Inbox\. The rest continues around \d{1,2}:42[^,]*, after the mail service asked to slow down/);
+  expect(said.textContent).toMatch(/^Taking in 412 older items from Inbox\. The mail service asked to slow down, so the older mail isn't fully read\. Next try around \d{1,2}:42/);
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(calls.filter((c) => c.route === "GET watch/m/full-read")).toHaveLength(0);
 });
 
 test("an account's inbox and sent mail, both queued for older mail, say it once on the card; lines that differ stay apart (H5-35)", () => {
   const queued = { kind: "queued", at: inHours(0), gave_up: false, taken: 0 } as S["WatchSourceView"]["older_read"];
-  const { unmount } = renderApp(<OlderReadWaiting sources={[source({ id: "m", label: "Your inbox", older_read: queued }), source({ id: "s", label: "Your sent mail", older_read: queued })]} />);
+  const inLine = { phase: "queued", why: null, until: null, taken: 0, about: null, last_read_at: null, check: "ok", window: "partial", window_finished_at: null } as S["WatchSourceView"]["reading"];
+  const { unmount } = renderApp(<OlderReadWaiting sources={[source({ id: "m", label: "Your inbox", older_read: queued, reading: inLine } as Partial<S["WatchSourceView"]>), source({ id: "s", label: "Your sent mail", older_read: queued, reading: inLine } as Partial<S["WatchSourceView"]>)]} />);
   expect(screen.getAllByRole("status").map((x) => x.textContent)).toEqual(["Reading the older mail in the background."]);
   unmount();
   // Each has taken some in: the lines name their own source and count, so both are said.
   const reading = (taken: number) => ({ kind: "reading", at: inHours(0), gave_up: false, taken }) as S["WatchSourceView"]["older_read"];
-  renderApp(<OlderReadWaiting sources={[source({ id: "m", label: "Your inbox", older_read: reading(40) }), source({ id: "s", label: "Your sent mail", older_read: reading(7) })]} />);
+  const moving = (taken: number) => ({ ...inLine, phase: "reading", taken, about: 60 }) as S["WatchSourceView"]["reading"];
+  renderApp(<OlderReadWaiting sources={[source({ id: "m", label: "Your inbox", older_read: reading(40), reading: moving(40) } as Partial<S["WatchSourceView"]>), source({ id: "s", label: "Your sent mail", older_read: reading(7), reading: moving(7) } as Partial<S["WatchSourceView"]>)]} />);
   expect(screen.getAllByRole("status")).toHaveLength(2);
 });

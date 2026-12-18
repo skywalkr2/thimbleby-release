@@ -49,10 +49,10 @@ def marking_in(text: str, markings: Iterable[str]) -> tuple[str, str] | None:
     return best[2], " ".join(plain[before:stop].split())[:WHY_MAX]
 
 
-def _kept(people: Any, entry: str) -> str | None:
+def _kept(people: Any, entry: str, lenient: bool = False) -> str | None:
     """A header entry as it is kept in an audience: the id of the one known person it is, else its address lowercased
-    (its name lowercased when it has none)."""
-    found = people.match_entries([entry])
+    (its name lowercased when it has none). `lenient` also reads a name beside an address nobody has as that person."""
+    found = people.match_entries([entry], lenient=lenient)
     if len(found) == 1:
         return next(iter(found))
     name, address = parseaddr(entry)
@@ -60,15 +60,16 @@ def _kept(people: Any, entry: str) -> str | None:
     return kept or None
 
 
-def people_of(text: str, people: Any) -> list[str]:
+def people_of(text: str, people: Any, lenient: bool = False) -> list[str]:
     """Who a message went to and came from (its From, To and Cc lines), each once: known people by id, anyone else by
-    lowercased address. Empty for a text that isn't a message with those lines."""
+    lowercased address. Empty for a text that isn't a message with those lines. `lenient` reads a name beside an
+    address nobody has as that person, for a check that only reads and saves nothing."""
     read = reply_lines.read_message(text)
     if read is None:
         return []
     kept: list[str] = []
     for entry in (read.sender, *read.to, *read.cc):
-        who = _kept(people, entry)
+        who = _kept(people, entry, lenient)
         if who is not None and who not in kept:
             kept.append(who)
     return kept

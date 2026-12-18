@@ -59,9 +59,13 @@ def propose(ws: Any, store: Any, cfg: Any, snapshot_id: str, teaches: str) -> st
         trust="untrusted",  # the sender comes from outside; the person's Keep makes the wording their own
         source=None,
         request=None,
+        # The mailbox the message was read from: what is learned from it stays with that mailbox's side, and with that
+        # mailbox alone when no side places it.
+        watch=snap.data.get("source"),
         now=store.clock(),
         hold_days=knowledge_cfg.discards_hold_days,
         alike=knowledge_cfg.discard_similarity,
+        cfg=cfg,
     )
     op = LessonAddOp(text=lesson_text(_who(cfg, address), teaches), applies_to=Scope(task_kinds=[KIND]))
     with store.transaction() as tx:

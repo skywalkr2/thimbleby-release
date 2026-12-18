@@ -8,6 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   actPhrase,
   actTitle,
+  actWordsKind,
   calledOut,
   canApprove,
   canTakeBack,
@@ -17,13 +18,16 @@ import {
   linksIn,
   messageLine,
   partLabel,
+  sidesNamed,
   useOutgoing,
+  usesOtherSides,
   type Act,
 } from "../lib/acts";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { ActPill } from "./ActPill";
 import { ConfirmSend } from "./ConfirmSend";
+import { ExactSendReview, mayCopy, reviewBinding, useReviewTick, type ReviewRecipient } from "./ExactSendReview";
 import { RewordAct } from "./RewordAct";
 import { api } from "../lib/api";
 import { RowMenu, type MenuAction } from "./RowMenu";
@@ -45,10 +49,28 @@ export function OutgoingDetail(props: {
   // A yes already given covered the recipients called out; one still to be given must name each of them.
   const called = act.status === "approved" ? [] : calledOut(act);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [sidesTicked, setSidesTicked] = useState(false);
   const [confirm, setConfirm] = useState<null | "send" | "again">(null);
   const [busy, setBusy] = useState(false);
   const [rewording, setRewording] = useState(false);
-  const allTicked = called.every((r) => ticked.has(r.key));
+  // One tick that every recipient and address was checked, for exactly this content, these recipients and this way of going.
+  const reviewRecipients: ReviewRecipient[] = (act.recipients ?? []).map((r) => ({
+    key: r.key,
+    name: r.name,
+    address: r.address,
+    role: r.role,
+    where: [...(r.side_names ?? []), ...(r.org_name ? [r.org_name] : [])].join(", ") || null,
+  }));
+  const attachments = act.attachments ?? [];
+  const [reviewed, setReviewed] = useReviewTick(
+    reviewBinding({ text: JSON.stringify(act.parts), recipients: reviewRecipients, side: act.side_name, channel: act.channel, attachments }),
+  );
+  // Information from another side goes only with the person's own tick: Approve waits for it.
+  const needsSides = usesOtherSides(act) && !act.sides_allowed;
+  const sidesOk = !needsSides || sidesTicked;
+  const calledTicked = called.every((r) => ticked.has(r.key)) && sidesOk;
+  // A yes already given was given on a ticked check of this exact content; what stands is not asked for again.
+  const allTicked = calledTicked && (reviewed || act.status === "approved");
   const acknowledged = called.filter((r) => ticked.has(r.key)).map((r) => r.key);
   const byHand = isByHand(act);
   const stale = act.status === "stale";
@@ -99,7 +121,9 @@ export function OutgoingDetail(props: {
 
   const links = linksIn(act.parts);
   const menu: MenuAction[] = canTakeBack(act) ? [{ id: "withdraw", label: t("outgoing.withdraw"), run: () => void out.withdraw(act) }] : [];
-  const reasonAck = !allTicked ? t("outgoing.reason.acknowledge") : undefined;
+  const reasonAck = !allTicked
+    ? t(!called.every((r) => ticked.has(r.key)) ? "outgoing.reason.acknowledge" : !sidesOk ? "outgoing.reason.sides" : "outgoing.review.reason")
+    : undefined;
 
   return (
     <div className={styles.detail} data-row="" tabIndex={-1} data-act={act.id}>
@@ -219,26 +243,26 @@ export function OutgoingDetail(props: {
         </section>
       )}
 
-      <section className={styles.section} aria-label={t(act.kind === "message" ? "outgoing.section.who" : "outgoing.section.where")}>
-        <h3>{t(act.kind === "message" ? "outgoing.section.who" : "outgoing.section.where")}</h3>
-        <ul className={styles.target}>
-          {(act.recipients ?? []).map((r) => (
-            <li key={r.key}>{t("outgoing.recipient", { role: t(`outgoing.role.${r.role}`), name: r.name, address: r.address })}</li>
-          ))}
-          {act.calendar && <li>{act.calendar === "own" ? t("outgoing.calendar_own", { account: act.account_label ?? "" }) : t("outgoing.calendar_line", { calendar: act.calendar })}</li>}
-          {act.when && <li>{t("outgoing.when_line", { when: act.when })}</li>}
-          {act.folder && <li>{t("outgoing.folder_line", { folder: act.folder_name ?? act.folder })}</li>}
-          {act.label && <li>{t("outgoing.label_line", { label: act.label_name ?? act.label })}</li>}
-          {act.template && <li>{t("outgoing.template_line", { template: act.template })}</li>}
-          <li>{t("outgoing.via", { channel: act.channel_label })}</li>
-        </ul>
+      <ExactSendReview
+        title={t(act.kind === "message" ? "outgoing.section.who" : "outgoing.section.where")}
+        recipients={reviewRecipients}
+        side={act.side_name}
+        attachments={attachments}
+        via={t("outgoing.via", { channel: act.channel_label })}
+        check={offered && !mustLook && act.status !== "approved" ? { ticked: reviewed, onTick: setReviewed } : undefined}
+      >
+        {act.calendar && <li>{act.calendar === "own" ? t("outgoing.calendar_own", { account: act.account_label ?? "" }) : t("outgoing.calendar_line", { calendar: act.calendar })}</li>}
+        {act.when && <li>{t("outgoing.when_line", { when: act.when })}</li>}
+        {act.folder && <li>{t("outgoing.folder_line", { folder: act.folder_name ?? act.folder })}</li>}
+        {act.label && <li>{t("outgoing.label_line", { label: act.label_name ?? act.label })}</li>}
+        {act.template && <li>{t("outgoing.template_line", { template: act.template })}</li>}
         {/* An address taken from an email is said so where it is about to be used. */}
         {(act.recipients ?? []).some((r) => (r.reasons ?? []).includes("untrusted")) && (
-          <p className="hint" data-outside-step="">
+          <li className="hint" data-outside-step="">
             {t("outside.step.send")}
-          </p>
+          </li>
         )}
-      </section>
+      </ExactSendReview>
 
       {offered && !mustLook && called.length > 0 && (
         <CheckboxGroup legend={t("outgoing.callouts.title")} className={styles.callouts}>
@@ -266,6 +290,25 @@ export function OutgoingDetail(props: {
             );
           })}
         </CheckboxGroup>
+      )}
+
+      {usesOtherSides(act) && !mustLook && (
+        <section className={styles.section} aria-label={t("outgoing.sides.legend")} data-sides="">
+          {act.sides_allowed || act.status === "approved" ? (
+            <p className="hint" data-sides-allowed="">
+              {t("outgoing.sides.allowed", { sides: sidesNamed(act, t) })}
+            </p>
+          ) : (
+            <CheckboxGroup legend={t("outgoing.sides.legend")} className={styles.callouts}>
+              <p>{t("outgoing.sides.title", { sides: sidesNamed(act, t) })}</p>
+              <p className="hint">{t("outgoing.sides.hint")}</p>
+              <label className="check-line" htmlFor={`${base}-sides`}>
+                <input id={`${base}-sides`} type="checkbox" checked={sidesTicked} onChange={(e) => setSidesTicked(e.target.checked)} />
+                <span>{t("outgoing.sides.ack", { sides: sidesNamed(act, t) })}</span>
+              </label>
+            </CheckboxGroup>
+          )}
+        </section>
       )}
 
       <div className={styles.actions}>
@@ -302,14 +345,14 @@ export function OutgoingDetail(props: {
             reason={blocked || noSubject ? undefined : reasonAck}
             onClick={() => setConfirm("send")}
           >
-            {t("outgoing.approve_send")}
+            {t(`outgoing.approve.${actWordsKind(act)}`)}
           </Button>
         )}
         {offered && !mustLook && byHand && (
           <>
             <Button
               variant={act.status === "approved" ? "secondary" : "primary"}
-              disabled={busy || blocked || !allTicked}
+              disabled={busy || blocked || !mayCopy(allTicked)}
               reason={blocked ? undefined : reasonAck}
               onClick={() => void guard(() => out.copy(act, acknowledged))}
             >

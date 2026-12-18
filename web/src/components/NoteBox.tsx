@@ -1,7 +1,7 @@
 // The note box on an action button (design 7.5): the button acts at once, as it always did; its menu's "Add a note"
 // opens this short box, and sending the note does the same act with the note on it. The cursor starts in the box,
 // Enter sends, Escape closes. A note that couldn't be sent stays in the box.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useWords } from "../lib/wording";
 import { useAddOwnRequest } from "./HandIn";
 import { Button } from "../ui/Button";
@@ -12,12 +12,27 @@ export interface NoteSend {
   run: (note: string) => Promise<unknown> | void;
 }
 
-/** One or more acts a note can go with; the first is the main one, and Enter sends it. */
-export function NoteBox(props: { sends: NoteSend[]; onClose: () => void }) {
+/** One or more acts a note can go with; the first is the main one, and Enter sends it. `initial` and `onNote` keep the words
+ * outside the box (a note being written survives the screen being drawn again); `label` and `explain` replace the box's own
+ * words; `context` is drawn beside the field (the record and its evidence) and `extra` beside the buttons. */
+export function NoteBox(props: {
+  sends: NoteSend[];
+  onClose: () => void;
+  initial?: string;
+  onNote?: (note: string) => void;
+  label?: string;
+  explain?: string;
+  context?: ReactNode;
+  extra?: ReactNode;
+}) {
   const { t } = useWords();
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
-  const [note, setNote] = useState("");
+  const [note, setNoteState] = useState(props.initial ?? "");
+  const setNote = (text: string) => {
+    setNoteState(text);
+    props.onNote?.(text);
+  };
   const [busy, setBusy] = useState(false);
   useEffect(() => area.current?.focus(), []);
   const text = note.trim();
@@ -30,16 +45,10 @@ export function NoteBox(props: { sends: NoteSend[]; onClose: () => void }) {
     else props.onClose();
   };
 
-  return (
-    <form
-      className="answer-form note-box"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void send(props.sends[0]);
-      }}
-    >
+  const fields = (
+    <>
       <label className="hint" htmlFor={id}>
-        {t("note.label")}
+        {props.label ?? t("note.label")}
       </label>
       <textarea
         id={id}
@@ -59,9 +68,10 @@ export function NoteBox(props: { sends: NoteSend[]; onClose: () => void }) {
         }}
       />
       <span id={`${id}-hint`} className="hint">
-        {t("note.hint")}
+        {props.explain ?? t("note.hint")}
       </span>
       <Actions align="end">
+        {props.extra}
         <Button variant="quiet" onClick={props.onClose}>
           {t("action.cancel")}
         </Button>
@@ -77,6 +87,24 @@ export function NoteBox(props: { sends: NoteSend[]; onClose: () => void }) {
           </Button>
         ))}
       </Actions>
+    </>
+  );
+  return (
+    <form
+      className="answer-form note-box"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send(props.sends[0]);
+      }}
+    >
+      {props.context ? (
+        <div className="correct-layout">
+          <div className="correct-context">{props.context}</div>
+          <div className="correct-fields">{fields}</div>
+        </div>
+      ) : (
+        fields
+      )}
     </form>
   );
 }

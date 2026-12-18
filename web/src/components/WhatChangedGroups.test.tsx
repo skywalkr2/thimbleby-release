@@ -61,9 +61,9 @@ test("an answer the task kind grouped is one row for each group, and the ops in 
   expect(screen.getByText("Looked at everything")).toBeInTheDocument(); // an op with no group keeps its own row
   expect(screen.queryByText("First aside")).toBeNull();
   expect(screen.queryByText("Closing chapter")).toBeNull();
-  // Where something waits, its group is decided here with Keep, as on Today's line: nothing sends the person there to act.
-  expect(within(asides).queryByRole("button", { name: "Keep" })).toBeNull();
-  expect(await within(structure).findByRole("button", { name: "Keep" })).toBeInTheDocument();
+  // Where something waits, its group is decided here with Make this change, as on Today's line: nothing sends the person there to act.
+  expect(within(asides).queryByRole("button", { name: "Make this change" })).toBeNull();
+  expect(await within(structure).findByRole("button", { name: "Make this change" })).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Answer on Today" })).toBeNull();
 });
 
@@ -80,18 +80,18 @@ test("Drop is in the group's menu, drops the whole group, and says what it left"
   expect(await screen.findByText("Done, except 1 item, which need a look.")).toBeInTheDocument();
 });
 
-test("a change with several items waiting is decided in its detail: Release all and each item's own answer, with nothing said to answer on Today", async () => {
+test("a change with several items waiting is decided in its detail: Make these changes and each item's own answer, with nothing said to answer on Today", async () => {
   const waiting = [op(0, "held", null, "First waiting"), op(1, "held", null, "Second waiting")];
   fakeApi({ "GET changes": () => [grouped(waiting, [])], "GET today/queue": () => [todayLine("held:CS-1:0", 0), todayLine("held:CS-1:1", 1)] });
   renderApp(<WhatChanged />);
   expect(await screen.findByText("First waiting")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Release all" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Make these changes" })).toBeInTheDocument();
   expect(await screen.findAllByRole("button", { name: "Do it anyway" })).toHaveLength(2);
   expect(screen.queryByRole("link", { name: "Answer on Today" })).toBeNull();
 });
 
 // The same change opened from Today's review line keeps its buttons: that is where it is answered.
-test("on Today's review line a group has Keep and the answer has Release all, each with one Undo", async () => {
+test("on Today's review line a group has Make this change and the answer has Make these changes, each with one Undo", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
     "POST changesets/CS-1/groups/1/keep": () => ({ released: [3], restored: [], declined: [], skipped: [] }),
@@ -105,10 +105,10 @@ test("on Today's review line a group has Keep and the answer has Release all, ea
     </ol>,
   );
   const structure = (await screen.findByText("Structure")).closest("li")!;
-  await user.click(within(structure).getByRole("button", { name: "Keep" }));
+  await user.click(within(structure).getByRole("button", { name: "Make this change" }));
   await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-1/groups/1/keep"));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-1/undo")?.body).toEqual({ ops: [3] }));
-  await user.click(await screen.findByRole("button", { name: "Release all" }));
+  await user.click(await screen.findByRole("button", { name: "Make these changes" }));
   await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-1/release-all"));
 });

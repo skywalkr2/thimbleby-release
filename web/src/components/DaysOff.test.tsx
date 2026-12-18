@@ -156,6 +156,29 @@ test("a person's page has their time away with the same rows and form", async ()
   expect(within(section).queryByLabelText("Holiday calendar")).toBeNull();
 });
 
+test("time away with no return date says so, and editing it keeps it open until a last day is given", async () => {
+  const sent: Sent[] = [];
+  serve("person", "PER-3", { full_name: "Sam Okoro", away: [{ start: "2026-12-07", end: null, label: "Leave", open: true }] }, sent);
+  renderApp(<RecordPage kind="person" id="PER-3" onBack={() => {}} />);
+  const section = await screen.findByRole("region", { name: "Time away" });
+  const row = within(section).getAllByRole("listitem").filter((r) => r.hasAttribute("data-row"))[0];
+  expect(row).toHaveTextContent(/no return date yet/);
+  const user = userEvent.setup();
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  expect(within(row).getByRole("checkbox", { name: "No return date yet" })).toBeChecked();
+  fireEvent.change(within(row).getByLabelText(/What it is/), { target: { value: "Leave of absence" } });
+  await user.click(within(row).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].fields).toEqual({ away: [{ start: "2026-12-07", end: null, label: "Leave of absence", open: true }] });
+  // A return date given here ends it: the box unticked, a last day, and the period is a plain one.
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  await user.click(within(row).getByRole("checkbox", { name: "No return date yet" }));
+  fireEvent.change(within(row).getByRole("textbox", { name: /Last day/ }), { target: { value: "2026-12-10" } });
+  await user.click(within(row).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1].fields).toEqual({ away: [{ start: "2026-12-07", end: "2026-12-10", label: "Leave" }] });
+});
+
 test("a person's team is a link to the team's page, where its days off are kept", async () => {
   const refs = [{ field: "team", value: "TEAM-2", type: "text", refs: [{ kind: "team", id: "TEAM-2", name: "Lantern Design" }] }];
   serve("person", "PER-3", { full_name: "Sam Okoro", team: "TEAM-2", away: [] }, [], refs as S["RecordPageView"]["details"]);

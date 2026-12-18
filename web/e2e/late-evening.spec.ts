@@ -5,6 +5,7 @@
 // other scenario's clock or lines are mixed in.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { PAGE_LOAD } from "./open-screen";
 
 interface Section {
   person: string;
@@ -12,7 +13,7 @@ interface Section {
   is_pm: boolean;
   to_send: number;
   questions: Array<{ id: string; status: string }>;
-  actions: Array<{ id: string; version: number; text: string; told: string | null; to_send: boolean }>;
+  actions: Array<{ id: string; version: number; text: string; told: string | null; to_send: boolean; due: string | null }>;
 }
 
 const NEGATIVE_DAYS = /-\d+\s*days?/;
@@ -56,6 +57,7 @@ test.describe("Late evening", () => {
     // Choosing the person shows the message, Copy puts it on the clipboard, and Mark sent records it.
     await card.getByRole("button", { name: new RegExp(`^${name}`) }).click();
     await expect(page.locator("aside[data-detail-pane]").getByRole("textbox").first()).toBeVisible();
+    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(sent[0].text);
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "I've sent it" }).first().click();
@@ -99,14 +101,30 @@ test.describe("Late evening", () => {
     await openView(page, "Follow-ups");
     const pane = page.locator("aside[data-detail-pane]");
     await page.getByRole("listitem", { name, exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await pane.getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(item.text);
 
     // While the person is in their mail program, the to-do's day moves: the copied message no longer says what the app holds.
-    const moved = await page.request.post("api/records/edit", { data: { kind: "action", id: item.id, fields: { due: "2026-12-18" }, read_version: item.version } });
+    // The day moves to one this item has never had, taken from its version, so the edit is a change and nobody was told that day
+    // before: on a demo where an earlier run already moved and sent this item, a fixed day could be the one it has or was sent.
+    const day = item.version + 1;
+    const due = `2027-01-${String(day).padStart(2, "0")}`;
+    const shown = new RegExp(`Jan ${day}\\b`);
+    const moved = await page.request.post("api/records/edit", { data: { kind: "action", id: item.id, fields: { due }, read_version: item.version } });
     expect(moved.ok(), await moved.text()).toBe(true);
+    expect((await still())?.version, "the edit changed the item").toBeGreaterThan(item.version);
+    // The panel redraws with the edited day, which takes the check back. The check is given only on the message as it is now: a
+    // tick given before the redraw would be taken back after it.
+    await expect(pane.getByRole("textbox", { name: /^Message to / })).toHaveValue(shown, PAGE_LOAD);
 
-    await pane.getByRole("button", { name: "I've sent it" }).first().click();
+    // The refreshed message after the edit takes the check back; it is given again until the button holds it.
+    const sentButton = pane.getByRole("button", { name: "I've sent it" }).first();
+    await expect(async () => {
+      await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+      await expect(sentButton).toBeEnabled({ timeout: 1000 });
+    }).toPass();
+    await sentButton.click();
     const asked = page.locator("[data-changed-since-copy]");
     await expect(asked).toBeVisible();
     await expect(asked).toContainText(`after you copied the message to ${name}`);
@@ -116,6 +134,53 @@ test.describe("Late evening", () => {
     await asked.getByRole("button", { name: "Yes, mark as sent" }).click();
     await expect(asked).toHaveCount(0);
     await expect.poll(async () => (await still())?.to_send ?? false).toBe(false);
+  });
+
+  // A21: Mark sent, said once under the exact-send check, clears the person's line from Today's queue; Copy alone leaves it; Undo
+  // restores it; every other person's line stays as it was.
+  test("Mark sent once clears the person's line on Today, Copy alone leaves it, Undo brings it back, and nobody else's line moves", async ({ page }) => {
+    await signIn(page);
+    interface Line {
+      kind: string;
+      key: string;
+      person: string;
+      parts?: Line[];
+    }
+    const lines = async (): Promise<Line[]> => {
+      const all = (await (await page.request.get("api/today/queue")).json()) as Line[];
+      return all.flatMap((l) => (l.kind === "sends" ? (l.parts ?? []) : l.kind === "send" ? [l] : []));
+    };
+    const sections = (await (await page.request.get("api/followups")).json()) as Section[];
+    const target = sections.find((s) => !s.is_pm && s.to_send > 0);
+    expect(target, "someone with something to send").toBeTruthy();
+    const { name, person } = target!;
+    const mine = async () => (await lines()).filter((l) => l.person === person).map((l) => l.key);
+    const others = async () => (await lines()).filter((l) => l.person !== person).map((l) => l.key).sort();
+    expect((await mine()).length, "Today asks for the message").toBeGreaterThan(0);
+    const othersBefore = await others();
+    expect(othersBefore.length, "other people have something to send too").toBeGreaterThan(0);
+
+    await openView(page, "Follow-ups");
+    const pane = page.locator("aside[data-detail-pane]");
+    await page.getByRole("listitem", { name, exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    // Copy waits for the check (S-0956): blocked at first, then it copies.
+    await expect(pane.getByRole("button", { name: "Copy message" }).first()).toBeDisabled();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+    await pane.getByRole("button", { name: "Copy message" }).first().click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe("");
+    // Copy alone: the line is still on Today after a refresh, and Mark sent waits for the check, which is taken back to show it.
+    expect((await mine()).length).toBeGreaterThan(0);
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).uncheck();
+    await expect(pane.getByRole("button", { name: "I've sent it" }).first()).toBeDisabled();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+    await pane.getByRole("button", { name: "I've sent it" }).first().click();
+    await expect(page.getByText(`Marked as sent to ${name}`)).toBeVisible();
+    await expect.poll(mine).toEqual([]);
+    expect(await others()).toEqual(othersBefore);
+
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(async () => (await mine()).length).toBeGreaterThan(0);
+    expect(await others()).toEqual(othersBefore);
   });
 });
 

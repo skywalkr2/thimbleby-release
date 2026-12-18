@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { org, person, project } from "../lib/records-fixtures";
@@ -292,10 +292,10 @@ test("an organization is renamed in a drawer, and undo renames it back", async (
   await user.type(field, "Org second");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST organizations/ORG-2")).toBe(true));
-  expect(calls.find((c) => c.route === "POST organizations/ORG-2")!.body).toEqual({ name: "Org second" });
+  expect(calls.find((c) => c.route === "POST organizations/ORG-2")!.body).toEqual({ name: "Org second", distinct: false });
   await undoToast(user);
   await waitFor(() => expect(calls.filter((c) => c.route === "POST organizations/ORG-2")).toHaveLength(2));
-  expect(calls.filter((c) => c.route === "POST organizations/ORG-2")[1].body).toEqual({ name: "Org two" });
+  expect(calls.filter((c) => c.route === "POST organizations/ORG-2")[1].body).toEqual({ name: "Org two", distinct: true });
 });
 
 test("an organization people still work for can't be removed, and the menu says why", async () => {
@@ -366,10 +366,11 @@ test("with no side besides Personal an empty list asks for the people in your li
   expect(within(dialog).queryByLabelText(/^Role/)).toBeNull();
   expect(within(dialog).queryByLabelText(/^Organization/)).toBeNull();
   await user.type(within(dialog).getByLabelText(/^Full name/), "Cal Person");
-  await user.type(within(dialog).getByLabelText(/^Who they are to you/), "my dentist");
+  await user.click(within(dialog).getByRole("combobox", { name: /^Who they are to you/ }));
+  await user.click(await screen.findByRole("option", { name: "Doctor" }));
   await user.click(within(dialog).getByRole("button", { name: "Add a person" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST people")).toBe(true));
-  expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Cal Person", relation: "my dentist" });
+  expect(calls.find((c) => c.route === "POST people")?.body).toMatchObject({ full_name: "Cal Person", relation: "doctor" });
   expect(calls.find((c) => c.route === "POST people")?.body).not.toHaveProperty("role");
 });
 
@@ -554,4 +555,20 @@ test("with one thing waiting the detail says how long it has waited, and says 't
   const detail = await screen.findByRole("dialog", { name: "Ana Person" });
   expect(within(detail).getByText("1 thing waiting on them for 44 days")).toBeInTheDocument();
   expect(within(detail).queryByText(/the longest/)).toBeNull();
+});
+
+test("the name opens the person's page in one activation and Preview opens the pane with Edit", async () => {
+  const user = userEvent.setup();
+  api([person("P-1", "Ana Person", { role: "Editor" })]);
+  renderApp(<People />);
+  const link = await screen.findByRole("link", { name: "Ana Person" });
+  // One plain click is the browser's own: it is not cancelled, so it follows the link to the page, and no pane opens on the way.
+  expect(link.getAttribute("href")).toMatch(/#records\/person\/P-1$/);
+  expect(fireEvent.click(link)).toBe(true);
+  expect(screen.queryByRole("dialog", { name: "Ana Person" })).toBeNull();
+  // Preview is its own labeled control on the row, and opens the pane, where Edit is.
+  await user.click(screen.getByRole("button", { name: "Preview Ana Person" }));
+  const pane = await screen.findByRole("dialog", { name: "Ana Person" });
+  expect(within(pane).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  expect(within(pane).getByRole("link", { name: "Open Ana Person's page" })).toBeInTheDocument();
 });

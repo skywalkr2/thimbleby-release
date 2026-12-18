@@ -77,6 +77,7 @@ function show(lines: Line[], extra: Routes = {}) {
   const calls = fakeApi({
     "GET today/queue": () => lines,
     "GET changes": () => [change()],
+    "GET changes/REQ-1": () => change(),
     "GET followups": () => [],
     "GET plugin-today": () => [],
     "GET stages/records": () => [],
@@ -111,8 +112,9 @@ const detailOf = (row: HTMLElement) => row.querySelector<HTMLElement>("[id^='det
 test("a review line says what the assistant did in the past tense, with its name, never as an order", async () => {
   show([reviewLine()]);
   const row = await rowOf("Helper dropped 'Settle the endpaper color'");
-  // The group's header says Review; the row does not repeat it.
+  // The row's type says it once; the row does not repeat it as a status.
   expect(within(row).queryByText("Review")).toBeNull();
+  expect(within(row).getAllByText("Look over").filter((el) => el.hasAttribute("data-row-type"))).toHaveLength(1);
   expect(screen.queryByText("Drop 'Settle the endpaper color'")).toBeNull();
 });
 
@@ -186,7 +188,7 @@ test("a held op the engine doesn't shape as a question opens as its own row, lab
   const user = userEvent.setup();
   const item = change();
   item.changeset!.ops[1] = { ...item.changeset!.ops[1], op: "person.contact", held: null, title: "A way to reach Jordan", reason: "A way to reach someone waits for your confirmation." };
-  show([heldLine({ held: null, text: "Add a way to reach Jordan", waiting: "A way to reach someone waits for your confirmation." }), reviewLine()], { "GET changes": () => [item] });
+  show([heldLine({ held: null, text: "Add a way to reach Jordan", waiting: "A way to reach someone waits for your confirmation." }), reviewLine()], { "GET changes": () => [item], "GET changes/REQ-1": () => item });
   const row = await rowOf("Review a waiting change");
   await user.click(within(row).getByText("Needs you"));
   const detail = detailOf(row);

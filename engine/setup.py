@@ -21,7 +21,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -169,7 +169,6 @@ def steps(ws: Any, cfg: Any, store: Any) -> list[Step]:
     state = _state(ws)
     skipped = set(state.get("skipped", []))
     view = store.read()
-    people = view.list("person")
     mail_addons = mail_plugins(store)
     sign_ins = store.plugins.sign_ins()
     signed = {
@@ -179,16 +178,17 @@ def steps(ws: Any, cfg: Any, store: Any) -> list[Step]:
     mail_signed = any(signed[name] for name, sign_in in sign_ins.items() if sign_in.plugin in mail_addons)
     said = declared_reads({**CORE, **store.plugins.connectors()})
     mail_read = bool(read_sources(ws, cfg, store, said))
-    requests = view.list("request")
     done = {
         "workspace": _pm_named(cfg, view),  # the workspace's own name is optional; naming yourself is what counts
         "work": work_choice(ws, cfg, view) is not None,
         "template": bool(state.get("template")) or _template_in_use(ws, cfg),
-        "ai": ai_state(ws, cfg, store)[0] == "ok",
+        # The status's one answer: an account in use is set up, tested or not yet (a stale test is the status's own
+        # "needs a check"), so no screen calls a working account skipped.
+        "ai": ai_state(ws, cfg, store)[0] in ("ok", "untested"),
         "mail": mail_signed or mail_read,
         "backup": backup_state(ws, cfg).last_success is not None,  # a backup was made, not only a folder chosen
-        "people": len(people) >= 2,
-        "first_note": _handed_in(view, requests),
+        "people": view.count("person", {}) >= 2,
+        "first_note": _handed_in(view),
         # Done only once the person chose about the add-ons they installed: with nothing installed it isn't offered.
         "addons": bool(state.get("addons_decided")) and not set(addons_off(ws, cfg)) - set(state["addons_decided"]),
     }
@@ -239,12 +239,12 @@ def steps(ws: Any, cfg: Any, store: Any) -> list[Step]:
     return found
 
 
-def _handed_in(view: Any, requests: list[Any]) -> bool:
+def _handed_in(view: Any) -> bool:
     """Whether the person handed something in themselves (a pasted message or a typed note). A change they made on a
     screen leaves a request of theirs too, with no material and a change no run made; a note on one record is about that
     record, not a first note. So a hand-in is their own request that holds material, or one a run read, or one still
     waiting to be read."""
-    for r in requests:
+    for r in view.find("request", {"origin": "pm", "task": "notes"}):
         data = r.data
         # A question typed to the assistant (Ask) and a kind of work started on a record are not a note handed in.
         if data.get("origin") != "pm" or data.get("about") or data.get("task") != "notes":
@@ -265,10 +265,11 @@ def first_go_waiting(store: Any) -> int:
     Zero once it was pressed, or while nothing has been read yet."""
     from engine.dispatcher import waits_on_first_go
 
+    # Only the requests held for the person are read (through the state's index), not every unfinished one.
     return sum(
         1
-        for r in store.read().list("request")
-        if not r.data.get("dismissed") and r.data.get("state") == "needs_you" and waits_on_first_go(r.data)
+        for r in store.read().find("request", {"state": "needs_you"})
+        if not r.data.get("dismissed") and waits_on_first_go(r.data)
     )
 
 
@@ -444,6 +445,8 @@ class Reading:
     #: Which spending limit holds the sorting (`day` or `month`), and when it lifts, while one does.
     limit: str | None = None
     limit_until: str | None = None
+    #: Where all the reading stands, older mail included, as a dict; the step never waits for it.
+    standing: dict | None = None
 
 
 def reading(ws: Any, cfg: Any, store: Any, found: list[Step], now: Any = None) -> Reading:
@@ -472,11 +475,18 @@ def reading(ws: Any, cfg: Any, store: Any, found: list[Step], now: Any = None) -
     # What was really taken in: the items handed in from the sources, whichever read took them (the first read, a full
     # read that stopped partway, or a later one), never a count a read only meant to take.
     ids = {s.id for s in sources}
-    taken = sum(1 for item in view.list("source") if (item.data.get("watched") or {}).get("source") in ids)
+    from engine import acquisition
+
+    # The messages taken in from the sources, by whichever read took them (the first window, a full read that stopped
+    # partway), from the one acquisition snapshot the header reads too.
+    snap = acquisition.snapshot(store, cfg, moment)
+    shown = [p for p in snap.sources if p.source in ids]
+    taken = sum(p.first_window.found + p.history.found for p in shown)
     base: dict[str, Any] = {
         "sources": len(sources),
         "read": len(sources) - len(still) - len(waiting),
         "found": taken,
+        "standing": asdict(snap.standing),
         "waiting": len(waiting),
         "until": min((u for _, u in waiting), default=None),
         # What is still being read, by name, while the list is short enough to say.
@@ -755,7 +765,8 @@ MODEL_ROLES = ("recommended", "stronger", "strongest", "faster")
 
 def known_endpoints() -> list[dict[str, Any]]:
     """The kinds of AI account the Add account screen offers, from the product's catalog: id, name, adapter,
-    base_url, key_url, signup_url, credit_url, install_url, needs_key, local, recommended, alternative, allowed_data,
+    base_url, key_url, signup_url, credit_url, install_url, needs_key, local, data_path (with its detail and host),
+    recommended, alternative, allowed_data,
     settings (a new account's starting provider settings), model_examples with model_roles (what each is for) and
     model_labels (its display name; only for an example the entry lists), model_deep (the example its preset
     names for harder work), tier_presets (the model family and
@@ -795,6 +806,7 @@ def known_endpoints() -> list[dict[str, Any]]:
                 "install_url": str(e.get("install_url") or ""),
                 "needs_key": bool(e.get("needs_key", False)),
                 "local": bool(e.get("local", False)),
+                **_path_fields(e),
                 "recommended": picks["recommended"],
                 "alternative": picks["alternative"],
                 "allowed_data": levels or ["open"],
@@ -823,6 +835,14 @@ def known_endpoints() -> list[dict[str, Any]]:
             }
         )
     return found
+
+
+def _path_fields(entry: dict[str, Any]) -> dict[str, Any]:
+    """A kind's data path, from its address or its declaration (design 6.16), as the fields the API carries."""
+    from engine.ai.data_path import of_entry
+
+    found = of_entry(entry)
+    return {"data_path": found.path, "data_path_detail": found.detail, "data_path_host": found.host}
 
 
 _catalog_kept: tuple[tuple[int, int], dict[str, Any]] | None = None
@@ -857,11 +877,15 @@ def _programs_wanted() -> list[str]:
 
 
 def _look_for_programs() -> dict[str, bool]:
-    """Whether each program the catalog's apps need is on this computer. Looking walks the system's program folders,
-    which is slow on some computers, so the answer is kept and shared by whoever asks while it is being made."""
+    """Whether each program the catalog's apps need is on this computer, found as a run finds it (`resolve_program`:
+    the app's own path, then the usual install folders, so a Finder-started app sees what a terminal does without
+    reading the person's shell path). Looking walks the system's program folders, which is slow on some computers, so
+    the answer is kept and shared by whoever asks while it is being made."""
+    from engine.ai.adapters.cli_agent import resolve_program
+
     global _programs_seen
     with _programs_lock:
-        found = {name: shutil.which(name) is not None for name in _programs_wanted()}
+        found = {name: resolve_program(name) is not None for name in _programs_wanted()}
         _programs_seen = (time.monotonic(), found)
         return found
 
@@ -967,8 +991,6 @@ def list_problem(entry: dict[str, Any], kind: str, base_url: str = "") -> str:
 def list_models(entry: dict[str, Any], base_url: str, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
     """Ask a service for its models with a key that isn't saved yet: the models (id and what the service says about
     each, sorted by id) or a problem in plain words. Nothing is kept."""
-    from engine.ai.adapters import make_adapter
-    from engine.ai.task import AiError
     from engine.config.schema import ProviderSettings
 
     if entry["needs_key"] and not key:
@@ -976,13 +998,21 @@ def list_models(entry: dict[str, Any], base_url: str, key: str | None) -> tuple[
     settings = ProviderSettings.model_validate(
         {**entry["settings"], "adapter": entry["adapter"], "base_url": base_url, "timeout_seconds": 15}
     )
+    return list_models_of(entry, settings, key)
+
+
+def list_models_of(entry: dict[str, Any], settings: Any, key: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+    """The same answer for an account's own settings (a saved account, or the ones just built for a new one)."""
+    from engine.ai.adapters import make_adapter
+    from engine.ai.task import AiError
+
     try:
         adapter = make_adapter(entry["adapter"], settings, key)
         if not hasattr(adapter, "list_models"):
             return [], None  # this kind of account doesn't list models: the person names one
         models = adapter.list_models()
     except AiError as err:
-        return [], list_problem(entry, err.kind, base_url)
+        return [], list_problem(entry, err.kind, settings.base_url or "")
     return sorted(models.items()), None
 
 

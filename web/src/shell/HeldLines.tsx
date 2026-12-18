@@ -6,6 +6,7 @@
 // Each is one row of the Today queue that says what to do first, with the one button that does it (a few offer a second,
 // as design 7.6 allows for held lines). The lines come from the queue; a line is gone once its cause is, and only the
 // person's own click ever restarts the app.
+import { awaiting } from "../lib/queue-words";
 import { useQuery } from "@tanstack/react-query";
 import { isValidElement, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
@@ -15,17 +16,17 @@ import { useTierName } from "../lib/ai-routing";
 import { withoutAddress } from "../lib/calendar";
 import { whenWords } from "../lib/coverage";
 import { day, noReset, wallWhen } from "../lib/dates";
+import { useGoCost } from "../lib/go-cost";
 import { useEstimate, useMoney } from "../lib/money";
-import { useOpenReport } from "../lib/open-report";
 import { useRestart, useRestartText } from "../lib/restart";
 import { inOrder, useActSaved, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
 import { useSignInWindow } from "../lib/sign-in-window";
 import { useWords } from "../lib/wording";
 import { Button, ButtonLink } from "../ui/Button";
 import { domainOf } from "../components/SafeText";
-import { atMost } from "../components/LookBack";
 import { IconButton } from "../ui/IconButton";
 import { MenuButton } from "../ui/MenuButton";
+import { Select } from "../ui/Select";
 import { Pill, type PillTone } from "../ui/Pill";
 import { StateMark, withStatus } from "../ui/StateMark";
 import { Icon, type IconName } from "../ui/Icon";
@@ -53,11 +54,15 @@ const HELD_ICON: Record<string, IconName> = {
   update: "refresh",
   updated: "check",
   extractor: "alert",
+  slow_work: "alert",
   source_unread: "inbox",
-  slow_screen: "alert",
   catch_up_go: "inbox",
   intake_go: "inbox",
   older_read: "refresh",
+  source_older_copy: "refresh",
+  source_gone: "folder",
+  side_needed: "flag",
+  person_side: "flag",
   rule_review: "book",
   pack_tier: "puzzle",
   no_account: "alert",
@@ -75,7 +80,7 @@ function HeldRow(props: RowProps & { "data-queue-line": string }) {
 type Line = S["QueueLineView"];
 
 /** The kinds of queue line that are a stop or a check on the assistant's own work, each drawn here with its one button. */
-export const HELD_KINDS: Line["kind"][] = ["restart", "stuck", "paused", "limit", "borrow", "credential", "no_account", "pack_tier", "offline", "handover", "account_check", "switch_failed", "account_move", "sent_folder", "folder_rename", "update", "updated", "model_watch", "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "extractor", "source_unread", "slow_screen", "rule_review", "catch_up_go", "intake_go", "older_read"];
+export const HELD_KINDS: Line["kind"][] = ["restart", "stuck", "paused", "limit", "borrow", "credential", "no_account", "pack_tier", "offline", "handover", "account_check", "switch_failed", "account_move", "sent_folder", "folder_rename", "update", "updated", "model_watch", "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "extractor", "slow_work", "source_unread", "rule_review", "catch_up_go", "intake_go", "older_read", "source_older_copy", "source_gone", "side_needed", "person_side"];
 
 export function isHeld(line: Line): boolean {
   return HELD_KINDS.includes(line.kind);
@@ -133,10 +138,10 @@ export function HeldLine(props: {
       return <WorkAccessLine line={line} />;
     case "extractor":
       return <ExtractorLine line={line} />;
+    case "slow_work":
+      return <SlowWorkLine />;
     case "source_unread":
       return <SourceUnreadLine line={line} onOpen={props.onOpenSources} />;
-    case "slow_screen":
-      return <SlowScreenLine line={line} />;
     case "rule_review":
       return <RuleReviewLine line={line} onOpen={props.onOpenRules} onOpenKnowledge={props.onOpenKnowledge} />;
     case "no_account":
@@ -149,6 +154,14 @@ export function HeldLine(props: {
       return <IntakeGoLine line={line} />;
     case "older_read":
       return <OlderReadLine line={line} />;
+    case "source_older_copy":
+      return <OlderCopyLine line={line} />;
+    case "source_gone":
+      return <FilesGoneLine line={line} />;
+    case "side_needed":
+      return <SideNeededLine line={line} />;
+    case "person_side":
+      return <PersonSideLine line={line} />;
     case "limit":
       return <LimitLine line={line} onOpenAiAccounts={props.onOpenAiAccounts} />;
     default:
@@ -157,7 +170,7 @@ export function HeldLine(props: {
 }
 
 /** The line for work held until the app restarts, with Restart now: Today's, and the first reading's step shows the same one. */
-export function RestartLine(props: { line: Pick<Line, "count"> }) {
+export function RestartLine(props: { line: Pick<Line, "count"> & Partial<Pick<Line, "blocks">> }) {
   const { t, tn } = useWords();
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const restart = useRestart();
@@ -173,7 +186,7 @@ export function RestartLine(props: { line: Pick<Line, "count"> }) {
       data-queue-line="restart"
       pill={<Pill tone="warn">{t("queue.restart.label")}</Pill>}
       title={label}
-      meta={sub}
+      meta={[sub, ...awaiting({ kind: "restart", blocks: props.line.blocks }, t)].join(" · ")}
       primary={
         canRestart ? (
           <>
@@ -200,7 +213,7 @@ function StuckLine(props: { line: Line }) {
       data-queue-line="stuck"
       pill={<Pill tone="danger">{t("queue.stuck.label")}</Pill>}
       title={<>{t("queue.stuck.text", { time })}</>}
-      meta={t(status.data && !canRestart ? "queue.restart.manual" : "queue.stuck.sub")}
+      meta={[t(status.data && !canRestart ? "queue.restart.manual" : "queue.stuck.sub"), ...awaiting(props.line, t)].join(" · ")}
       primary={
         canRestart ? (
           <>
@@ -240,7 +253,8 @@ function PausedLine(props: { line: Line; onOpenAiAccounts: () => void }) {
   const nameOf = useAccountNames();
   const { line } = props;
   const credit = noReset(line.until);
-  const label = tn(credit ? "queue.paused_credit" : "queue.paused", line.count, { account: nameOf(line.account ?? ""), time: line.until && !credit ? wallWhen(line.until) : "" });
+  const usedUp = line.subscription ? "queue.paused_plan" : "queue.paused_credit";
+  const label = tn(credit ? usedUp : "queue.paused", line.count, { account: nameOf(line.account ?? ""), time: line.until && !credit ? wallWhen(line.until) : "" });
   return (
     <HeldRow
       as="section"
@@ -248,7 +262,7 @@ function PausedLine(props: { line: Line; onOpenAiAccounts: () => void }) {
       data-queue-line="paused"
       pill={<Pill tone="warn">{t("queue.paused.label")}</Pill>}
       title={label}
-      meta={t(credit ? "queue.paused_credit.sub" : "queue.paused.sub")}
+      meta={t(credit ? `${usedUp}.sub` : "queue.paused.sub")}
       primary={
         
         <>
@@ -405,7 +419,7 @@ function HandoverLine(props: { line: Line; onOpen: () => void }) {
       data-queue-line="handover"
       pill={<Pill tone="warn">{t("queue.handover.label")}</Pill>}
       title={text}
-      meta={<>{t(`queue.handover.${state}_sub`)}</>}
+      meta={[t(`queue.handover.${state}_sub`), ...awaiting(props.line, t)].join(" · ")}
       primary={
         <>
         {canRestart && (
@@ -696,16 +710,10 @@ function SentFolderLine(props: { line: Line; onOpen?: () => void }) {
   const account = many ? (names[0] ?? "") : (line.subject ?? "");
   const dismiss = () =>
     void act(
-      async () => {
-        let last: S["Ok"] | undefined;
-        for (const source of sources) last = await api.dismissSentFolder(source);
-        return last;
-      },
+      () => api.dismissSentFolder(sources),
       () => ({
         message: many ? t("queue.sent_folder.dismissed_all") : t("queue.sent_folder.dismissed", { account }),
-        undo: async () => {
-          for (const source of sources) await api.dismissSentFolderUndo(source);
-        },
+        undo: () => api.dismissSentFolderUndo(sources),
       }),
     );
   return (
@@ -715,7 +723,7 @@ function SentFolderLine(props: { line: Line; onOpen?: () => void }) {
       data-queue-line="sent_folder"
       pill={<Pill tone="neutral">{t("queue.sent_folder.label")}</Pill>}
       title={many ? tn("queue.sent_folder.many", sources.length) : t("queue.sent_folder", { account })}
-      meta={many ? <span title={names.join(", ")}>{t("queue.sent_folder.many_sub")}</span> : t("queue.sent_folder.sub")}
+      meta={many ? t("queue.sent_folder.many_sub", { names: names.join(", ") }) : t("queue.sent_folder.sub")}
       primary={
         props.onOpen && (
           <Button size="sm" variant="primary" data-key="primary" aria-label={t("queue.sent_folder.open_named", { account })} onClick={props.onOpen}>
@@ -897,6 +905,22 @@ function ExtractorLine(props: { line: Line }) {
   );
 }
 
+/** Background work that runs in the app itself, more slowly: it says so and what may fix it. It has no button; it goes
+ * after a restart or when the settings change. */
+function SlowWorkLine() {
+  const { t } = useWords();
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.slow_work.label")}
+      data-queue-line="slow_work"
+      pill={<Pill tone="warn">{t("queue.slow_work.label")}</Pill>}
+      title={t("queue.slow_work.title")}
+      meta={t("queue.slow_work.sub")}
+    />
+  );
+}
+
 /** A source that has failed for longer than its usual gap: what to do about it, since when it hasn't been read, and why;
  * one button, to the screen where it is signed in again or changed. It goes once the source is read again. */
 function SourceUnreadLine(props: { line: Line; onOpen?: () => void }) {
@@ -932,74 +956,15 @@ function SourceUnreadLine(props: { line: Line; onOpen?: () => void }) {
   );
 }
 
-/** A main screen that has been slow to open three times in a row (design 6.13): what to check and how long it took, and
- * one button that drafts a report for the maintainers. The report is shown to be read and copied; nothing is sent from
- * here. The line goes once three loads of the screen are fast again. */
-function SlowScreenLine(props: { line: Line }) {
-  const { t, has } = useWords();
-  const { line } = props;
-  const screen = line.subject ?? "";
-  const named = has(`slow_screen.name.${screen}`) ? t(`slow_screen.name.${screen}`) : screen;
-  const openReport = useOpenReport();
-  const [report, setReport] = useState<{ title: string; text: string } | null>(null);
-  const [failed, setFailed] = useState(false);
-  const draft = async () => {
-    setFailed(false);
-    try {
-      const drafted = await api.slowScreenReport(screen);
-      // With the report form on, the drafted words open in it for the person to read and send; nothing stays open here.
-      if (openReport) openReport(`${drafted.title}\n\n${drafted.text}`);
-      else setReport(drafted);
-    } catch {
-      setFailed(true);
-    }
-  };
-  return (
-    <HeldRow
-      as="section"
-      aria-label={t("queue.slow_screen.label")}
-      data-queue-line="slow_screen"
-      state="warn"
-      title={<>{t("queue.slow_screen", { screen: named, seconds: (line.seconds ?? 0).toFixed(1) })}</>}
-      meta={<StateMark tone="warn">{t("queue.slow_screen.label")}</StateMark>}
-      primary={
-        <Button size="sm" variant="primary" data-key="primary" onClick={draft}>
-          {t("queue.slow_screen.open")}
-        </Button>
-      }
-    >
-      {failed && <p className="hint" role="alert">{t("queue.slow_screen.failed")}</p>}
-      {report && (
-        <div>
-          <p className="hint">{t("queue.slow_screen.draft")}</p>
-          <textarea readOnly aria-label={report.title} value={`${report.title}\n\n${report.text}`} rows={6} style={{ width: "100%" }} />
-          <Button size="sm" onClick={() => void navigator.clipboard?.writeText(`${report.title}\n\n${report.text}`)}>
-            {t("queue.slow_screen.copy")}
-          </Button>
-          <Button size="sm" variant="quiet" onClick={() => setReport(null)}>
-            {t("queue.slow_screen.close")}
-          </Button>
-        </div>
-      )}
-    </HeldRow>
-  );
-}
-
 /** The learning runs for the corrections made before the assistant could learn from them, held together for one go: the
  * count and what they would cost together, and the one Go that starts them all. */
 function CatchUpGoLine(props: { line: Line }) {
   const { t, tn } = useWords();
   const act = useAct();
-  const estimate = useEstimate();
+  const goCost = useGoCost();
   const [busy, setBusy] = useState(false);
   const { line } = props;
-  const cost = line.estimate_usd == null ? null : estimate(line.estimate_usd);
-  const text =
-    cost === null
-      ? tn("queue.catch_up_go.unpriced", line.count)
-      : line.unpriced > 0
-        ? tn("queue.catch_up_go.mixed", line.count, { cost })
-        : tn("queue.catch_up_go.priced", line.count, { cost });
+  const text = t("go_cost.line", { what: tn("queue.catch_up_go.items", line.count), cost: goCost(line) });
   const go = async () => {
     setBusy(true);
     await act(api.catchUpGo, () => ({ message: t("queue.catch_up_go.started") }));
@@ -1025,12 +990,11 @@ function CatchUpGoLine(props: { line: Line }) {
 }
 
 /** A newly added source taken in quietly, held for one go: how many items (from how many days of mail, when it has mail),
- * what they would cost together, and the one Go that starts them all. */
+ * what they would cost together (`useGoCost`), and the one Go that starts them all. */
 function IntakeGoLine(props: { line: Line }) {
   const { t, tn } = useWords();
   const act = useAct();
-  const estimate = useEstimate();
-  const money = useMoney();
+  const goCost = useGoCost();
   const [busy, setBusy] = useState(false);
   const { line } = props;
   const source = line.subject ?? line.source ?? "";
@@ -1038,10 +1002,7 @@ function IntakeGoLine(props: { line: Line }) {
     line.days != null
       ? tn("queue.intake_go.mail", line.count, { source, since: tn("queue.intake_go.days", line.days) })
       : tn("queue.intake_go.items", line.count, { source });
-  const cost = line.estimate_usd == null ? null : estimate(line.estimate_usd);
-  const most = atMost({ estimate_usd: line.estimate_usd, estimate_max_usd: line.estimate_max_usd }, money);
-  const kind = line.unpriced > 0 ? "mixed" : "priced";
-  const sub = t(cost === null ? "queue.intake_go.cost.unpriced" : most !== null ? `queue.intake_go.cost.${kind}_max` : `queue.intake_go.cost.${kind}`, { cost: cost ?? "", most: most ?? "" });
+  const sub = t("go_cost.then", { cost: goCost(line) });
   const go = async () => {
     setBusy(true);
     await act(
@@ -1097,6 +1058,169 @@ function OlderReadLine(props: { line: Line }) {
         <Button size="sm" variant="primary" data-key="primary" loading={busy} onClick={() => void go()}>
           {t("queue.older_read.run")}
         </Button>
+      }
+    />
+  );
+}
+
+/** A source serving a copy older than one it served before: nothing is compared until it catches up. Says which copy and when the
+ * newer one was seen; the one button uses this copy from now on (a recorded choice with Undo, which brings the old state back). */
+function OlderCopyLine(props: { line: Line }) {
+  const { t } = useWords();
+  const act = useAct();
+  const [busy, setBusy] = useState(false);
+  const { line } = props;
+  const source = line.subject ?? line.source ?? "";
+  const use = async () => {
+    setBusy(true);
+    await act(
+      () => api.acceptCopy(line.source ?? ""),
+      (done) => ({ message: t("queue.source_older_copy.done", { source }), undo: () => api.undo(done.changeset) }),
+    );
+    setBusy(false);
+  };
+  const copy = line.at ? day(line.at) : "";
+  const newer = line.waiting_since ? whenWords(line.waiting_since, new Date(), t) : "";
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.source_older_copy.label")}
+      data-queue-line="source_older_copy"
+      pill={<Pill tone="warn">{t("queue.source_older_copy.label")}</Pill>}
+      title={t("queue.source_older_copy.title", { source, date: copy })}
+      meta={newer ? t("queue.source_older_copy.sub", { when: newer }) : t("queue.source_older_copy.sub_unknown")}
+      primary={
+        <Button size="sm" variant="primary" data-key="primary" loading={busy} onClick={() => void use()}>
+          {t("queue.source_older_copy.use")}
+        </Button>
+      }
+    />
+  );
+}
+
+/** A folder whose read lacked every file it held, or nearly all: it kept what it knew and asks, once. "They were removed" hands the
+ * removals in; "Wait for them to come back" keeps the hold and says no more. */
+function FilesGoneLine(props: { line: Line }) {
+  const { t, tn } = useWords();
+  const act = useAct();
+  const [busy, setBusy] = useState(false);
+  const { line } = props;
+  const source = line.subject ?? line.source ?? "";
+  const removed = async () => {
+    setBusy(true);
+    await act(
+      () => api.confirmRemovals(line.source ?? ""),
+      () => ({ message: t("queue.source_gone.removed_done", { source }) }),
+    );
+    setBusy(false);
+  };
+  const wait = () =>
+    void act(
+      () => api.waitForFiles(line.source ?? ""),
+      () => ({ message: t("queue.source_gone.waiting_done", { source }) }),
+    );
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.source_gone.label")}
+      data-queue-line="source_gone"
+      pill={<Pill tone="warn">{t("queue.source_gone.label")}</Pill>}
+      title={t("queue.source_gone.title", { source })}
+      meta={tn("queue.source_gone.sub", line.count, {})}
+      primary={
+        <Button size="sm" variant="primary" data-key="primary" loading={busy} onClick={() => void removed()}>
+          {t("queue.source_gone.removed")}
+        </Button>
+      }
+      menu={
+        <MenuButton
+          groups={[{ id: "source-gone", entries: [{ id: "wait", label: t("queue.source_gone.wait"), note: t("queue.source_gone.wait_note"), run: wait }] }]}
+          trigger={<IconButton icon="more" size="sm" label={t("menu.more", { what: t("queue.source_gone.what") })} tooltip={false} />}
+        />
+      }
+    />
+  );
+}
+
+/** Outward work asked in a note on no side: the one question of which side it is for, the person's own sides to pick from
+ * by name. The pick drafts it on that side with the words already handed in; "Leave it" ends the line with nothing drafted. */
+function SideNeededLine(props: { line: Line }) {
+  const { t } = useWords();
+  const act = useAct();
+  const { line } = props;
+  const request = line.request ?? "";
+  const names = line.names ?? [];
+  const sides = line.choices ?? [];
+  const pick = (side: string | null) => {
+    const name = side ? (names[sides.indexOf(side)] ?? side) : "";
+    void act(
+      () => api.pickSide(request, side),
+      () => ({ message: side ? t("queue.side_needed.picked", { side: name }) : t("queue.side_needed.left") }),
+    );
+  };
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.side_needed.label")}
+      data-queue-line="side_needed"
+      pill={<Pill tone="warn">{t("queue.side_needed.label")}</Pill>}
+      title={t("queue.side_needed.title", { wants: line.text ?? "" })}
+      meta={t("queue.side_needed.sub")}
+      primary={
+        <Select aria-label={t("queue.side_needed.pick")} value="" onChange={(e) => e.target.value && pick(e.target.value)}>
+          <option value="">{t("queue.side_needed.pick")}</option>
+          {sides.map((side, n) => (
+            <option key={side} value={side}>
+              {names[n] ?? side}
+            </option>
+          ))}
+        </Select>
+      }
+      menu={
+        <MenuButton
+          groups={[{ id: "side-needed", entries: [{ id: "leave", label: t("queue.side_needed.leave"), note: t("queue.side_needed.leave_note"), run: () => pick(null) }] }]}
+          trigger={<IconButton icon="more" size="sm" label={t("menu.more", { what: t("queue.side_needed.what") })} tooltip={false} />}
+        />
+      }
+    />
+  );
+}
+
+/** Someone on two or more sides whose role, organization, team or stance doesn't say which side it holds for: the one
+ * question of which side, the sides they are on by name and "Every side". Until it is answered those details apply to
+ * no side's work. */
+function PersonSideLine(props: { line: Line }) {
+  const { t } = useWords();
+  const act = useAct();
+  const { line } = props;
+  const person = line.person ?? "";
+  const names = line.names ?? [];
+  const sides = line.choices ?? [];
+  const pick = (side: string) => {
+    const name = side === "all" ? t("queue.person_side.all") : (names[sides.indexOf(side)] ?? side);
+    void act(
+      () => api.personFactsSide(person, side),
+      () => ({ message: t("queue.person_side.picked", { side: name }) }),
+    );
+  };
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.person_side.label")}
+      data-queue-line="person_side"
+      pill={<Pill tone="warn">{t("queue.person_side.label")}</Pill>}
+      title={t("queue.person_side.title", { name: line.subject ?? "" })}
+      meta={t("queue.person_side.sub")}
+      primary={
+        <Select aria-label={t("queue.person_side.pick")} value="" onChange={(e) => e.target.value && pick(e.target.value)}>
+          <option value="">{t("queue.person_side.pick")}</option>
+          {sides.map((side, n) => (
+            <option key={side} value={side}>
+              {names[n] ?? side}
+            </option>
+          ))}
+          <option value="all">{t("queue.person_side.all")}</option>
+        </Select>
       }
     />
   );

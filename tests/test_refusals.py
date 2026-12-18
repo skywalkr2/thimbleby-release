@@ -234,7 +234,7 @@ def test_the_refusals_setting_has_its_defaults_and_both_demo_workspaces_set_it()
     default = KnowledgeSettings().refusals_to_packet
     assert (default.share, default.of_last, default.min_runs) == (0.05, 50, 10)
     assert (default.floor, default.floor_days) == (3, 7)
-    for root in (DEMO_B, DEMO_B.parent / "demo-a"):
+    for root in (DEMO_B, DEMO_B.parent / "made-up-a"):
         loaded = load_config(root / "config", env={}).dispatch.knowledge.refusals_to_packet
         assert (loaded.share, loaded.of_last, loaded.min_runs) == (0.05, 50, 10)
         assert (loaded.floor, loaded.floor_days) == (3, 7)

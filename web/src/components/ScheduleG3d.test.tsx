@@ -81,7 +81,7 @@ describe("a clash", () => {
     width(1200);
     await open(content, over());
     await user.click(screen.getByRole("tab", { name: "Day" }));
-    const group = await screen.findByRole("group", { name: /^Clash: 2 meetings overlap, .+ to .+$/ });
+    const group = await screen.findByRole("group", { name: /^Clash: 2 things overlap, .+ to .+$/ });
     expect(group.querySelectorAll("[data-clash-tag]")).toHaveLength(1);
     // The first lane starts with the word and its icon, never the icon alone.
     expect(within(group).getByText("Clash")).toBeInTheDocument();
@@ -119,7 +119,7 @@ describe("a clash", () => {
   test("in a column too narrow for two readable meetings it is one card that names them all", async () => {
     width(900);
     await open(content, over());
-    const card = await screen.findByRole("group", { name: /^Clash: 2 meetings overlap, .+ to .+$/ });
+    const card = await screen.findByRole("group", { name: /^Clash: 2 things overlap, .+ to .+$/ });
     expect(card.querySelector("[data-clash-tag]")).toBeNull();
     // The card's heading says the word too.
     expect(within(card).getByText(/^Clash · they overlap by \d+ min$/)).toBeInTheDocument();

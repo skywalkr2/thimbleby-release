@@ -6,6 +6,8 @@ workspace; names and ids come from the fixtures."""
 
 from __future__ import annotations
 
+from datetime import date
+
 from engine.applier import apply_as_person, question_key
 from engine.storage import WriteContext
 from tests.test_search import OPEN_QUESTION, add_question, env, pm_id, problems_for, question_op  # noqa: F401
@@ -151,5 +153,5 @@ def test_what_the_answer_should_change_is_kept_and_given_to_the_run_that_handles
 
     request = SimpleNamespace(data={"about": {"kind": "question", "id": question.id}})
     note = SimpleNamespace(data={"kind": "note:answered"})
-    block = packet._item_block(None, store, cfg, request, note)  # noqa: SLF001 - the block the answer's run is given
+    block = packet._item_block(None, store, cfg, request, note, date.today())  # noqa: SLF001 - the block the answer's run is given
     assert '"would_change": {"setting": "ui.today.stale_after_days", "what": "setting"}' in block

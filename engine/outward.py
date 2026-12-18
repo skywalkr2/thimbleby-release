@@ -32,6 +32,7 @@ from engine.config.schema import LanguageFile, MessageSettings, WorkspaceFile
 from engine.language_words import language_words
 from engine.local_day import day_of
 from engine.names import People
+from engine.review_batches import applied_payload
 from engine.storage import StoreError, WriteContext
 from engine.titles import title_for
 from engine.written_dates import day_words
@@ -447,7 +448,7 @@ def sweep(store: Any, cfg: Any) -> str | None:
             WriteContext("engine", "trusted", "changeset.record"),
             record_id=cs_id,
         )
-    store.plugins.publish("changeset.applied", {"id": cs_id}, follows=cs_id)
+    store.plugins.publish("changeset.applied", applied_payload(store, cs_id), follows=cs_id)
     return cs_id
 
 

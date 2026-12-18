@@ -26,6 +26,13 @@ function summary(extra: { adds?: Partial<Summary["adds"]>; reaches?: Partial<Sum
   };
 }
 
+/** Install is asked for twice: the row's button opens what the add-on will ask for, and the sheet's Install goes on. */
+async function install(user: ReturnType<typeof userEvent.setup>, scope: HTMLElement, name: string) {
+  await user.click(within(scope).getByRole("button", { name }));
+  const sheet = await screen.findByRole("dialog", { name: /^Before you install/ });
+  await user.click(within(sheet).getByRole("button", { name: "Install" }));
+}
+
 const HOST = "packs.example.com";
 const SITE = "print.example.com";
 const LINK = "https://" + SITE + "/x";
@@ -43,7 +50,6 @@ function pack(id: string, extra: Partial<Pack> = {}): Pack {
     homepage: null,
     homepage_domain: null,
     install: `install ${id}`,
-    demo: false,
     compatible: null,
     installed_version: null,
     removable: false,
@@ -228,34 +234,19 @@ test("words of AI work are tokens at 0.75 words each, to two significant figures
   expect(wordsOfWork(0)).toBe(1);
 });
 
-test("How to get it shows the install text to copy and the demo line, and Copy puts them on the clipboard", async () => {
-  const { user } = open(view({ available: [pack("tool", { demo: true, install: "get-pack tool --yes" })] }));
+test("How to get it shows the install text to copy, offers nothing to try, and Copy puts it on the clipboard", async () => {
+  const { user } = open(view({ available: [pack("tool", { install: "get-pack tool --yes" })] }));
   const tool = await row("Name of tool");
   await user.click(within(tool).getByRole("button", { name: "How to get Name of tool" }));
   const dialog = await screen.findByRole("dialog", { name: "How to get Name of tool" });
   expect(within(dialog).getByText("get-pack tool --yes")).toBeInTheDocument();
-  expect(within(dialog).getByText("Try it with sample data first:")).toBeInTheDocument();
-  expect(within(dialog).getByText("cockpit demo --plugin tool")).toBeInTheDocument();
   expect(within(dialog).getByText(/Read these publisher instructions before running anything/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/sample data|made-up data/i)).toBeNull();
+  expect(within(dialog).queryByText(/demo/i)).toBeNull();
   await user.click(within(dialog).getByRole("button", { name: "Copy the install steps" }));
   expect(await navigator.clipboard.readText()).toBe("get-pack tool --yes");
-  await user.click(within(dialog).getByRole("button", { name: "Copy the demo command" }));
-  expect(await navigator.clipboard.readText()).toBe("cockpit demo --plugin tool");
   await user.click(within(dialog).getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-});
-
-test("the demo command is under More settings and shows only once that disclosure is opened", async () => {
-  const { user } = open(view({ available: [pack("tool", { demo: true, install: "get-pack tool --yes" })] }));
-  await user.click(within(await row("Name of tool")).getByRole("button", { name: "How to get Name of tool" }));
-  const dialog = await screen.findByRole("dialog", { name: "How to get Name of tool" });
-  // The install steps are on the ordinary path; the developer's command is not.
-  expect(within(dialog).getByText("get-pack tool --yes")).toBeVisible();
-  expect(within(dialog).getByText("cockpit demo --plugin tool")).not.toBeVisible();
-  expect(within(dialog).queryByRole("button", { name: "Copy the demo command" })).not.toBeVisible();
-  await user.click(within(dialog).getByText("More settings"));
-  expect(within(dialog).getByText("cockpit demo --plugin tool")).toBeVisible();
-  expect(within(dialog).getByRole("button", { name: "Copy the demo command" })).toBeVisible();
 });
 
 test("copying that is blocked says so", async () => {
@@ -264,18 +255,6 @@ test("copying that is blocked says so", async () => {
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("blocked"));
   await user.click(await screen.findByRole("button", { name: "Copy the install steps" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(/Copying wasn't allowed/);
-});
-
-test("the demo line is left out when the pack can't be tried in the demo or its name isn't a plain one", async () => {
-  const { user } = open(
-    view({ available: [pack("nodemo", { demo: false }), pack("odd; thing", { demo: true, name: "Odd one" })] }),
-  );
-  await user.click(within(await row("Name of nodemo")).getByRole("button", { name: "How to get Name of nodemo" }));
-  expect(screen.queryByText(/made-up data/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(within(await row("Odd one")).getByRole("button", { name: "How to get Odd one" }));
-  expect(screen.queryByText(/made-up data/)).toBeNull();
 });
 
 test("the publisher's page is in the row's menu, opens in a new tab, and always shows its real domain", async () => {
@@ -693,10 +672,89 @@ test("an install the app takes in by itself asks for no restart: the row says no
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  await install(user, tool, "Install Name of tool");
   await waitFor(() => expect(document.body).toHaveTextContent("Adding Name of tool…"));
   expect(within(tool).queryByText(/Restart, then turn it on/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+});
+
+test("Install first shows what the add-on will ask for, each group once, and installs nothing until its own Install", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET packs": () =>
+      view({
+        available: [
+          pack("tool", {
+            installable: true,
+            what: {
+              ...summary({
+                adds: { ai_work: 2 },
+                reaches: { hosts: ["api.example.com"], programs: ["checker"], sign_ins: ["your Print account"], keys: 1 },
+                keeps: "restricted",
+              }),
+              reads: ["mail"],
+              core_reads: ["coverage"],
+              acts: 1,
+            },
+          }),
+        ],
+      }),
+    "POST packs/tool/install": () => INSTALLED("tool"),
+  });
+  renderApp(<Addons onBack={() => undefined} />);
+  const tool = await row("Name of tool");
+  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
+  expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(false);
+  const group = (key: string) => sheet.querySelector(`[data-permission-group=${key}]`) as HTMLElement;
+  expect(within(group("stores")).getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+    "May store private material; only approved AI accounts can read it.",
+    "Reads your mail once you sign in.",
+    "Reads what today's briefing rests on.",
+  ]);
+  expect(within(group("reaches")).getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+    "Websites: api.example.com",
+    "Programs on this computer: checker",
+    "Runs 2 kinds of AI work on your own accounts, after you approve their cost.",
+  ]);
+  // What it will ask for later is named apart, with the words that installing grants none of it.
+  expect(group("later")).toHaveTextContent("Installing grants none of these");
+  expect(within(group("later")).getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+    "Signs in to: your Print account",
+    "1 access key from you",
+    "To carry out 1 kind of act for you (send, change or write) once you turn acting on, and only after your yes on each act.",
+  ]);
+  expect(sheet.querySelectorAll("[data-permission-group]")).toHaveLength(3);
+  await user.click(within(sheet).getByRole("button", { name: "Install" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(1));
+});
+
+test("the cursor starts on the sheet's heading and Cancel installs nothing", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET packs": () => view({ available: [pack("tool", { installable: true })] }),
+    "POST packs/tool/install": () => INSTALLED("tool"),
+  });
+  renderApp(<Addons onBack={() => undefined} />);
+  const tool = await row("Name of tool");
+  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
+  await waitFor(() => expect(within(sheet).getByRole("heading", { name: "Before you install Name of tool" })).toHaveFocus());
+  await user.click(within(sheet).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(false);
+});
+
+test("an add-on that reaches and asks for nothing says so in one line and lists no empty group", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET packs": () => view({ available: [pack("tool", { installable: true })] }) });
+  renderApp(<Addons onBack={() => undefined} />);
+  await user.click(within(await row("Name of tool")).getByRole("button", { name: "Install Name of tool" }));
+  const sheet = await screen.findByRole("dialog", { name: "Before you install Name of tool" });
+  expect(sheet).toHaveTextContent("It reaches no website or program, and asks for no sign-in, key or act.");
+  expect(sheet.querySelector("[data-permission-group=reaches]")).toBeNull();
+  expect(sheet.querySelector("[data-permission-group=later]")).toBeNull();
+  expect(sheet.querySelectorAll("li")).toHaveLength(1); // only what it keeps
 });
 
 test("an add-on with a release has Install as its one action: it installs, then says a restart is needed and offers Restart now", async () => {
@@ -719,7 +777,7 @@ test("an add-on with a release has Install as its one action: it installs, then 
   const tool = await row("Name of tool");
   expect(within(tool).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Install Name of tool"]);
   expect(within(tool).queryByRole("button", { name: /How to get/ })).toBeNull();
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  await install(user, tool, "Install Name of tool");
   await waitFor(() => expect(calls.some((c) => c.route === "POST packs/tool/install")).toBe(true));
   const note = await within(tool).findByText(/Name of tool is installed\. Restart, then turn it on\./);
   expect(note).toBeInTheDocument();
@@ -752,7 +810,7 @@ test("an add-on that is installed (and off) stays in Available with its note and
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  await install(user, tool, "Install Name of tool");
   await waitFor(() => expect(calls.filter((c) => c.route === "GET packs").length).toBeGreaterThan(1));
   const stays = await row("Name of tool");
   expect(await within(stays).findByText(/Name of tool is installed\. Restart, then turn it on\./)).toBeInTheDocument();
@@ -779,7 +837,7 @@ test("the install note and its Restart now go once the app has restarted, and st
     </RestartProvider>,
   );
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  await install(user, tool, "Install Name of tool");
   await within(tool).findByText(/Name of tool is installed\./);
   // Asking for the restart is not the restart: the note stays while the app is still on the same start.
   await user.click(await within(tool).findByRole("button", { name: "Restart now" }));
@@ -842,8 +900,7 @@ test("a refusal to install is the server's own words, with Install still there t
   });
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  const install = within(tool).getByRole("button", { name: "Install Name of tool" });
-  await user.click(install);
+  await install(user, tool, "Install Name of tool");
   expect(await within(tool).findByRole("alert")).toHaveTextContent("The file doesn't match the checksum, so it wasn't installed.");
   expect(within(tool).getByRole("button", { name: "Install Name of tool" })).toBeEnabled();
   expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(1);
@@ -867,7 +924,7 @@ test("while an install runs the button says so and can't be pressed again", asyn
   );
   renderApp(<Addons onBack={() => undefined} />);
   const tool = await row("Name of tool");
-  await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+  await install(user, tool, "Install Name of tool");
   const busy = await within(tool).findByRole("button", { name: "Install Name of tool" });
   expect(busy).toHaveTextContent("Installing…");
   expect(busy).toBeDisabled();
@@ -1065,10 +1122,10 @@ describe("a read token for a private release", () => {
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
     expect(within(tool).queryByRole("button", { name: /Add a read token/ })).toBeNull();
-    await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+    await install(user, tool, "Install Name of tool");
     expect(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" })).toBeInTheDocument();
     answer = new Refuse(409, "The file doesn't match the checksum, so it wasn't installed.");
-    await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+    await install(user, tool, "Install Name of tool");
     expect(await within(tool).findByText(/doesn't match the checksum/)).toBeInTheDocument();
     expect(within(tool).queryByRole("button", { name: /Add a read token/ })).toBeNull();
   });
@@ -1088,7 +1145,7 @@ describe("a read token for a private release", () => {
     });
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
-    await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+    await install(user, tool, "Install Name of tool");
     await user.click(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" }));
     expect(within(tool).getByText(/private files at files\.example\.com/)).toHaveTextContent("Enter a read-only access key for the add-on's private files at files.example.com (some sites call it a token). It is sent only to files.example.com.");
     const box = within(tool).getByLabelText("Download access key");
@@ -1099,7 +1156,7 @@ describe("a read token for a private release", () => {
     await waitFor(() => expect(calls.find((c) => c.route === "POST packs/tool/token")?.body).toEqual({ token: "typed-token", fingerprint: "fp-1" }));
     expect(await within(tool).findByText("Access key saved. Choose Install to retry.")).toBeInTheDocument();
     expect(within(tool).queryByRole("alert")).toBeNull();
-    await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+    await install(user, tool, "Install Name of tool");
     await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/tool/install")).toHaveLength(2));
     expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("file:/kept");
   });
@@ -1114,7 +1171,7 @@ describe("a read token for a private release", () => {
     });
     renderApp(<Addons onBack={() => undefined} />);
     const tool = await row("Name of tool");
-    await user.click(within(tool).getByRole("button", { name: "Install Name of tool" }));
+    await install(user, tool, "Install Name of tool");
     await user.click(await within(tool).findByRole("button", { name: "Add a download access key for Name of tool" }));
     const box = within(tool).getByLabelText("Download access key");
     await waitFor(() => expect(box).toHaveAttribute("type", "text"));
@@ -1183,7 +1240,7 @@ test("the file has one Install button for both entries, and installing it calls 
   const group = await row("Name of a and Name of b");
   const buttons = within(group).getAllByRole("button").map((b) => b.getAttribute("aria-label"));
   expect(buttons.filter((label) => label?.startsWith("Install"))).toEqual(["Install Name of a, Name of b"]);
-  await user.click(within(group).getByRole("button", { name: "Install Name of a, Name of b" }));
+  await install(user, group, "Install Name of a, Name of b");
   await waitFor(() => expect(calls.calls.filter((c) => c.route.startsWith("POST packs/")).map((c) => c.route)).toEqual(["POST packs/a/install"]));
 });
 

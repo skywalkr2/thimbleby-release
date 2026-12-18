@@ -104,6 +104,11 @@ class Requires(Strict):
         description="Every data level the plugin's record types and file kinds use, the default internal included.",
     )
     tools: list[Tool] = Field(default_factory=list, description="Outside programs the plugin runs.")
+    reads: list[Literal["coverage", "reading"]] = Field(
+        default_factory=list,
+        description="The core's own state the plugin reads beyond records: `coverage` (what the day's briefing rests "
+        "on) and `reading` (how each source's reading stands). A read that isn't declared is refused.",
+    )
 
 
 class Provides(Strict):

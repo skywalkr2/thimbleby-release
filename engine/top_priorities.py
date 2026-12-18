@@ -304,7 +304,7 @@ def _coming(reader: Any, cfg: Any, people: People, today: date, listed: set[str]
     found: list[Coming] = []
     for record in reader.list("action"):
         d = record.data
-        if d.get("status") != "open" or record.id in listed or standing_hold(reader, d, people):
+        if d.get("status") != "open" or record.id in listed or standing_hold(reader, d, people, today=today):
             continue
         due = firm_due(d)
         if due is None or not today < due <= last:

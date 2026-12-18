@@ -9,8 +9,7 @@ from datetime import timedelta
 import pytest
 
 from engine import review_batches, source_intake
-from engine.today_queue import queue
-from tests.test_source_intake import NOW, item, lines_of, mail, make, read, requests_of
+from tests.test_source_intake import NOW, every_line, item, lines_of, mail, make, read, requests_of
 from tests.test_source_intake import with_changeset as _with_changeset
 
 
@@ -62,6 +61,25 @@ def test_facts_sources_and_notes_are_filed_quietly_so_a_batch_of_them_has_no_lin
         assert review_batches.review_of(cs.data) == "filed"
 
 
+def test_an_item_carries_the_exact_words_it_rests_on_and_the_input_they_are_in(env):
+    """A review item can open its evidence in place: the quote the op cites, and the input it was read from; an op that
+    cites nothing carries neither."""
+    ws, cfg, store = env
+    first, *rest = batch(env)
+    cs_id = with_changeset(store, first.id, [("action.add", "applied"), ("action.add", "applied")])
+    found = store.read().get("changeset", cs_id)
+    ops = [dict(o) for o in found.data["ops"]]
+    ops[0]["op"] = {**ops[0]["op"], "evidence": {"quote": "send the spine options by Friday"}}
+    with store.transaction() as tx:
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+    finish(store, rest)
+    (line,) = lines_of(env, "intake_review")
+    cited, plain = line.items
+    source = store.read().get("request", first.id).data["source"]
+    assert (cited.quote, cited.evidence_source) == ("send the spine options by Friday", source)
+    assert (plain.quote, plain.evidence_source) == (None, None)
+
+
 def test_only_what_needs_a_look_is_counted_and_listed_in_the_batch(env):
     ws, cfg, store = env
     first, second, third, *rest = batch(env)
@@ -102,14 +120,14 @@ def test_all_looks_good_confirms_the_batch_with_one_confirmed_signal_for_each_re
     with_changeset(store, third.id, [("fact", "applied")])
     finish(store, rest)
     (line,) = lines_of(env, "intake_review")
-    before = len(queue(ws, store, cfg, NOW))
+    before = len(every_line(ws, store, cfg))
     done = review_batches.confirm(store, line.changesets, NOW)
     assert len(done.changesets) == 2 and len(done.signals) == 2
     signals = [s.data for s in store.read().list("signal") if s.data["kind"] == "confirmed"]
     assert sorted(s["refs"][0] for s in signals) == sorted([first.id, second.id])
     assert all(s["note"] is None for s in signals)
     assert lines_of(env, "intake_review") == []
-    assert len(queue(ws, store, cfg, NOW)) == before - 1
+    assert len(every_line(ws, store, cfg)) == before - 1
     # Pressing it again does nothing.
     again = review_batches.confirm(store, line.changesets, NOW)
     assert (again.changesets, again.signals) == ([], [])
@@ -128,9 +146,9 @@ def test_opening_a_batch_marks_nothing_seen_and_never_splits_it(env):
     with_changeset(store, first.id, [("action.add", "applied")])
     with_changeset(store, second.id, [("action.add", "applied")])
     finish(store, rest)
-    before = [(x.key, x.count) for x in queue(ws, store, cfg, NOW)]
+    before = [(x.key, x.count) for x in every_line(ws, store, cfg)]
     assert source_intake.unseen(store.read()).get("m")
-    assert [(x.key, x.count) for x in queue(ws, store, cfg, NOW)] == before
+    assert [(x.key, x.count) for x in every_line(ws, store, cfg)] == before
     assert len(lines_of(env, "intake_review")) == 1 and lines_of(env, "review") == []
 
 
@@ -156,10 +174,10 @@ def test_a_reply_sent_back_stays_in_its_batch_so_a_correction_adds_no_line(env):
     with_changeset(store, second.id, [("action.add", "applied")])
     finish(store, rest)
     (line,) = lines_of(env, "intake_review")
-    before = len(queue(ws, store, cfg, NOW))
+    before = len(every_line(ws, store, cfg))
     redo = send_back(store, store.read().get("request", first.id).data["changeset"], "Not a to-do", NOW)
     assert store.read().get("request", redo).data["intake"] == "m"
-    assert len(queue(ws, store, cfg, NOW)) <= before
+    assert len(every_line(ws, store, cfg)) <= before
     (after,) = lines_of(env, "intake_review", "review")
     assert after.kind == "intake_review" and after.count == 1 and line.count == 2
 
@@ -229,7 +247,9 @@ def test_the_routes_confirm_and_undo_a_batch_and_what_changed_reads_filed_checke
         request = hand_in(client, base, worker, "production-checkin")
 
         def line():
-            return next((x for x in client.get(f"{base}/today/queue").json() if x["key"] == f"review:{request}"), None)
+            # What needs no decision is Handled's batch, not a line of Today.
+            found = [*client.get(f"{base}/today/queue").json(), *client.get(f"{base}/handled/batches").json()]
+            return next((x for x in found if x["key"] == f"review:{request}"), None)
 
         def review():
             return next(i for i in client.get(f"{base}/changes").json() if i["id"] == request)["review"]
@@ -334,3 +354,125 @@ def test_a_draft_in_a_review_carries_the_drafted_text(env):
     finish(store, rest)
     (line,) = lines_of(env, "intake_review")
     assert [i.draft for i in line.items] == ["Week one: the spine."]
+
+
+# ---- B3.1: a correction settles to one line with the same items in order ------------------------------------------
+
+
+def _label(store, cs_id, index, label):
+    found = store.read().get("changeset", cs_id)
+    ops = [{**o, "label": label} if o["index"] == index else o for o in found.data["ops"]]
+    with store.transaction() as tx:
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+
+
+def _plain_request(store):
+    with store.transaction() as tx:
+        return tx.create(
+            "request",
+            {"task": "notes", "origin": "pm", "state": "queued", "created_at": NOW.isoformat()},
+            review_batches._PM,
+        ).id
+
+
+def test_a_correction_in_a_plain_review_settles_to_one_line_with_the_replacement_in_place(env):
+    """The plain `review` carry path: the items kept from the attempt that was sent back stand around the replacement,
+    each once, in their first order, and the line says which earlier line it replaces so an open panel can follow."""
+    from engine.dispatcher import retire_earlier_attempts, send_back
+
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    cs_id = with_changeset(store, plain, [("action.add", "applied")] * 3)
+    for n in range(3):
+        _label(store, cs_id, n, f"First try {n}")
+    (before,) = lines_of(env, "review")
+    assert [i.text for i in before.items] == ["First try 0", "First try 1", "First try 2"]
+    redo = send_back(store, cs_id, "Not the second", NOW, ops=[1])
+    redo_cs = with_changeset(store, redo, [("action.add", "applied")])
+    _label(store, redo_cs, 0, "Its replacement")
+    retire_earlier_attempts(store, redo)
+    (after,) = lines_of(env, "review")
+    assert after.key == f"review:{redo}" and after.replaces == [before.key]
+    assert [i.text for i in after.items] == ["First try 0", "Its replacement", "First try 2"]
+    assert len({i.key for i in after.items}) == 3 and after.count == 3
+    assert sorted(after.changesets) == sorted([redo_cs, cs_id])
+    # Asking again gives the same line, not a second one.
+    assert [i.text for i in lines_of(env, "review")[0].items] == [i.text for i in after.items]
+
+
+def test_a_correction_in_an_intake_batch_lists_the_replacement_in_place_and_once(env):
+    from engine.dispatcher import send_back
+
+    ws, cfg, store = env
+    first, second, *rest = batch(env)
+    cs_id = with_changeset(store, first.id, [("action.add", "applied")] * 3)
+    for n in range(3):
+        _label(store, cs_id, n, f"First try {n}")
+    with_changeset(store, second.id, [("action.add", "applied")])
+    _label(store, store.read().get("request", second.id).data["changeset"], 0, "Another mail's to-do")
+    finish(store, rest)
+    redo = send_back(store, cs_id, "Not the second", NOW, ops=[1])
+    redo_cs = with_changeset(store, redo, [("action.add", "applied"), ("action.add", "applied")])
+    _label(store, redo_cs, 0, "Its replacement")
+    _label(store, redo_cs, 1, "First try 2")  # the redo also made one of the kept items again
+    with store.transaction() as tx:
+        cur = tx.get("request", first.id)
+        tx.update(
+            "request", first.id, {"state": "done", "superseded_by": redo}, review_batches._PM, read_version=cur.version
+        )
+    (line,) = lines_of(env, "intake_review")
+    texts = [i.text for i in line.items]
+    assert texts == ["First try 0", "Its replacement", "First try 2", "Another mail's to-do"], texts
+    assert len({i.key for i in line.items}) == len(texts)
+
+
+# ---- B3.6: a refused item is never one to look over ----------------------------------------------------------------
+
+
+def test_a_batch_of_only_refused_items_counts_none_to_look_over_and_has_nothing_to_keep(env):
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    with_changeset(store, plain, [("action.add", "refused"), ("action.add", "refused")])
+    (line,) = lines_of(env, "review")
+    assert line.outcome == {"refused": 2} and line.changesets == []
+    assert [i.what for i in line.items] == ["refused", "refused"]
+
+
+def test_a_mixed_batch_counts_only_what_was_done_to_look_over_and_keeps_only_that(env):
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    cs_id = with_changeset(
+        store, plain, [("action.add", "applied"), ("action.add", "refused"), ("action.add", "applied")]
+    )
+    (line,) = lines_of(env, "review")
+    assert line.outcome == {"actions_added": 2, "refused": 1} and line.count == 2
+    assert line.changesets == [cs_id]
+    assert sorted(i.what for i in line.items) == ["action", "action", "refused"]
+
+
+def test_dismissing_a_batch_of_only_refused_items_takes_it_off_today_with_a_dismissed_signal_and_undo_restores_it(env):
+    from engine import quality
+
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    cs_id = with_changeset(store, plain, [("action.add", "refused"), ("action.add", "refused")])
+    assert len(lines_of(env, "review")) == 1
+    done = review_batches.dismiss(store, [cs_id], NOW)
+    assert done.changesets == [cs_id] and lines_of(env, "review") == []
+    (signal,) = [s.data for s in store.read().list("signal")]
+    assert (signal["kind"], signal["changeset"]) == ("dismissed", cs_id)
+    # It is neither a confirmation nor a correction, so nothing that counts either reads it.
+    assert signal["kind"] != "confirmed" and "dismissed" not in quality.CORRECTIONS
+    assert review_batches.dismiss(store, [cs_id], NOW).changesets == [], "pressing it twice does nothing"
+    assert review_batches.unconfirm(store, done.changesets, done.signals) == 1
+    assert len(lines_of(env, "review")) == 1
+    assert store.read().get("signal", done.signals[0]).data["note"] == review_batches.TAKEN_BACK
+
+
+def test_dismissing_a_batch_that_did_something_is_refused(env):
+    ws, cfg, store = env
+    plain = _plain_request(store)
+    cs_id = with_changeset(store, plain, [("action.add", "applied"), ("action.add", "refused")])
+    with pytest.raises(ValueError, match="can't be dismissed"):
+        review_batches.dismiss(store, [cs_id], NOW)
+    assert len(lines_of(env, "review")) == 1 and store.read().list("signal") == []

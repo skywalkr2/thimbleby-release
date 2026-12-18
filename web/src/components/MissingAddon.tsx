@@ -8,6 +8,7 @@ import { waitsForRestart } from "../lib/packs";
 import { addonLabel } from "../lib/settings";
 import { useWords } from "../lib/wording";
 import { RestartNowButton, usePackChange } from "./Addons";
+import { useInstallSheet } from "./AddonPermissions";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 /** The add-on a connector belongs to: the part of its id before the slash; none for one the app itself provides. */
@@ -23,6 +24,7 @@ export function MissingAddon(props: { plugin: string; onOpenAddons?: () => void 
   const installed = packs.data?.installed.find((i) => i.name === props.plugin);
   const name = pack?.name ?? addonLabel(props.plugin, t, has);
   const change = usePackChange(props.plugin, name, () => {});
+  const installSheet = useInstallSheet(pack ? [pack] : [], () => void change.install());
   const restart = change.installed || (installed ? waitsForRestart(installed) : false);
   const installable = !installed && pack?.installable === true;
   const text = restart
@@ -35,6 +37,7 @@ export function MissingAddon(props: { plugin: string; onOpenAddons?: () => void 
   return (
     <div className="problem-note" data-missing-addon="">
       <p>{text}</p>
+      {installSheet.sheet}
       {change.problem && <p role="alert">{change.problem}</p>}
       <Actions as="p">
         {restart ? (
@@ -43,7 +46,10 @@ export function MissingAddon(props: { plugin: string; onOpenAddons?: () => void 
           <Button variant="primary" size="sm"
             disabled={change.busy !== null}
             aria-label={t("sources.addon_install_named", { name })}
-            onClick={() => void change.install()}
+            onClick={(e) => {
+              const button = e.currentTarget;
+              installSheet.ask(() => button);
+            }}
           >
             {t("sources.addon_install")}
           </Button>

@@ -63,7 +63,10 @@ test("it shows the exact words, who owes it to whom, the day with its words, whe
 test("a said promise says who said it; a doubtful date says to check it", async () => {
   show(view({ basis: "said", said_by: "Ana Person", due_check: true }));
   await screen.findByText("I will send the floor plan by Tuesday.");
-  expect(row("basis")).toHaveTextContent("Said (said by Ana Person)");
+  // The speaker is its own row, said once: never inside the basis as well.
+  expect(row("basis")).toHaveTextContent(/^How it is knownSaid\s*Change$/);
+  expect(row("said_by")).toHaveTextContent("Said by" + "Ana Person");
+  expect(screen.getAllByText(/Ana Person/).filter((el) => el.closest('[data-promise="basis"]'))).toEqual([]);
   expect(row("due")).toHaveTextContent("Check this date");
 });
 
@@ -123,7 +126,7 @@ test("what was heard since is newest first, and a delivered part reads as done a
     }),
   );
   const items = await screen.findAllByRole("listitem");
-  expect(items[0]).toHaveTextContent(`${day("2026-10-15")}: delivered, Sent the draft. Credit goes to Robin Sample (Print).`);
+  expect(items[0]).toHaveTextContent(`${day("2026-10-15")}: Delivered: Sent the draft. Credit goes to Robin Sample (Print).`);
   expect(items[0]).toHaveTextContent("“the draft is attached”");
   expect(items[1]).toHaveTextContent(`${day("2026-10-12")}: Replied but gave no date`);
 });

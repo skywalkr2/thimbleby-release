@@ -72,14 +72,20 @@ def _already_decided(view: Any) -> set[str]:
     return names - {""}
 
 
+def _looks(view: Any) -> list[Any]:
+    """Every request for a look at who the person deals with, matched in the database: the other requests are never
+    parsed."""
+    return view.find("request", {"task": TASK})
+
+
 def _asked_before(view: Any, own: str | None) -> set[tuple[str, tuple[int, int] | None]]:
     """What an earlier look read and finished with (offered or not), as each address with the counts it showed then
     (messages from them, to them; none for a look made before counts were kept): the assistant is not asked about the
     same address again until its counts change. A look closed with no call, or one that failed, asked about nothing;
     `own` is the look being asked for now, whose own addresses count for nothing here."""
     found: set[tuple[str, tuple[int, int] | None]] = set()
-    for r in view.list("request"):
-        if r.data["task"] == TASK and r.id != own and r.data["state"] in ("done", "review"):
+    for r in _looks(view):
+        if r.id != own and r.data["state"] in ("done", "review"):
             counts = r.data.get("asked_counts") or {}
             for a in r.data.get("asked_about") or []:
                 seen = counts.get(str(a).lower())
@@ -142,6 +148,17 @@ def shown_contacts(store: Any, cfg: Any, own: str | None = None) -> list[tuple[c
     # so the busiest senders never crowd the rest out look after look. An order only: nobody is left out by it for good.
     found.sort(key=lambda pair: (not pair[0].wrote_to, pair[0].address in read_before))
     return found[: settings.person_look_entries]
+
+
+def _sides_shown(store: Any, cfg: Any, own: str | None = None) -> frozenset[str] | None:
+    """The sides of the people a look is shown (those their mail came in on): the look brings in only the lessons, rules
+    and terms that are general or tied to them. When they are shown but none is on a side, the look is unplaced
+    (`provenance.UNPLACED`); None when nobody is shown."""
+    from engine import provenance
+
+    shown = shown_contacts(store, cfg, own)
+    found = {side for c, _person in shown for side in c.sides}
+    return frozenset(found) or (provenance.UNPLACED if shown else None)
 
 
 def tally_lines(store: Any, cfg: Any, own: str | None = None) -> list[str]:
@@ -285,8 +302,8 @@ def _level(store: Any, cfg: Any) -> str:
 def last_look(view: Any) -> datetime | None:
     """When the latest look was queued."""
     moments = []
-    for r in view.list("request"):
-        if r.data["task"] == TASK and r.data.get("created_at"):
+    for r in _looks(view):
+        if r.data.get("created_at"):
             try:
                 moments.append(datetime.fromisoformat(str(r.data["created_at"])))
             except ValueError:
@@ -400,7 +417,7 @@ def due(store: Any, cfg: Any, now: datetime, ws: Any = None) -> bool:
     if not settings.person_look:
         return False
     view = store.read()
-    if any(r.data["task"] == TASK and r.data["state"] in OPEN_STATES for r in view.list("request")):
+    if any(r.data["state"] in OPEN_STATES for r in _looks(view)):
         return False
     if not first_reads_in(store, cfg, now, ws) or not header_sample_in(store, cfg):
         return False
@@ -653,7 +670,7 @@ def waiting_offers_in(view: Any) -> list[Any]:
     """The offers still waiting in a read of the records: those whose address and name are not on file."""
     addresses: set[str] = set()
     names: set[str] = set()
-    for p in view.list("person"):
+    for p in view.shared_list("person"):
         addresses.update(v.lower() for v in all_values(p.data.get("how_to_reach")))
         names.update(n.lower() for n in [p.data["full_name"], *p.data.get("aliases", [])] if n)
     return [
@@ -835,6 +852,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date, sampl
         source=None,
         text=f"{shown_tally}\n{shown_series}\n{shown_habits}",
         today=today,
+        sides=_sides_shown(store, cfg, req.id) if sample is None else None,
     )
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
     stable = "\n\n".join(

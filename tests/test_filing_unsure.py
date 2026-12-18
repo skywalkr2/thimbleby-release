@@ -324,7 +324,7 @@ def test_a_job_and_a_business_beside_personal_get_one_question_with_a_choice_and
     assert len(shown) == 1 and shown[0].subject is None and shown[0].count == len(everyone) > len(both)
     # The items sit under Personal and beside a side, so the line is on no one side (every side's tab shows it).
     assert shown[0].side is None
-    sheet = json.loads((DEMO_B.parents[1] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
+    sheet = json.loads((DEMO_B.parents[2] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
     assert "{business}" not in sheet["queue.sides.many.other"] and "{business}" not in sheet["queue.sides.meta.many"]
     # Moving one item to the business answers the business for today; the job is still unanswered, so the rest are asked
     # again, once, and tomorrow all of them are.

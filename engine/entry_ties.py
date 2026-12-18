@@ -68,7 +68,11 @@ def pending(view: Any, action: Any, refused: set[str] | None = None, here: Any =
 def proposals(view: Any, here: Any = None) -> list[tuple[Any, Any]]:
     """Every open proposal, as (to-do, entry), the earliest day first."""
     refused = declined(view)
-    found = [(a, e) for a in view.list("action") if (e := pending(view, a, refused, here)) is not None]
+    found = [
+        (a, e)
+        for a in view.shared_having("action", ("proposed_event",))
+        if (e := pending(view, a, refused, here)) is not None
+    ]
     return sorted(found, key=lambda pair: (str(pair[1].data["start"]), pair[0].id))
 
 
@@ -90,12 +94,17 @@ def _step_words(cfg: Any, words: str | None) -> str | None:
     return after_marker(" ".join((words or "").split()), markers)
 
 
-def followed(view: Any, cfg: Any, words: str | None, today: str) -> Any | None:
+def followed(view: Any, cfg: Any, words: str | None, today: str, sides: frozenset[str] | None = None) -> Any | None:
     """The one calendar entry still ahead that a to-do's due words follow ("after Thursday's meeting", "before the print
     sync"), or None when they name none or several. A rule on the words (whole title, in order), so a to-do made from
-    notes is tied to the step it follows when it is made, not found out when that step is called off."""
+    notes is tied to the step it follows when it is made, not found out when that step is called off. With the to-do's
+    `sides`, an entry on a known side other than theirs is never the step."""
+    from engine.provenance import kept_to
+
     named = _step_words(cfg, words)
-    return named_entry(view.list("event"), named, today, zone_of(cfg)) if named else None
+    if not named:
+        return None
+    return named_entry(view.list("event"), named, today, zone_of(cfg), kept_to(view, cfg, sides, "event"))
 
 
 def follows(cfg: Any, words: str | None, entry: Any) -> bool:

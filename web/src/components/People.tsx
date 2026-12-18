@@ -4,6 +4,7 @@
 // pane beside the table (over it when the priority columns would not fit, a drawer on a narrower window); the name's link is
 // the person's page for a new tab. Adding and editing happen in a drawer, so the table
 // stays in view and the new row appears beside the form. Organizations are kept here too, since a person works for one.
+import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
@@ -63,6 +64,7 @@ export function People() {
     .sort((a, b) => (a.is_pm === b.is_pm ? a.name.localeCompare(b.name) : a.is_pm ? -1 : 1));
   const rows = all.filter((p) => org === ALL || (org === NONE ? !p.org : p.org === org));
   const selected = all.find((p) => p.id === chosen) ?? null;
+  useRestoredRow(all.map((p) => p.id), setChosen);
   const who = (p: S["PersonView"]) => whoTheyAre(p, personal, sides, t);
 
   const menu = usePersonMenu(setEditing);
@@ -160,10 +162,10 @@ export function People() {
                     name={{
                       header: t("people.col.name"),
                       title: (p) => p.name,
-                      cell: (p, open) => (
+                      cell: (p) => (
                         <span className={styles.who}>
                           <PersonAvatar name={p.name} slot={slotOf((p.sides ?? [])[0])} size="md" />
-                          <a href={viewHref(recordView("person", p.id))} onClick={open}>
+                          <a href={viewHref(recordView("person", p.id))}>
                             {p.name}
                           </a>
                           {tags(p)}

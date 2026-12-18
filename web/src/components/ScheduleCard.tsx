@@ -395,6 +395,7 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
             kind="time"
             value={at}
             placeholder={t("meeting.time_placeholder")}
+            aria-describedby={`${base}-times-hint`}
             onChange={(e) => {
               setAt(e.target.value);
               // The end follows the start, unless the person chose one.
@@ -403,11 +404,14 @@ export function MeetingDrawer(props: { today: string; minutes?: number; onClose:
           />
         </FormField>
         <FormField id={`${base}-until`} label={t("meeting.until")}>
-          <DateField id={`${base}-until`} kind="time" value={until} disabled={at === ""} placeholder={at === "" ? t("meeting.time_placeholder") : t("meeting.until_placeholder")} aria-invalid={endBad || undefined} aria-describedby={endBad ? `${base}-until-bad` : undefined} onChange={(e) => {
+          <DateField id={`${base}-until`} kind="time" value={until} disabled={at === ""} placeholder={at === "" ? t("meeting.time_placeholder") : t("meeting.until_placeholder")} aria-invalid={endBad || undefined} aria-describedby={endBad ? `${base}-until-bad` : `${base}-times-hint`} onChange={(e) => {
             setUntilChosen(true);
             setUntil(e.target.value);
           }} />
         </FormField>
+        <p className="hint" id={`${base}-times-hint`}>
+          {t("meeting.times_hint")}
+        </p>
         </div>
         {endBad && (
           <p className="problem-note" role="alert" id={`${base}-until-bad`}>

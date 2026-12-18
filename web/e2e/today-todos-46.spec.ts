@@ -7,8 +7,9 @@
 //   - the opened review is an inset card with "Keep all", the screen's one filled button, and Decide has none while it is open;
 //   - neither screen scrolls sideways at 1440, 1024 or 390.
 import { expect, type Page } from "@playwright/test";
-import { test } from "./test";
+import { serverNow, test } from "./test";
 import { pickPersonalIfSides } from "./journey-helpers";
+import { screenReady } from "./open-screen";
 
 const LOADED = { timeout: 20_000 };
 const GREETING = /^Good (morning|afternoon|evening)/;
@@ -78,16 +79,21 @@ test.describe("To-dos", () => {
     await expect(page.getByText("Added: Hold this one")).toBeVisible(LOADED);
     // The row clears when every screen has read again after the save, which is after the toast.
     await expect(page.getByRole("list", { name: "Open to-dos" })).toContainText("Hold this one", LOADED);
-    // Watch the field for the window in which the late clear lands; it must never empty.
-    const wiped = await field.evaluate(
-      (el) =>
-        new Promise<boolean>((resolve) => {
-          const input = el as HTMLInputElement;
-          const end = window.setTimeout(() => resolve(false), 2500);
-          const poll = () => (input.value === "" ? (window.clearTimeout(end), resolve(true)) : window.requestAnimationFrame(poll));
-          poll();
-        }),
-    );
+    // The late clear lands when every screen has read again after the save: the field is watched from now until the page says it has
+    // (the screen's ready mark, then two frames), never for a number of seconds, and it must never empty.
+    await field.evaluate((el) => {
+      const input = el as HTMLInputElement;
+      const w = window as unknown as { __emptied?: boolean };
+      w.__emptied = false;
+      const watch = () => {
+        if (input.value === "") w.__emptied = true;
+        else window.requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    await screenReady(page);
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const wiped = await page.evaluate(() => (window as unknown as { __emptied?: boolean }).__emptied === true);
     expect(wiped).toBe(false);
     await expect(field).toHaveValue("Typed while saving");
   });
@@ -230,12 +236,11 @@ test.describe("The to-dos list's width", () => {
 });
 
 test.describe("The Done tab", () => {
-  test("it lists what was closed by day, says who closed each (the assistant with the words it quoted), and Not done after all puts one back in its group (S-0428)", async ({ page }) => {
+  test("it lists what was closed by day, says who closed each (the assistant with the words it quoted), and Not done after all puts one back in its group (S-0428)", async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openTodos(page);
     const me = ((await (await page.request.get("api/me")).json()) as { person: string }).person;
-    const soon = new Date(Date.now() + 3 * 86_400_000);
-    const when = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, "0")}-${String(soon.getDate()).padStart(2, "0")}`;
+    const when = new Date((await serverNow(baseURL as string)) + 3 * 86_400_000).toISOString().slice(0, 10);
     const make = async (text: string) => ((await (await page.request.post("api/todos", { data: { text, when, owners: [me] } })).json()) as { action: string }).action;
     const ticked = "Mail the signed done-tab lease";
     const closed = "Send the done-tab deposit receipt";
@@ -246,62 +251,58 @@ test.describe("The Done tab", () => {
     await openTodos(page);
     // The tab has no count; a to-do ticked on the list is not there to count either way.
     const tab = page.getByRole("button", { name: "Done", exact: true });
-    await expect(tab).toHaveText("Done");
+    await expect(tab).toHaveText("Done", LOADED);
     await tab.click();
     const list = page.getByRole("list", { name: "Finished to-dos" });
     await expect(list).toBeVisible(LOADED);
     await expect(list.getByRole("heading", { level: 3 }).first()).toHaveText("Today");
-    await expect(list.locator("[data-done-item]").filter({ hasText: ticked })).toContainText("Done by you");
+    await expect(list.locator("[data-done-item]").filter({ hasText: ticked })).toContainText("Done by you", LOADED);
     const byAssistant = list.locator("[data-done-item]").filter({ hasText: closed });
     // The row says who closed it and what the app holds, never the message's words; they show when it is opened.
-    await expect(byAssistant).toContainText(/Closed by .+ · /);
+    await expect(byAssistant).toContainText(/Closed by .+ · /, LOADED);
     await expect(byAssistant).not.toContainText("The receipt reached us on Tuesday");
     await byAssistant.getByRole("button", { name: "Show the words" }).click();
-    await expect(byAssistant).toContainText("“The receipt reached us on Tuesday.”");
-    await expect(page.getByText("Older ones are in search.")).toBeVisible();
+    await expect(byAssistant).toContainText("“The receipt reached us on Tuesday.”", LOADED);
+    await expect(page.getByText(/in search/i)).toHaveCount(0);
     // Not done after all: it leaves the Done list and is back among the open to-dos, with its date.
     await byAssistant.getByRole("button", { name: `Not done after all: ${closed}` }).click();
     await expect(list.locator("[data-done-item]").filter({ hasText: closed })).toHaveCount(0, LOADED);
     await page.getByRole("button", { name: /^To-dos\b/ }).first().click();
     const row = page.getByRole("list", { name: "Open to-dos" }).locator("[data-row]").filter({ hasText: closed });
     await expect(row).toBeVisible(LOADED);
-    await expect(row).toContainText(/Due /);
+    await expect(row).toContainText(/Due /, LOADED);
   });
 });
 
 test.describe("Today", () => {
-  test("the opened review is an inset card whose Keep all is the screen's one filled button, and Decide has none while it is open", async ({ page }) => {
-    // Under 1280px a line opens under its row as an inset card; from 1280px it opens in the rail's column (today-rail.spec.ts).
+  test("the opened review is a sheet whose Keep all is the screen's one filled button, and Decide has none while it is open", async ({ page }) => {
+    // A batch that needs no decision is Handled's (design 7.7): its items open under its row there, with Keep all at the end.
     await page.setViewportSize({ width: 1200, height: 900 });
-    await openToday(page);
-    const row = page.locator('[data-queue-line="review"]').first();
+    await page.goto("?token=e2e-token#work/handled");
+    const row = page.locator("[data-handled-batches] li[data-row]").first();
+    await expect(row).toBeVisible(LOADED);
     await row.getByRole("button", { name: /^Look over/ }).click();
-    const card = row.locator("[data-inset]");
+    const card = page.locator("[data-handled-batch-sheet]");
     await expect(card).toBeVisible(LOADED);
-    // The card sits inside the row's text edge and is drawn on the sunken surface.
-    const rowBox = await row.boundingBox();
-    const cardBox = await card.boundingBox();
-    expect((cardBox?.x ?? 0) - (rowBox?.x ?? 0)).toBeGreaterThan(24);
-    const keep = card.getByRole("button", { name: /^Keep (it|all \d+)$/ });
+    const keep = card.getByRole("button", { name: /^Keep (it|all \d+)$/ }).last();
     await expect(keep).toBeVisible();
     await expect(keep).toHaveAttribute("data-weight", "filled");
-    await expect(page.locator('section[aria-labelledby="queue-group-decide"] [data-weight="filled"]')).toHaveCount(0);
     await expect(page.locator('main [data-weight="filled"]')).toHaveCount(1);
   });
 
   test("with no review open the first decision carries the one filled button", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openToday(page);
-    const decide = page.locator('section[aria-labelledby="queue-group-decide"]');
+    const decide = page.locator('[data-queue-list] [data-row-type="decide"]');
     if ((await decide.count()) === 0) test.skip(true, "the fixture has no decision");
     expect(await page.locator('main [data-weight="filled"]').count()).toBeLessThanOrEqual(1);
   });
 
-  test("the greeting is the heading, the groups are labelled with counts, and the rail has no filled button", async ({ page }) => {
+  test("the greeting is the heading, every row of the one list says its type, and the rail has no filled button", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openToday(page);
     await expect(page.getByRole("region", { name: "Needs you" }).getByRole("heading", { level: 2, name: "Needs you" })).toHaveClass(/sr/);
-    for (const group of await page.locator("[data-queue-line]").first().locator("xpath=ancestor::section[1]").locator("[data-group-label]").all()) await expect(group).toBeVisible();
+    for (const type of await page.locator("[data-queue-list] [data-row-type]").all()) await expect(type).toBeVisible();
     await expect(page.locator('[data-region][aria-label] [data-weight="filled"]')).toHaveCount(0);
     await expect(page.locator('[data-col] [data-weight="filled"]')).toHaveCount(0);
   });

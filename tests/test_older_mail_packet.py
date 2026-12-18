@@ -8,7 +8,7 @@ from pathlib import Path
 from engine import evaluate as ev
 from engine.ai.adapters import stub
 
-DEMO = Path(__file__).resolve().parent.parent / "workspaces" / "demo-a"
+DEMO = Path(__file__).resolve().parent / "workspaces" / "made-up-a"
 OLDER = "older-mail-teaches-about-the-persons-life"
 RECENT = "unpaid-bill-past-due-stays-a-todo"
 
@@ -43,7 +43,7 @@ def test_a_recent_inputs_request_does_not(monkeypatch):
 # A real low-cost model's answers to the packets of these cases, scored by each case's own checks.
 ANSWERS = DEMO / "evals" / "real-answers"
 #: Every workspace with real answers of its own: the second demo holds the reviewer's draft-request case.
-DEMOS = [DEMO, DEMO.parent / "demo-b"]
+MADE_UP = [DEMO, DEMO.parent / "made-up-b"]
 
 
 def _score(case: str, monkeypatch, demo: Path = DEMO):
@@ -64,7 +64,7 @@ def _score(case: str, monkeypatch, demo: Path = DEMO):
 
 
 def test_a_real_models_answers_pass_the_cases_checks(monkeypatch):
-    for path in sorted(p for demo in DEMOS for p in (demo / "evals" / "real-answers").glob("*.json")):
+    for path in sorted(p for demo in MADE_UP for p in (demo / "evals" / "real-answers").glob("*.json")):
         report = _score(path.stem, monkeypatch, path.parent.parent.parent)
         assert report.results, path.stem
         failed = [r for r in report.results if not r.passed]

@@ -16,8 +16,12 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 #: Each shipped folder: where it is in the checkout, and its name under engine/_shipped/.
 FOLDERS = {"templates": "templates", "catalog": "catalog", "web/dist": "web"}
-DEMOS = ("demo-a", "demo-b")
-#: Runtime files a demo workspace may hold after someone ran it from the checkout; never shipped.
+#: The made-up test workspaces, shipped (under `engine/_shipped/made-up/`) only from a source tree that holds the
+#: sandbox module: a build for a plugin's own tests. The public export leaves that module out, so its builds carry none.
+MADE_UP_MODULE = "engine/sandbox_command.py"
+MADE_UP_FOLDER = "tests/workspaces"
+MADE_UP = ("made-up-a", "made-up-b")
+#: Runtime files a workspace may hold after someone ran it from the checkout; never shipped.
 SKIP = (
     "thimbleby.db",
     "thimbleby.db-*",
@@ -38,6 +42,19 @@ def _files(folder: Path):
             yield path, rel
 
 
+def made_up_files(root: Path) -> dict[str, str]:
+    """The made-up workspaces' files to include, by source path; none unless the sandbox module is in the tree."""
+    if not (root / MADE_UP_MODULE).is_file():
+        return {}
+    found = {}
+    for name in MADE_UP:
+        folder = root / MADE_UP_FOLDER / name
+        if folder.is_dir():
+            for path, rel in _files(folder):
+                found[str(path)] = f"engine/_shipped/made-up/{name}/{rel.as_posix()}"
+    return found
+
+
 class ShippedFiles(BuildHookInterface):
     PLUGIN_NAME = "custom"
 
@@ -53,7 +70,7 @@ class ShippedFiles(BuildHookInterface):
             )
         folders = {k: v for k, v in FOLDERS.items() if not (without_screens and k == "web/dist")}
         sources = {root / src: f"engine/_shipped/{dest}" for src, dest in folders.items()}
-        sources |= {root / "workspaces" / name: f"engine/_shipped/demos/{name}" for name in DEMOS}
         for folder, dest in sources.items():
             for path, rel in _files(folder):
                 build_data["force_include"][str(path)] = f"{dest}/{rel.as_posix()}"
+        build_data["force_include"].update(made_up_files(root))

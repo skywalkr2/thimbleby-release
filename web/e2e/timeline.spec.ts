@@ -122,6 +122,64 @@ test.describe("the timeline", () => {
     expect(found).toBe(0);
   });
 
+  test("a long range and a short one both show their title and dates at 1280, 390 and 320 wide, measured visible", async ({ page }) => {
+    const today = await seed(page);
+    const at = (n: number) => new Date(Date.parse(`${today}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    // The lanes the server gives, with a long range (a week) and a short one (two days) added to the first lane.
+    await page.route("**/api/schedule/timeline*", async (route) => {
+      const body = await (await route.fetch()).json();
+      const lane = body.lanes.find((l: { items: unknown[] }) => l.items.length > 0) ?? body.lanes[0];
+      const range = (id: string, title: string, start: string, end: string) => ({ kind: "target", id, title, start, end, state: "open", owners: [], detail: null, entry: null });
+      lane.items.push(range("long-range", "Build week for the fair", at(2), at(8)), range("short-range", "Fitting days", at(3), at(4)));
+      await route.fulfill({ json: body });
+    });
+    for (const size of [{ width: 1280 }, { width: 390 }, { width: 320 }]) {
+      await page.setViewportSize({ width: size.width, height: 900 });
+      await open(page);
+      // At 1280 and 390 the weeks fit and the ranges are drawn on lanes; at 320 the same items are the list by week.
+      const mode = (await page.locator("main [data-timeline]").getAttribute("data-mode")) as "wide" | "list";
+      expect(mode).toBe(size.width === 320 ? "list" : "wide");
+      for (const [title, from, to] of [["Build week for the fair", at(2), at(8)], ["Fitting days", at(3), at(4)]] as const) {
+        const button = page.getByRole("button", { name: new RegExp(title) }).first();
+        await button.scrollIntoViewIfNeeded();
+        // A lane too busy for its dates is drawn as its items by week even in a window that fits the weeks, so each item is measured in the form it is drawn in.
+        await expect(button.locator("[data-range-label], [class*='rowTitle']").first()).toBeVisible();
+        const onLane = mode === "wide" && (await button.locator("[data-range-label]").count()) > 0;
+        const text = onLane ? button.locator("[data-range-label] [class*='pointTitle']") : button.locator("[class*='rowTitle']");
+        await expect(text).toBeVisible();
+        // The words are measured on screen: inside the window, with a width and a height (a title too long for its room ends in an ellipsis and is whole in the details).
+        const box = await text.boundingBox();
+        expect(box && box.width > 20 && box.height > 8 && box.x >= 0 && box.x + box.width <= size.width, `${title} at ${size.width}: ${JSON.stringify(box)}`).toBe(true);
+        // Each range says its own start and end, in the words the screen uses (the browser's own month and day names).
+        const days = await page.evaluate(([a, b]) => {
+          const day = (iso: string) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${iso}T00:00:00Z`));
+          const week = (iso: string) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "short" }).format(new Date(`${iso}T00:00:00Z`));
+          return { lane: `${day(a)} to ${day(b)}`, list: `${week(a)} ${day(a)} to ${day(b)}` };
+        }, [from, to]);
+        if (onLane) {
+          const date = button.locator("[data-range-label] [class*='pointDate']");
+          await expect(date).toBeVisible();
+          await expect(date).toHaveText(days.lane);
+          // The date's own words are measured: inside the box that clips them and inside the window.
+          const seen = await date.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            let clip: Element | null = el.parentElement;
+            while (clip && clip !== document.body && !/(hidden|auto|scroll|clip)/.test(getComputedStyle(clip).overflowX)) clip = clip.parentElement;
+            const frame = (clip ?? document.documentElement).getBoundingClientRect();
+            return { width: text.width, height: text.height, inClip: text.left >= frame.left - 0.5 && text.right <= frame.right + 0.5 && text.top >= frame.top - 0.5 && text.bottom <= frame.bottom + 0.5, inWindow: text.left >= 0 && text.right <= window.innerWidth };
+          });
+          expect(seen.width > 10 && seen.height > 5 && seen.inClip && seen.inWindow, `${title} date at ${size.width}: ${JSON.stringify(seen)}`).toBe(true);
+        } else {
+          await expect(button.locator("[class*='rowDay']")).toHaveText(days.list);
+        }
+      }
+      const sideways = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(sideways).toBe(false);
+    }
+  });
+
   test("every lane's name is shown whole beside its lane, and the key says what is drawn in plain words", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await seed(page);

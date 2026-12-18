@@ -5,7 +5,7 @@
 // S-0373 search · S-0374 a folder connection · S-0362 money fields · S-0375 the accent.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { collectProblems, fakeAddress, pressStart, type Info, pickFolder, turnOnAndGoOn } from "./journey-helpers";
+import { collectProblems, fakeAddress, pressStart, type Info, pickFolder, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_R2_FAKE_PORT", 8735);
 const LOADED = { timeout: 30_000 };
@@ -112,7 +112,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible(LOADED);
+    await expect(main.getByText("Works. The check passed.")).toBeVisible(LOADED);
     // The reviewer opened the fold under the question; open every fold there, then read the whole step.
     for (const fold of await main.locator("details[data-allow-account] > summary").all()) await fold.click();
     await expect(main.getByText("That app doesn't say which account it is signed in to.")).toHaveCount(0);
@@ -174,9 +174,9 @@ test.describe.serial("review R2: setup and Settings", () => {
     await expect(main.locator("[data-mail-result]")).toContainText("Example mail is connected.", LOADED);
     await expect(main.locator("[data-signed-out]")).toHaveCount(0);
     await expect.poll(async () => (await mine())[0], { timeout: 20_000 }).toMatchObject({ last: { outcome: expect.stringMatching(/^(ok|baseline)$/) }, failures: 0 });
+    // The older mail waits for the answer to how far back, so the person answers it (a week) before going on.
+    await answerHowFarBack(main);
     await main.getByRole("button", { name: "Continue" }).click();
-    // The account's "Read in full from" is unanswered, so Continue asks first (H5-12); going on without choosing goes on.
-    await page.getByRole("button", { name: "Go on without choosing" }).click();
 
     // After Mail and calendar the first reading is waited for, then People follows by itself.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
@@ -217,7 +217,7 @@ test.describe.serial("review R2: setup and Settings", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible(LOADED);
     await pickFolder(page, main, ["offsite"]);
     await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
-    await main.getByRole("button", { name: "Continue" }).click();
+    await continueBackups(main);
 
     // The copies the app made: one, however the first backup was started.
     const copies = await page.request.get("api/backups", { headers: auth() });
@@ -258,7 +258,8 @@ test.describe.serial("review R2: setup and Settings", () => {
     await go(page, "settings/business");
     const main = page.locator("main#main");
     await expect(main.getByRole("heading", { level: 3, name: "Your jobs and businesses" })).toBeVisible(LOADED);
-    const row = main.getByRole("listitem").filter({ hasText: "Hand-printed stationery" });
+    // The side's own row: the hours list below it names the same business in a row of its own.
+    const row = main.locator(`[data-side="${business.project}"]`);
     await expect(row).toContainText("Spring catalog", LOADED);
     // It never says "Nothing under it yet" over a project it lists.
     await expect(row).not.toContainText("Nothing under it yet");

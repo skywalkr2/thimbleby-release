@@ -134,18 +134,6 @@ holds, into the new folder. It refuses a folder that already has files and never
 you are running. The restored workspace is free to open on this computer even if the backup was made while another
 computer had it open.
 
-## Try an add-on on made-up data
-
-```sh
-thimbleby demo
-```
-
-This is a sandbox for trying an add-on (`thimbleby demo --plugin <its folder>`), not a place to start. It makes a demo
-workspace in `~/thimbleby-demo` (a made-up small press with made-up people) and opens it in your browser. Every screen says
-it is a demo. It works without an AI account: a stand-in answers instead, so you can see the whole loop.
-`thimbleby demo --fresh` starts the demo over; `thimbleby demo --which demo-a` uses the other demo, the project office of a
-made-up freight company. The two fictional workspaces are test fixtures; don't build real work in them.
-
 ## Uninstall
 
 ```sh

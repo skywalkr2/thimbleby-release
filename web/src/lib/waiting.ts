@@ -24,6 +24,24 @@ export function waitingUnder(count: S["WaitingCount"] | undefined, choice: SideC
   return (count.sides ?? []).find((s) => s.side === choice)?.count ?? 0;
 }
 
+/** Where Handled for you opens when followed from its count: the list holding the first of what is counted under a side choice
+ * (Set aside, then Read), or none when nothing is counted, and the screen opens on Work taken care of. */
+export function waitingTabUnder(count: S["WaitingCount"] | undefined, choice: SideChoice): "set_aside" | "read" | null {
+  if (!count || waitingUnder(count, choice) === 0) return null;
+  const view = viewOf(choice);
+  const found = choice === "all" ? count.tab : view !== null ? (count.views ?? []).find((v) => v.view === view)?.tab : (count.sides ?? []).find((s) => s.side === choice)?.tab;
+  return found === "set_aside" || found === "read" ? found : null;
+}
+
+/** How many of the counted rows each Handled list holds under a side choice (the numbers add up to the count); a list with
+ * none is left out. */
+export function waitingTabsUnder(count: S["WaitingCount"] | undefined, choice: SideChoice): Partial<Record<"set_aside" | "read", number>> {
+  if (!count || waitingUnder(count, choice) === 0) return {};
+  const view = viewOf(choice);
+  const found = choice === "all" ? count.tabs : view !== null ? (count.views ?? []).find((v) => v.view === view)?.tabs : (count.sides ?? []).find((s) => s.side === choice)?.tabs;
+  return { ...(found?.set_aside ? { set_aside: found.set_aside } : {}), ...(found?.read ? { read: found.read } : {}) };
+}
+
 /** The count to show on a side tab: a number, or none when nothing waits. */
 export function useTabCounts(screen: WaitingScreen): (choice: SideChoice) => number {
   const waiting = useWaiting();

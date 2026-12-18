@@ -83,7 +83,7 @@ test("the empty Today with a setup line has no filled button: Continue setup is 
   expect(filled(document.body)).toHaveLength(0);
 });
 
-test("the 'N new · Show' bar's button is a secondary action, so a screen waiting on new lines still has no extra filled button", async () => {
+test("'Show N new' is a quiet control in Today's count line, so a screen waiting on new lines still has no extra filled button", async () => {
   const user = userEvent.setup();
   let lines = [held(1), held(2)];
   const { refresh } = show(() => lines);
@@ -93,6 +93,7 @@ test("the 'N new · Show' bar's button is a secondary action, so a screen waitin
   lines = [held(1), held(2), held(3)];
   await refresh();
   const bar = await screen.findByRole("button", { name: "Show 1 new item" });
-  expect(bar).toHaveAttribute("data-variant", "secondary");
+  expect(bar.closest("[data-new-slot]")).not.toBeNull();
+  expect(bar).not.toHaveAttribute("data-weight", "filled");
   expect(filled(document.body)).toHaveLength(0);
 });

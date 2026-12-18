@@ -31,17 +31,22 @@ def seed_id(check: str) -> str:
     return f"SEED-{check}"
 
 
+def _runs(view: Any, task_kind: str) -> list[tuple[str, str, Any]]:
+    """Every run of the task kind that produced a changeset, oldest first, each as its request id, its changeset id and
+    the moment the changeset was made. Found by the database without parsing a record, once for a read scope."""
+    return view.run_pairs(task_kind)
+
+
+def _run(view: Any, request_id: str, changeset_id: str) -> tuple[Any, Any]:
+    """One run, as its request and changeset."""
+    return view.get("request", request_id), view.get("changeset", changeset_id)
+
+
 def recent_runs(view: Any, task_kind: str, of_last: int) -> list[tuple[Any, Any]]:
     """The task kind's last `of_last` assistant runs that produced a changeset, oldest first, each as its request and
     changeset."""
-    pairs = [
-        (r, c)
-        for r in view.find("request", {"task": task_kind})
-        if r.data.get("changeset")
-        and (c := view.get("changeset", r.data["changeset"])) is not None
-        and c.data.get("run")
-    ]
-    return pairs[-of_last:] if of_last > 0 else []
+    pairs = _runs(view, task_kind)
+    return [_run(view, r, c) for r, c, _ in pairs[-of_last:]] if of_last > 0 else []
 
 
 def _refused_by(view: Any, request: Any, changeset: Any) -> set[str]:
@@ -84,14 +89,26 @@ def _in_window(stamp: Any, today: date, days: int, here: Any) -> bool:
     return today - timedelta(days=days) < day <= today
 
 
+def _clearly_outside(stamp: Any, today: date, days: int) -> bool:
+    """Whether a run made at `stamp` is surely before the `days` days that end on `today` or after them, whatever the
+    person's time zone: its own written date is more than two days away from the window, and no zone moves a moment
+    that far. A stamp whose date can't be read is never settled here."""
+    try:
+        written = datetime.fromisoformat(str(stamp)).date()  # the date as written, in the stamp's own offset
+    except ValueError:
+        return False
+    return written <= today - timedelta(days=days + 2) or written > today + timedelta(days=2)
+
+
 def floor_counts(view: Any, task_kind: str, settings: KnowledgeSettings, today: date, here: Any) -> dict[str, int]:
     """For each check that refused the task kind's runs in the last `floor_days` days, how many of those runs it
     refused (the runs of any age are looked at, not only the last `of_last`)."""
     limits = settings.refusals_to_packet
     counts: dict[str, int] = {}
-    for request, changeset in recent_runs(view, task_kind, len(view.find("request", {"task": task_kind}))):
-        if not _in_window(changeset.data.get("created_at"), today, limits.floor_days, here):
+    for request_id, changeset_id, made in _runs(view, task_kind):
+        if _clearly_outside(made, today, limits.floor_days) or not _in_window(made, today, limits.floor_days, here):
             continue
+        request, changeset = _run(view, request_id, changeset_id)
         for name in _refused_by(view, request, changeset):
             counts[name] = counts.get(name, 0) + 1
     return counts

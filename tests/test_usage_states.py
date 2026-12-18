@@ -18,7 +18,11 @@ def test_spend_reset_times_roll_over_the_day_and_the_year():
     budgets = SimpleNamespace(per_day_usd=1.0, per_month_usd=10.0, warn_at=0.8)
     cfg = SimpleNamespace(ai=SimpleNamespace(budgets=budgets))
     orig = usage.spending
-    usage.spending = SimpleNamespace(totals=lambda s, n: (0.0, 0.0), may_have_been_charged=lambda s, n: (0.0, 0.0))
+    usage.spending = SimpleNamespace(
+        totals=lambda s, n: (0.0, 0.0),
+        may_have_been_charged=lambda s, n: (0.0, 0.0),
+        equivalent=lambda s, n: (0.0, 0.0),
+    )
     try:
         s = usage.spend(None, cfg, datetime(2026, 12, 31, 15, 0, tzinfo=UTC))
     finally:

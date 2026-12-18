@@ -309,3 +309,72 @@ def test_the_evaluation_cases_offer_the_subject_never_a_shop_and_none_for_unrela
     path = copy / "evals" / f"{only[0]}.yaml"
     path.write_text(path.read_text().replace("name: Book collecting", "name: Pageturn orders"))
     assert not evaluate(copy, stub=True, runs=1, env={}, only=only[:1]).results[0].passed
+
+
+def test_checking_and_queueing_a_reading_reads_the_requests_once_and_narrows_the_items_once(env, monkeypatch):
+    ws, cfg, store = env
+    book_orders(store, cfg)
+    set_responder(lambda task: answer([]))
+    run(env, area_offers.queue(store, cfg, NOW))  # every item has been asked about once
+    calls = {"asked": 0, "candidates": 0}
+    real_asked, real_candidates = area_offers._asked, area_offers.candidates
+    monkeypatch.setattr(
+        area_offers, "_asked", lambda view: calls.__setitem__("asked", calls["asked"] + 1) or real_asked(view)
+    )
+    monkeypatch.setattr(
+        area_offers,
+        "candidates",
+        lambda s, c: calls.__setitem__("candidates", calls["candidates"] + 1) or real_candidates(s, c),
+    )
+    # Nothing new: the check reads what was asked once, not once for each item narrowed to.
+    assert area_offers.queue(store, cfg, NOW) is None
+    assert calls == {"asked": 1, "candidates": 1}
+    for text in ("Pageturn sale list", "Pageturn gift card", "Pageturn newsletter signup", "Pageturn loyalty points"):
+        todo(store, cfg, text)
+    calls.update(asked=0, candidates=0)
+    # Something new: the reading is queued with the items the check found, worked out once.
+    request = area_offers.queue(store, cfg, NOW)
+    assert request is not None and calls == {"asked": 1, "candidates": 1}
+    asked_about = store.read().get("request", request).data["asked_about"]
+    assert asked_about == [c.id for c in real_candidates(store, cfg)]
+
+
+def _other_requests(store, count):
+    """Requests for another kind of work, as a year of use leaves them."""
+    with store.transaction() as tx:
+        for n in range(count):
+            tx.create(
+                "request",
+                {
+                    "task": "summarize",
+                    "about": {"kind": "project", "id": "P-1"},
+                    "origin": "schedule",
+                    "state": "done",
+                    "waiting": "",
+                    "created_at": NOW.isoformat(),
+                    "note": "x" * 200 + str(n),
+                },
+                area_offers._ENGINE,
+            )
+
+
+def test_the_check_for_a_reading_parses_no_request_for_other_work(env, monkeypatch):
+    ws, cfg, store = env
+    book_orders(store, cfg)
+    set_responder(lambda task: answer([]))
+    run(env, area_offers.queue(store, cfg, NOW))
+    _other_requests(store, 40)
+    import engine.storage.store as store_mod
+
+    parsed = []
+    real = store_mod._stored
+
+    def counted(row):
+        record = real(row)
+        if record.kind == "request" and record.data["task"] != area_offers.TASK:
+            parsed.append(record.id)
+        return record
+
+    monkeypatch.setattr(store_mod, "_stored", counted)
+    assert area_offers.queue(store, cfg, NOW) is None  # everything was asked about: nothing new
+    assert parsed == []  # none of the 40 requests for other work was read

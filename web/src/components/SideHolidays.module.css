@@ -1,0 +1,2 @@
+/* A side's Holidays section: the pick sits at the row's right edge and may shrink. */
+.pick { min-width: 0; max-width: 100%; }

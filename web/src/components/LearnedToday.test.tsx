@@ -3,12 +3,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api, type S } from "../lib/api";
 import { project, proposal } from "../lib/learned-fixtures";
-import { fakeApi, renderApp, type Routes } from "../test-utils";
+import { fakeApi, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { LearnedLine, isLearned } from "./LearnedToday";
 
 /** The learned lines of the queue on their own, as the Today queue draws them among the others. */
 function LearnedToday() {
-  const queue = useQuery({ queryKey: ["today", "queue"], queryFn: api.todayQueue });
+  const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue() });
   const lines = (queue.data ?? []).filter(isLearned);
   if (!lines.length) return null;
   return (
@@ -324,4 +324,33 @@ test("each row says in one line what it would mean and where it was seen, not on
   const [row] = await within(drawer).findAllByRole("listitem");
   expect(row).toHaveTextContent("GOFO: the fulfilment service that ships orders");
   expect(row).toHaveTextContent("Seen in 4 messages");
+});
+
+test("a lesson learned on one side offers Only that side as the default and Every side as the person's own pick", async () => {
+  const user = userEvent.setup();
+  const calls = show([line("learned", { count: 2 })], {
+    "GET knowledge/proposals": () => ({
+      proposals: [
+        proposal({ id: "LES-6", text: "Copy the account lead.", came_from: "correction", reach_side: "PRJ-9", reach_side_name: "Day Job" }),
+        proposal({ id: "LES-7", text: "Copy the account lead too.", came_from: "correction", reach_side: "PRJ-9", reach_side_name: "Day Job" }),
+      ],
+      origins: { correction: 2 },
+      expired: 0,
+    }),
+    "POST knowledge/LES-6/keep": () => ({ changeset: "CS-40" }),
+    "POST knowledge/LES-7/keep": () => ({ changeset: "CS-41" }),
+  });
+  await user.click(await screen.findByRole("button", { name: "Review" }));
+  const drawer = await screen.findByRole("dialog");
+  const first = (await within(drawer).findByText("Copy the account lead.")).closest("li")!;
+  expect(within(first).getByRole("combobox", { name: "Where this applies" })).toHaveValue("proposed");
+  const picker = within(first).getByRole("combobox", { name: "Where this applies" });
+  await waitFor(async () => expect((await snapshotOf(picker)).textContent).toContain("Only Day Job"));
+  expect((await snapshotOf(picker)).textContent).toContain("Every side");
+  await user.click(within(first).getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(posted(calls, "POST knowledge/LES-6/keep")).toEqual({ read_version: 3 }));
+  const second = within(drawer).getByText("Copy the account lead too.").closest("li")!;
+  await user.selectOptions(within(second).getByRole("combobox", { name: "Where this applies" }), "Every side");
+  await user.click(within(second).getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(posted(calls, "POST knowledge/LES-7/keep")).toEqual({ read_version: 3, every_side: true }));
 });

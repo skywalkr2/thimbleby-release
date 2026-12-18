@@ -328,6 +328,7 @@ def test_the_evidence_is_kept_apart_from_the_wording_and_names_where_it_came_fro
         "request": request_id,
         "signal": signal,
         "changeset": None,
+        "watch": None,
     }
     # A correction that was about a change names that change.
     corrected, _ = apply(store, cfg, [{"op": "lesson.add", "text": "T."}], origin="pm")

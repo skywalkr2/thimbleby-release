@@ -1,7 +1,8 @@
 // Today's lines for what went wrong on the way out or can't be told (design 6.12, 7.7): one line for each act that failed
 // ("Sign in to <account> again", or the reason), that may or may not have gone out ("Check the Sent folder for the message to
-// <person>", with It was sent and Send it again), or whose yes no longer covers it ("Look again at the message to <person>: <what
+// <person>", with It went through and Try it again), or whose yes no longer covers it ("Look again at the message to <person>: <what
 // changed>"). Each starts with the verb and opens the act in Follow-ups' To send tab. A line goes when the act does.
+import { RowType } from "./RowType";
 import { useId, useState } from "react";
 import { actPhrase, changedWords, useOutgoing, type Act, type ActLine } from "../lib/acts";
 import { revealOrKeep } from "../lib/reveal";
@@ -22,14 +23,14 @@ export function openAct(act: Act, onView?: (view: View) => void): void {
 export function ActTodayRows(props: { lines: ActLine[]; onView?: (view: View) => void }) {
   return (
     <>
-      {props.lines.map(({ act }) => (
-        <ActTodayRow key={act.id} act={act} onView={props.onView} />
+      {props.lines.map(({ act, group }) => (
+        <ActTodayRow key={act.id} act={act} group={group} onView={props.onView} />
       ))}
     </>
   );
 }
 
-function ActTodayRow(props: { act: Act; onView?: (view: View) => void }) {
+function ActTodayRow(props: { act: Act; group: string; onView?: (view: View) => void }) {
   const { t } = useWords();
   const out = useOutgoing();
   const [again, setAgain] = useState(false);
@@ -60,9 +61,12 @@ function ActTodayRow(props: { act: Act; onView?: (view: View) => void }) {
     <Row
       aria-labelledby={titleId}
       title={
-        <span id={titleId}>
-          <SafeText text={title} />
-        </span>
+        <>
+          <RowType group={props.group} />
+          <span id={titleId}>
+            <SafeText text={title} />
+          </span>
+        </>
       }
       oneLine
       primary={

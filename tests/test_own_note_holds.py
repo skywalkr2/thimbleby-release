@@ -13,6 +13,17 @@ from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 from tests.test_knowledge_records import apply, source
 
+
+def _persons_day(store, cfg):
+    """The day it is for the person, in the workspace's time zone, as the applier reads a year-less date against: the
+    UTC date differs from it between midnight UTC and the person's own midnight."""
+    from datetime import datetime
+
+    from engine.today import local_day, zone
+
+    return local_day(datetime.fromisoformat(store.clock()), zone(cfg))
+
+
 NOTE = "Hold the fair invitations until the board approves the guest list."
 HELD = {
     "op": "action.add",
@@ -22,9 +33,17 @@ HELD = {
 }
 
 
+def _no_near_duplicate_return(ws) -> None:
+    """These cases propose a to-do whose words match an open one in the fixtures; the near-duplicate return (S-1040) is
+    tested in tests/test_replays_intake_1209.py, so here it only warns and each case counts its own returns."""
+    checks = ws.root / "config" / "checks.yaml"
+    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+
+
 @pytest.fixture
 def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    _no_near_duplicate_return(ws)
     cfg = ws.config(env={})
     store = Store(ws.db_path, cfg=cfg)
     yield ws, cfg, store
@@ -36,6 +55,7 @@ def net_env(tmp_path):
     """The same workspace with the `guess-not-applied` net switched back on: it is off by default now that the app
     applies a waiting lesson itself (engine/guess_fit.py), and a workspace can turn it on again."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    _no_near_duplicate_return(ws)
     cfg = ws.config(env={}, flags={"checks.lints.guess-not-applied": "return"})
     store = Store(ws.db_path, cfg=cfg)
     yield ws, cfg, store
@@ -427,7 +447,7 @@ def test_a_project_whose_day_the_note_gives_with_no_year_comes_in_with_the_next_
     assert done == ["applied"]
     record = store.read().get("changeset", cs).data["ops"][0]["records"][0]
     target = date.fromisoformat(store.read().get("project", record["id"]).data["target"])
-    received = date.fromisoformat(store.clock()[:10])
+    received = _persons_day(store, cfg)
     assert (target.month, target.day) == (2, 6) and received <= target < received.replace(year=received.year + 1)
 
 
@@ -547,7 +567,7 @@ def test_a_year_less_day_works_in_record_set_and_in_days_away(env):
     from datetime import date
 
     ws, cfg, store = env
-    received = date.fromisoformat(store.clock()[:10])
+    received = _persons_day(store, cfg)
     project = next(p for p in store.read().list("project") if p.data.get("status", "active") != "done")
     note = f"{project.data['name']} now opens March 14."
     moved = {
@@ -596,17 +616,11 @@ def test_a_29_february_with_no_year_far_off_goes_back_for_its_year_and_a_full_da
         )
         return [p for p in check(cs, ctx) if p.check == "leap-day-without-year"]
 
-    received = date_of(store)
+    received = _persons_day(store, cfg)
     leap_ahead = next(y for y in range(received.year, received.year + 5) if y % 4 == 0)
     far = (date(leap_ahead, 2, 29) - received).days > 366
     assert bool(found("--02-29")) == far
     assert found(f"{leap_ahead}-02-29") == []
-
-
-def date_of(store):
-    from datetime import date
-
-    return date.fromisoformat(store.clock()[:10])
 
 
 def _waiting_routing(store, cfg, project_name: str) -> tuple[str, str]:
@@ -686,7 +700,7 @@ def test_a_year_less_reminder_repeat_start_and_as_of_day_are_read_and_a_backward
     from engine.ops import CHANGESET
 
     ws, cfg, store = env
-    received = date.fromisoformat(store.clock()[:10])
+    received = _persons_day(store, cfg)
     me = People(store, cfg).pm
     from engine.storage import WriteContext
 

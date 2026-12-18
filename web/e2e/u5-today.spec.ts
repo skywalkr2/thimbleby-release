@@ -16,9 +16,12 @@ test.describe("Today's rail and queue, batch U5", () => {
     const kept = await request.put("api/brief/goals", { data: { goals: GOALS } });
     expect(kept.ok()).toBe(true);
     try {
+      // An ordinary day whatever today is: on the weekly briefing's day the Monday form takes the week card's place, so the
+      // brief due now is asked for as the morning brief, which the server answers as on any other day.
+      await page.route(/\/api\/brief$/, (route) => route.continue({ url: `${route.request().url()}?form=morning` }));
       await page.setViewportSize({ width: 1440, height: 900 });
       await openScreen(page, "today");
-      const card = page.getByRole("region", { name: /This week/ });
+      const card = page.getByRole("region", { name: "This week", exact: true });
       await expect(card).toBeVisible();
       for (const goal of GOALS) await expect(card.getByText(goal)).toBeVisible();
     } finally {
@@ -44,7 +47,7 @@ test.describe("Today's rail and queue, batch U5", () => {
     await page.route("**/api/week-ahead", (route) => route.fulfill({ json: week }));
     await page.setViewportSize({ width: 1100, height: 900 });
     await openScreen(page, "today");
-    await expect(page.getByRole("region", { name: /This week/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "This week", exact: true })).toBeVisible();
     await expect(page.locator("[data-week-line]")).toHaveCount(0);
   });
 

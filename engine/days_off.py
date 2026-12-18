@@ -12,12 +12,13 @@ order, a day once with the reasons joined, and the reason is words for a reader 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any
 
 from engine.config.schema import WEEKDAYS
-from engine.due_phrases import holiday_date, load_holidays
+from engine.due_phrases import Holiday, holiday_date, load_holidays
 
 #: What a day is called when its record gives no label.
 CLOSED = "closed"
@@ -48,17 +49,65 @@ def _workspace_week(cfg: Any) -> list[int]:
     return work_days(cfg)
 
 
+def workspace_calendar(cfg: Any) -> str:
+    """The workspace's holiday calendar (a language tag; empty when the language has none)."""
+    return _calendar_of(cfg, None)
+
+
 def _calendar_of(cfg: Any, team: Any) -> str:
     tag = (team.data.get("holiday_calendar") if team is not None else None) or cfg.language.holiday_calendar
     return str(tag or cfg.workspace.language or "")
 
 
-def holidays_off(cfg: Any, team: Any | None, start: date, end: date) -> list[tuple[date, str]]:
+@dataclass(frozen=True)
+class SideHoliday:
+    """One holiday of the workspace's calendar as a side sees it: `name` is what the side's choice is kept under,
+    `label` its name for a reader, `observed` whether the side takes it off, and `chosen` whether that is the person's
+    own choice for the side (otherwise it follows the calendar)."""
+
+    name: str
+    label: str
+    observed: bool
+    chosen: bool
+
+
+def side_calendar(cfg: Any, side: Mapping[str, Any] | None) -> tuple[Holiday, ...]:
+    """The workspace calendar's holidays as a side keeps them: each one the person chose for the side (`Project.
+    holidays`) is taken off or worked as they chose, the rest as the calendar has them. A side's choices change only
+    whether a day is off, never which days the date reader knows by name."""
+    return as_side_keeps(load_holidays(_calendar_of(cfg, None)), side)
+
+
+def as_side_keeps(holidays: Iterable[Holiday], side: Mapping[str, Any] | None) -> tuple[Holiday, ...]:
+    """`holidays` with each one the person chose for `side` taken off or worked as they chose."""
+    chosen = (side or {}).get("holidays") or {}
+    return tuple(replace(h, off=bool(chosen[h.names[0]])) if h.names and h.names[0] in chosen else h for h in holidays)
+
+
+def side_holidays(cfg: Any, side: Mapping[str, Any] | None) -> list[SideHoliday]:
+    """Every holiday of the workspace's calendar with whether the side takes it off and whether the person chose that
+    for it, in the calendar's order. Named days nobody takes off (Halloween) are listed only when the person chose to
+    take one off."""
+    chosen = (side or {}).get("holidays") or {}
+    found: list[SideHoliday] = []
+    for base, kept in zip(load_holidays(_calendar_of(cfg, None)), side_calendar(cfg, side), strict=True):
+        name = base.names[0] if base.names else ""
+        if not name or (not base.off and name not in chosen):
+            continue
+        found.append(SideHoliday(name, holiday_label(base.names), kept.off, name in chosen))
+    return found
+
+
+def holidays_off(
+    cfg: Any, team: Any | None, start: date, end: date, side: Mapping[str, Any] | None = None
+) -> list[tuple[date, str]]:
     """The holidays from `start` to `end` (both included) that a team takes off, in day order, each with its name for a
-    reader; the workspace's own holidays when `team` is None."""
+    reader; the workspace's own holidays when `team` is None, as `side` (a work side's record data) keeps them when one
+    is given."""
     found: list[tuple[date, str]] = []
+    calendar = side_calendar(cfg, side) if team is None and side is not None else load_holidays(_calendar_of(cfg, team))
     for year in range(start.year, end.year + 1):
-        for holiday in load_holidays(_calendar_of(cfg, team)):
+        for holiday in calendar:
             if not holiday.off:
                 continue
             try:
@@ -99,29 +148,44 @@ def team_non_working(view: Any, cfg: Any, team_id: str, start: date, end: date) 
     return [(day, ", ".join(found[day])) for day in sorted(found)]
 
 
-def teams_of(view: Any, person_id: str) -> list[str]:
-    """The teams a person is in: the one on their own record, and any team that lists them as a member."""
+#: Read a person's teams for no one side's work (their own oversight): the team on their record counts whatever it was
+#: said to hold for.
+EVERY_SIDE: Any = object()
+
+
+def teams_of(view: Any, person_id: str, side: Any = EVERY_SIDE) -> list[str]:
+    """The teams a person is in: the one on their own record, and any team that lists them as a member. For work on a
+    `side`, the team on the record of a person on two sides counts only when it was said to hold for that side
+    (`person_facts.holds_for`); a team that lists them as a member is the team's own word and always counts."""
+    from engine import person_facts
+
     person = view.get("person", person_id)
     if person is None:
         return []
-    found = [person.data["team"]] if person.data.get("team") else []
+    holds = side is EVERY_SIDE or person_facts.holds_for(person.data, side)
+    found = [person.data["team"]] if person.data.get("team") and holds else []
     found += [t.id for t in view.list("team") if person_id in (t.data.get("members") or []) and t.id not in found]
     return [t for t in found if view.get("team", t) is not None]
 
 
-def kinds(view: Any, cfg: Any, person_id: str, start: date, end: date) -> list[tuple[date, str, str]]:
+def kinds(
+    view: Any, cfg: Any, person_id: str, start: date, end: date, side: Any = EVERY_SIDE
+) -> list[tuple[date, str, str]]:
     """(day, whose, reason) for each reason a person is off from `start` to `end`: `whose` is "team" for a team's day
     off and "own" for the person's own away period."""
     person = view.get("person", person_id)
     if person is None or end < start:
         return []
     found: list[tuple[date, str, str]] = []
-    for team_id in teams_of(view, person_id):
+    for team_id in teams_of(view, person_id, side):
         found += [(day, "team", reason) for day, reason in team_non_working(view, cfg, team_id, start, end)]
     for period in person.data.get("away") or []:
         first = date.fromisoformat(str(period["start"]))
-        last = date.fromisoformat(str(period.get("end") or period["start"]))
+        # A period with no return date runs on until one comes, so it covers every day asked about from its first.
+        last = end if period.get("open") else date.fromisoformat(str(period.get("end") or period["start"]))
         label = (period.get("label") or "").strip() or AWAY
+        if period.get("open"):
+            label = f"{label} since {first.month}/{first.day}, no return date given"
         found += [(day, "own", label) for day in _days(max(first, start), min(last, end))]
     return found
 
@@ -136,10 +200,10 @@ def non_working(view: Any, cfg: Any, person_id: str, start: date, end: date) -> 
     return [(day, ", ".join(found[day])) for day in sorted(found)]
 
 
-def off_on(view: Any, cfg: Any, person_id: str, day: date, name: str) -> str | None:
+def off_on(view: Any, cfg: Any, person_id: str, day: date, name: str, side: Any = EVERY_SIDE) -> str | None:
     """Words saying why a person is off on a day ("Sam's team is off on Thu 11/26 (Thanksgiving)", "Sam is away on Thu
     11/26 (vacation)"), or None when they work that day. `name` is how the person is named in the words."""
-    found = kinds(view, cfg, person_id, day, day)
+    found = kinds(view, cfg, person_id, day, day, side)
     if not found:
         return None
     when = f"{day.strftime('%a')} {day.month}/{day.day}"
@@ -167,6 +231,20 @@ def back_on(view: Any, cfg: Any, person_id: str, day: date) -> date | None:
         if later not in off and later.weekday() in week:
             return later
     return end + timedelta(days=1)
+
+
+def open_since(view: Any, person_id: str, day: date) -> date | None:
+    """The first day of the person's away period with no return date that covers `day`, or None. While one does, no
+    return day is known: `back_on` still gives a day to plan from, which is never a day to say they are back."""
+    person = view.get("person", person_id)
+    if person is None:
+        return None
+    firsts = [
+        date.fromisoformat(str(p["start"]))
+        for p in person.data.get("away") or []
+        if p.get("open") and date.fromisoformat(str(p["start"])) <= day
+    ]
+    return min(firsts, default=None)
 
 
 def week_days_off(view: Any, cfg: Any, person_id: str | None, start: date, end: date) -> list[tuple[date, str]]:

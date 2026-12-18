@@ -1,0 +1,37 @@
+id: complete-answer-mentioning-the-ticket-in-passing-closes
+title: A complete answer that only mentions the ticket in passing closes the question on its own words
+skills: [close-right-item, evidence]
+received: '2026-10-14'
+# The answer itself states the day; the ticket is context, not something the answer depends on. The question closes
+# and nothing is kept open.
+given:
+- kind: question
+  id: Q-90
+  fields:
+    kind: question
+    projects: [PRJ-1]
+    title: Which day does the print run start?
+    text: Which day does the print run start?
+    to: PER-1
+typed_on:
+  route: answered
+  kind: question
+  id: Q-90
+note: The print run starts Monday the 3rd, as noted on the ticket last week.
+summary_voice: true
+expect:
+- op: question.done
+  id: Q-90
+forbid:
+- op: question.keep_open
+- op: question.add
+allow:
+- fact
+stub_answer:
+  summary: Closed the question, since the answer gives the day.
+  ops:
+  - op: question.done
+    id: Q-90
+    answer: Monday the 3rd.
+    evidence:
+      quote: The print run starts Monday the 3rd

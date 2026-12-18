@@ -363,12 +363,27 @@ def sources_of_account(cfg: Any, sign_in: Any, address: str | None) -> list[str]
     ]
 
 
-def account_state(ws: Any, store: Any, source: Any, refused: bool = False) -> str | None:
+def account_state(
+    ws: Any, store: Any, source: Any, refused: bool = False, memo: dict[Any, str | None] | None = None
+) -> str | None:
     """Where the sign-in a watched source reads through stands for the account it reads as: `signed_in`, `expired` (it
     can't be renewed, or the service refused it, `refused`: the source's last read failed with its sign-in), or
     `signed_out` (the account was signed out, or never signed in). None for a source that signs in to nothing (a
     folder, a web address, a mailbox with its own password). A source that names no account reads the only one signed
-    in."""
+    in. `memo`, one per request, holds the answer for each connector and account, so a list of many sources reads each
+    account's sign-in once."""
+    key = (source.connector, source.account)
+    if memo is not None and key in memo:
+        state = memo[key]
+    else:
+        state = _account_state(ws, store, source)
+        if memo is not None:
+            memo[key] = state
+    return "expired" if state == "signed_in" and refused else state
+
+
+def _account_state(ws: Any, store: Any, source: Any) -> str | None:
+    """The account state of a source before a refused read is counted."""
     from engine import sign_in as flow
 
     plugin = source.connector.split("/", 1)[0] if "/" in source.connector else None
@@ -395,7 +410,7 @@ def account_state(ws: Any, store: Any, source: Any, refused: bool = False) -> st
         elif len(accounts) == 1:
             chosen = accounts[0]
         state = "signed_out" if chosen is None else flow.account_status(chosen)
-    return "expired" if state == "signed_in" and refused else state
+    return state
 
 
 def refused_accounts(store: Any, cfg: Any) -> set[str]:

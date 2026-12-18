@@ -10,7 +10,7 @@ import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
 // What went wrong on the way out (design 6.12, 7.7): one Today line for each act that failed ("Sign in to <account> again", or
-// the reason), that may or may not have gone out ("Check the Sent folder for the message to Ana", with It was sent and Send it
+// the reason), that may or may not have gone out ("Check the Sent folder for the message to Ana", with It went through and Send it
 // again) or whose yes no longer covers it ("Look again at the message to Ana: <what changed>"). Each starts with the verb and
 // opens the act in Waiting to go out.
 
@@ -72,37 +72,37 @@ test("a withdrawn sign-in says which account to sign in to again, in the channel
   expect(await rowOf("Sign in to Work mail again")).toBeInTheDocument();
 });
 
-test("an unsure act is a line with It was sent as its button and Send it again in its menu", async () => {
+test("an unsure act is a line with It went through as its button and Try it again in its menu", async () => {
   const user = userEvent.setup();
   show([actFixture({ status: "uncertain", why: ["lost_answer"] })]);
   const row = await rowOf("Check the Sent folder for the message to Ana Example");
-  expect(within(row).getByRole("button", { name: "It was sent" })).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "It went through" })).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: /More actions for/ }));
-  expect(await screen.findByRole("menuitem", { name: "Send it again" })).toBeInTheDocument();
+  expect(await screen.findByRole("menuitem", { name: "Try it again" })).toBeInTheDocument();
 });
 
-test("It was sent is the person's answer with Undo, and needs no confirm", async () => {
+test("It went through is the person's answer with Undo, and needs no confirm", async () => {
   const user = userEvent.setup();
   const { calls } = show([actFixture({ status: "uncertain" })], {
     "POST acts/XACT-1/settle": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-3" }),
     "POST changesets/CS-3/undo": () => ({}),
   });
   const row = await rowOf("Check the Sent folder for the message to Ana Example");
-  await user.click(within(row).getByRole("button", { name: "It was sent" }));
+  await user.click(within(row).getByRole("button", { name: "It went through" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST acts/XACT-1/settle")?.body).toEqual({ answer: "sent" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-3/undo")).toBe(true));
 });
 
-test("Send it again asks first, and sends again only when the person says so", async () => {
+test("Try it again asks first, and sends again only when the person says so", async () => {
   const user = userEvent.setup();
   const { calls } = show([actFixture({ status: "uncertain" })], {
     "POST acts/XACT-1/settle": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-4" }),
   });
   const row = await rowOf("Check the Sent folder for the message to Ana Example");
   await user.click(within(row).getByRole("button", { name: /More actions for/ }));
-  await user.click(await screen.findByRole("menuitem", { name: "Send it again" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Try it again" }));
   const dialog = await screen.findByRole("dialog", { name: "Send this message to Ana Example again?" });
   expect(calls.some((c) => c.route === "POST acts/XACT-1/settle")).toBe(false);
   await user.click(within(dialog).getByRole("button", { name: "Send" }));
@@ -125,8 +125,8 @@ test("the lines are counted in what needs the person, and the empty Today is not
 
 test("a failed or unsure act is at risk and a stale one is a decision", async () => {
   show([failed(), actFixture({ id: "XACT-2", status: "stale", why: ["content"] })]);
-  const risk = await screen.findByRole("region", { name: "At risk" });
-  expect(within(risk).getByText(/which didn't go out/)).toBeInTheDocument();
-  const decide = screen.getByRole("region", { name: "Decide" });
-  expect(within(decide).getByText(/Look again at the message to Ana Example/)).toBeInTheDocument();
+  const failedRow = (await screen.findByText(/which didn't go out/)).closest("li") as HTMLElement;
+  expect(within(failedRow).getByText("At risk")).toHaveAttribute("data-row-type", "risk");
+  const staleRow = screen.getByText(/Look again at the message to Ana Example/).closest("li") as HTMLElement;
+  expect(within(staleRow).getByText("Decide")).toHaveAttribute("data-row-type", "decide");
 });

@@ -572,7 +572,7 @@ def test_a_source_already_being_read_is_not_read_twice(tmp_path, monkeypatch):
         thread.start()
         assert inside.wait(timeout=10)
         second = watch.refresh(ws, store, cfg, "s", NOW)
-        assert second.outcome == "busy" and second.note == watch.ALREADY_READING and second.new == []
+        assert second.outcome == "busy" and second.note == watch.advice_sentence("sources.busy") and second.new == []
         assert not store.read().find("watch_run", {"source": "s"})  # the skipped read left no run behind
         release.set()
         thread.join(timeout=10)
@@ -614,11 +614,16 @@ def test_the_read_now_route_leaves_a_source_being_read_alone(tmp_path):
     lock = watch._read_lock(ws, "s")
     assert lock.acquire(blocking=False)
     try:
-        assert c.post(f"{api}/watch/s/read").status_code == 200
+        held = c.post(f"{api}/watch/s/read")
+        assert held.status_code == 200
+        assert held.json()["reading_now"] is True  # the answer says another read is under way
         assert c.get(f"{api}/watch").json()[0]["last"] is None  # nothing was read while it was held
+        assert c.get(f"{api}/watch").json()[0].get("reading_now") is None  # only the press says it
     finally:
         lock.release()
-    assert c.post(f"{api}/watch/s/read").status_code == 200
+    done = c.post(f"{api}/watch/s/read")
+    assert done.status_code == 200
+    assert not done.json().get("reading_now")
     assert c.get(f"{api}/watch").json()[0]["last"]["outcome"] == "ok"
 
 
@@ -700,7 +705,7 @@ def test_the_gap_factor_is_a_setting_and_a_good_read_ends_the_line(tmp_path):
         store.close()
 
 
-def test_no_network_and_a_turned_off_source_are_not_a_line_and_one_line_stands_in_for_the_question(tmp_path):
+def test_a_turned_off_source_is_not_a_line_and_one_line_stands_in_for_the_question(tmp_path):
     from engine.today_queue import queue
     from engine.watch import refresh
 
@@ -728,7 +733,9 @@ def test_no_network_and_a_turned_off_source_are_not_a_line_and_one_line_stands_i
         assert len(asked) == 1  # the question is filed, and Today shows the one line for that source instead of it
         now = NOW + timedelta(hours=3)
         lines = queue(ws, store, cfg, now)
-        assert [line.source for line in lines if line.kind == "source_unread"] == ["s"]
+        # No network for longer than the allowance is named too (offline, never "failing"); a turned off source isn't.
+        named = {line.source: line.problem_kind for line in lines if line.kind == "source_unread"}
+        assert named == {"away": "offline", "s": "auth"}
         assert not [line for line in lines if line.question == asked[0].id]
     finally:
         store.close()

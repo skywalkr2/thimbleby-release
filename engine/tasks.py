@@ -17,9 +17,10 @@ from engine.ops import ACT_OPS, KNOWLEDGE_OPS, OP_MODELS, PERSON_ONLY_OPS
 #: the person's own.
 OFFERED_TO_NOTES = frozenset({"glossary.add", "routing.add"})
 #: The ops only the person makes that reading notes is offered: filing an open question as already asked, which the
-#: applier accepts only when the input is the person's own note, and rewording a question whose answer the run is
-#: judging, which it accepts only for the run on that answer (`answer_effect.judging_answer`).
-PERSON_NOTE_OPS = frozenset({"question.mark_sent", "question.update"})
+#: applier accepts only when the input is the person's own note, and, for the run judging a person's answer to a
+#: question, rewording that question or saying why it stays open (`question.keep_open`), which it accepts only for the
+#: run on that answer (`answer_effect.judging_answer`).
+PERSON_NOTE_OPS = frozenset({"question.mark_sent", "question.update", "question.keep_open"})
 #: The outward act's one op reading notes and an ask are offered: drafting a message, for the person's own words only.
 #: The applier refuses it from any run whose input is not the person's own words (`act-from-outside`), and the draft
 #: waits for the person's yes like any other (design 6.12).
@@ -94,6 +95,7 @@ class TaskKind:
     all_or_nothing: bool = False  # the answer's ops apply together or not at all
     requires_ops: tuple[str, ...] = ()  # an answer must include at least one of these ops
     learning: str = "core"  # "own": the core's own learning steps don't run on this work (engine/learning.py)
+    needs_note: bool = False  # the person's own note is required to start it (the start control asks first)
     max_ops: int | None = None  # an answer may hold at most this many ops; more is refused as a whole
 
     @property
@@ -332,6 +334,26 @@ TASKS: dict[str, TaskKind] = {
         defaults={"max_output": 2000, "expected_output": 400},
         max_ops=1,
         requires_ops=("area.offer",),
+    ),
+    # The outward work the person asked for in a note on no side, drafted once they pick the side it is for
+    # (engine/side_needed.py): only the ops that make content for someone else, never filing again.
+    "side-draft": TaskKind(
+        name="side-draft",
+        ops=("act.draft", "question.add", "report.draft"),
+        prompt="side-draft",
+        playbook="side-draft",
+        label="Drafting for the side you picked",
+        defaults={"max_output": 3000, "expected_output": 600},
+    ),
+    # The message the assistant offered for a to-do made from outside text, drafted once the person says Create draft
+    # (engine/draft_offer.py): one message, to the person offered, and nothing else.
+    "offer-draft": TaskKind(
+        name="offer-draft",
+        ops=("act.draft",),
+        prompt="offer-draft",
+        playbook="offer-draft",
+        label="Drafting the message you asked for",
+        defaults={"max_output": 3000, "expected_output": 600},
     ),
     "follow-on": TaskKind(
         name="follow-on",

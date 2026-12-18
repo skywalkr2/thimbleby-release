@@ -52,6 +52,11 @@ elif mode == "crash":
     sys.exit(1)
 elif mode == "sleep":
     time.sleep(5)
+elif mode == "child":
+    import subprocess
+    kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open(sys.argv[2], "w").write(str(kid.pid))
+    time.sleep(60)
 elif mode == "env":
     print(json.dumps(sorted(os.environ)))
 elif mode == "packet-file":
@@ -254,6 +259,26 @@ def test_a_missing_program_and_a_slow_one_are_classified(agent_script):
     with pytest.raises(AiError) as late:
         CliAgentAdapter(slow).run(task(), "m")
     assert late.value.kind == "timeout"
+
+
+def _running(pid: int) -> bool:
+    """Whether a process is still running (a finished one not yet collected does not count)."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+def test_a_run_that_times_out_ends_every_process_the_program_started(agent_script, tmp_path):
+    pidfile = tmp_path / "child.pid"
+    slow = settings(agent_script, "child", str(pidfile)).model_copy(update={"timeout_seconds": 1})
+    with pytest.raises(AiError) as late:
+        CliAgentAdapter(slow).run(task(), "m")
+    assert late.value.kind == "timeout"
+    child = int(pidfile.read_text())
+    assert not _running(child), "the program's own child was left running after the timeout"
 
 
 @pytest.mark.parametrize(

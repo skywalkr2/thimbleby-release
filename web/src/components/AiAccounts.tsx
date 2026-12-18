@@ -10,9 +10,11 @@
 // (design 6.16), linking to the comparison grid; it shows only the short model name the person chose, never the model's own.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useAim } from "../lib/aim";
 import { api, ApiError, type S } from "../lib/api";
 import {
   accountName,
+  accountPriceWords,
   ago,
   isOwnService,
   knownTiers,
@@ -27,6 +29,7 @@ import {
   type Kind,
   type Shortfall,
 } from "../lib/ai-accounts";
+import { AccountRates } from "./AccountRates";
 import { useAccountCheck, setAccountCheck } from "../lib/account-checks";
 import { EVERYDAY, HARDER, modelsOf, planFor, useAccountActs, useConfirmAbove } from "../lib/ai-account-acts";
 import { day, monthDay, noReset, wallWhen } from "../lib/dates";
@@ -38,6 +41,7 @@ import { asReference } from "../lib/secret-ref";
 import { freshSettings, useFreshFingerprint } from "../lib/settings-save";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
+import { AgentBilling } from "../ui/AgentBilling";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Pill, type PillTone } from "../ui/Pill";
@@ -48,12 +52,14 @@ import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
 import { Skeleton } from "../ui/Skeleton";
 import { DialogFooter, ModalPanel, restoreFocus } from "./ModalPanel";
+import { useSignInGuard, type RemovalResult } from "./ConfirmRemove";
 import { RefreshedLines } from "./RefreshedLines";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { AccountCosts } from "./AiCosts";
 import styles from "./AiAccounts.module.css";
 import { DateField } from "../ui/DateField";
 import { FormField } from "../ui/FormField";
+import { ModelSelect } from "../ui/ModelSelect";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { Actions } from "../ui/Actions";
 
@@ -92,6 +98,8 @@ export function AiAccounts(props: {
 }) {
   const { t, tn } = useWords();
   const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts });
+  // A link that names an account (a paused one) takes the cursor to its row once the rows are drawn.
+  useAim();
   const failure = useLoadFailure(accounts);
   const endpoints = useQuery({ queryKey: ["ai-endpoints"], queryFn: api.endpoints });
   // What each model can do; a list that didn't load leaves the rows without it.
@@ -317,6 +325,7 @@ function AccountRow(props: {
   };
   const primaryButton = useRef<HTMLButtonElement>(null);
   const firstField = useRef<HTMLInputElement>(null);
+  const firstModel = useRef<HTMLButtonElement>(null);
 
   const role = roleOf(account);
   const backupFor = account.backup_for ?? [];
@@ -349,7 +358,7 @@ function AccountRow(props: {
     shown.current = { label: account.label || name, models: { ...account.models } };
     setRefreshed({ lines: [], time: "" });
     setMode(next);
-    restoreFocus(() => firstField.current);
+    restoreFocus(() => (next === "models" ? firstModel.current ?? firstField.current : firstField.current));
   };
   const close = () => {
     setMode(null);
@@ -402,13 +411,17 @@ function AccountRow(props: {
   };
 
   /** Saves a change and reads it back with Undo; a refusal is said on the row. Returns whether it was saved. */
-  const save = async (work: (fingerprint: string) => Promise<S["SettingsSaved"]>, message: string | (() => string), fromForm = false): Promise<boolean> => {
+  const save = async (work: (fingerprint: string) => Promise<S["SettingsSaved"]>, message: string | (() => string), fromForm = false, onRefused?: () => void): Promise<boolean> => {
     setBusy(true);
     setProblem("");
     try {
       await acts.save(work, message, fromForm ? await opened.current! : undefined);
       return true;
     } catch (err) {
+      if (onRefused && err instanceof ApiError && err.status === 428) {
+        onRefused();
+        return false;
+      }
       fail(err, fromForm);
       return false;
     } finally {
@@ -425,17 +438,31 @@ function AccountRow(props: {
   // Taking away the account the assistant's work runs on (with no backup to take over) stops that work, so it is asked first.
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const stopsWork = account.used_for.length > 0 && !heir;
-  const remove = () => (stopsWork ? setConfirmingRemove(true) : doRemove());
-  const doRemove = () =>
-    void save(
-      (fingerprint) => api.removeAccount(account.name, fingerprint, heir?.name),
-      () =>
-        !account.used_for.length
-          ? t("ai_accounts.removed", { name })
-          : heir
-            ? t("ai_accounts.removed_heir", { name, heir: accountName(heir, props.kindOf(heir), t) })
-            : t("ai_accounts.removed_nobody", { name }),
-    );
+  // When removing it deletes its saved key at once (no grace for Undo), it asks first and says the key is lost; a server
+  // that finds so at the moment of removal asks too (one guard shared with the sources).
+  const keyGoesAtOnce = !!account.removal_deletes_sign_in;
+  const signIn = useSignInGuard();
+  const attemptRemove = (yes: boolean) =>
+    new Promise<RemovalResult>((done) => {
+      void save(
+        (fingerprint) => api.removeAccount(account.name, fingerprint, heir?.name, yes),
+        () =>
+          !account.used_for.length
+            ? t("ai_accounts.removed", { name })
+            : heir
+              ? t("ai_accounts.removed_heir", { name, heir: accountName(heir, props.kindOf(heir), t) })
+              : t("ai_accounts.removed_nobody", { name }),
+        false,
+        () => done("refused"),
+      ).then(done);
+    });
+  const askWords = () => ({
+    title: t("ai_accounts.remove_title", { name }),
+    text: t(stopsWork ? "ai_accounts.remove_text_no_undo" : "ai_accounts.remove_only_text"),
+    go: t("ai_accounts.remove_go_key"),
+  });
+  const remove = () => (stopsWork ? setConfirmingRemove(true) : signIn.remove(attemptRemove, askWords(), keyGoesAtOnce));
+  const doRemove = () => signIn.remove(attemptRemove, askWords(), false, keyGoesAtOnce);
 
   const replaceKey = async () => {
     const pasted = key.trim();
@@ -632,6 +659,8 @@ function AccountRow(props: {
   const next = nextStep(state.kind);
   const now = new Date();
   const stateText = (() => {
+    // Between its save and its result an account is being checked, never "not tested yet".
+    if (running?.running && ["untested", "unconfirmed", "needs_check"].includes(state.kind)) return t("ai_step.checking");
     switch (state.kind) {
       case "missing":
         return account.key_where ? t("ai_accounts.key_missing", { where: account.key_where }) : t("ai_accounts.key_missing_plain");
@@ -640,15 +669,31 @@ function AccountRow(props: {
       case "failed":
         return workShape(state.tiers) === "both" ? t("ai_accounts.state.failed_all") : t("ai_accounts.state.failed", { work: workWords(state.tiers, t) });
       case "paused":
-        if (noReset(account.paused_until)) return t("ai_accounts.state.paused_credit");
+        if (noReset(account.paused_until)) return t(account.subscription ? "ai_accounts.state.paused_plan" : "ai_accounts.state.paused_credit");
         return t("ai_accounts.state.paused", { time: account.paused_until ? wallWhen(account.paused_until) : "" });
       case "ending":
         return t("ai_accounts.state.ending", { date: monthDay(account.credential_expires) });
       case "ready": {
         const when = ago(account.answered_at ?? "", now, t);
-        return (account.spent_today_usd ?? 0) > 0
-          ? t("ai_accounts.state.ready_cost", { ago: when, amount: money(account.spent_today_usd ?? 0) })
+        if ((account.spent_today_usd ?? 0) > 0) return t("ai_accounts.state.ready_cost", { ago: when, amount: money(account.spent_today_usd ?? 0) });
+        return (account.equivalent_today_usd ?? 0) > 0
+          ? t("ai_accounts.state.ready_estimate", { ago: when, amount: money(account.equivalent_today_usd ?? 0) })
           : t("ai_accounts.state.ready", { ago: when });
+      }
+      case "failing": {
+        const when = ago(account.readiness?.failure_at ?? "", now, t);
+        return workShape(state.tiers) === "both" || !state.tiers.length
+          ? t("ai_accounts.state.failing_all", { ago: when })
+          : t("ai_accounts.state.failing", { work: workWords(state.tiers, t), ago: when });
+      }
+      case "needs_check":
+        return t("ai_accounts.state.needs_check");
+      case "checked_since_failure":
+        return t("ai_accounts.state.checked_since_failure", { date: monthDay(account.checked_at) });
+      case "unconfirmed": {
+        const last = account.readiness?.last_success_at;
+        if (account.readiness?.network) return t("ai_accounts.state.unconfirmed_offline", { date: last ? monthDay(last) : "" });
+        return last ? t("ai_accounts.state.unconfirmed", { date: monthDay(last) }) : t("ai_accounts.state.untested");
       }
       case "checked":
         return state.tiers.length
@@ -665,16 +710,35 @@ function AccountRow(props: {
       : account.identity_unknown
         ? t("ai_accounts.identity.unknown", { reason: account.identity_unknown })
         : "";
-  const worry = ["missing", "no_key", "failed", "paused", "ending"].includes(state.kind);
+  const worry = ["missing", "no_key", "failed", "paused", "ending", "failing", "needs_check"].includes(state.kind);
   // The account's state is a dot and a word in its meta (an icon, an edge and a tint when it needs the person): an account that
   // can't work is a danger, one that is paused or ending a warning.
   const stateTone: StateTone = !worry ? (state.kind === "untested" ? "neutral" : "ok") : ["missing", "no_key", "failed"].includes(state.kind) ? "danger" : "warn";
 
-  const kindWords = !kind ? "" : kind.local ? t("ai_accounts.kind.local") : kind.needs_key ? t("ai_accounts.kind.paid") : kind.program ? t("ai_accounts.kind.app") : "";
+  // Where what it reads goes comes from the account's own address, never from its kind's name (design 6.16).
+  const pathWords =
+    !account.data_path
+      ? ""
+      : account.data_path === "local"
+        ? t("ai_accounts.path.local")
+        : account.data_path === "remote"
+          ? account.data_path_detail === "network"
+            ? t("ai_accounts.path.network")
+            : t("ai_accounts.path.service", { host: account.data_path_host ?? "" })
+          : t("ai_accounts.path.unknown");
+  const kindWords = !kind || kind.local ? "" : kind.needs_key ? t("ai_accounts.kind.paid") : kind.program ? t("ai_accounts.kind.app") : "";
   // What it does for the assistant, in a sentence: from its role and the kinds of work it takes.
   const covers = role === "work" ? t(`ai_accounts.does.${workShape(account.used_for) === "both" && account.splits_work ? "both_split" : workShape(account.used_for)}`) : role === "backup" ? t(`ai_accounts.backs.${workShape(backupFor)}`) : t("ai_accounts.does.none");
   const keyEnds = account.credential_expires && !account.key_ending ? t("ai_accounts.key_ends_quiet", { date: monthDay(account.credential_expires) }) : "";
-  const metaLine = [covers, isOwnService(kind) ? "" : kind?.name, kindWords, keyEnds].filter(Boolean).join(" · ");
+  // What it may see and whether its cost can be estimated: stated on the row for a saved, off or on account alike.
+  const takesWords =
+    account.content_levels === undefined
+      ? ""
+      : account.content_levels === null || account.content_levels.length === 0
+        ? t("ai_accounts.takes.every")
+        : t("ai_accounts.takes.some", { levels: account.content_levels.join(", ") });
+  const priceWords = accountPriceWords(account.price, t, money);
+  const metaLine = [covers, isOwnService(kind) ? "" : kind?.name, kindWords, pathWords, takesWords, priceWords, keyEnds].filter(Boolean).join(" · ");
   const pillTone: PillTone = role === "work" ? "need" : "neutral";
 
   const counts = props.skills ? skillCounts(props.skills.models) : null;
@@ -708,6 +772,19 @@ function AccountRow(props: {
     }
   };
 
+  // The models the account's service offers, read the way setup reads them, with the account's own saved key.
+  const listed = useQuery({
+    queryKey: ["account-models", account.name],
+    queryFn: () => api.aiModels({ endpoint: account.kind ?? "", account: account.name }),
+    enabled: mode === "models",
+    staleTime: 60_000,
+    retry: false,
+  });
+  const listedModels = listed.data?.models ?? [];
+  const listProblem = listed.isError ? (listed.error instanceof ApiError && listed.error.detail ? listed.error.detail : t("ai_accounts.models_unread")) : (listed.data?.problem ?? "");
+  // Typing a model's name is the fallback, with the reason: the list couldn't be read, or this account lists none.
+  const typeIt = !listed.isPending && (listed.isError || listedModels.length === 0);
+  const currentModels = Object.values(account.models);
   const modelLabel = (short: string) =>
     short === EVERYDAY ? t("ai_accounts.model_everyday") : short === HARDER ? t("ai_accounts.model_harder") : t("ai_accounts.model_other", { short });
   const modelsChanged = harder.trim() !== "" || Object.entries(models).some(([short, id]) => id.trim() !== (account.models[short] ?? ""));
@@ -824,6 +901,7 @@ function AccountRow(props: {
               {t("ai_check.checking", { work: workWords([running.running], t) })}
             </span>
           )}
+          <AccountRates price={account.price} />
           {role === "backup" && mains.length > 0 && !running?.running && (
             <span className={styles.meta} data-tone="ok">
               {t("ai_check.backs_up", { main: mains.map((m) => accountName(m, props.kindOf(m), t)).join(", ") })}
@@ -872,6 +950,24 @@ function AccountRow(props: {
         </div>
       )}
       {!props.compact && <AccountCosts account={account} local={props.local} />}
+      {account.adapter === "cli-agent" && (
+        <AgentBilling
+          id={`agent-billing-${account.name}`}
+          value={account.flat_rate ?? null}
+          disabled={busy}
+          onChange={(answer) =>
+            void save(
+              (fingerprint) =>
+                api.saveSettings({
+                  changes: answer === null ? {} : { [`ai.providers.${account.name}.flat_rate`]: answer },
+                  reset: answer === null ? [`ai.providers.${account.name}.flat_rate`] : [],
+                  fingerprint,
+                }),
+              t(answer === null ? "agent_billing.cleared" : answer ? "agent_billing.saved_subscription" : "agent_billing.saved_key", { name }),
+            )
+          }
+        />
+      )}
       <div className={styles.forms} hidden={!extras}>
         <RefreshedLines lines={refreshed.lines} time={refreshed.time} />
         {mode === "name" && (
@@ -960,31 +1056,71 @@ function AccountRow(props: {
             }}
           >
             <CheckboxGroup legend={t("ai_accounts.models_title", { name })}>
-              {Object.keys(models).map((short, i) => (
-                <FormField id={`${base}-model-${short}`} label={modelLabel(short)} key={short}>
-                  <input
-                    id={`${base}-model-${short}`}
-                    ref={i === 0 ? firstField : undefined}
-                    type="text"
-                    value={models[short]}
-                    autoComplete="off"
-                    list={kind?.model_examples?.length ? examplesId : undefined}
-                    onChange={(e) => setModels({ ...models, [short]: e.target.value })}
-                  />
-                </FormField>
-              ))}
-              {!(HARDER in account.models) && (
-                <FormField id={`${base}-model-new`} label={t("ai_accounts.model_add_harder")}>
-                  <input
-                    id={`${base}-model-new`}
-                    type="text"
-                    value={harder}
-                    autoComplete="off"
-                    list={kind?.model_examples?.length ? examplesId : undefined}
-                    onChange={(e) => setHarder(e.target.value)}
-                  />
-                </FormField>
+              {!typeIt && listed.data?.examples_only && <p className="hint">{t("ai_accounts.models_examples")}</p>}
+              {typeIt && (
+                <div role="status">
+                  <p className="hint">{listProblem || t("ai_accounts.models_not_listed")}</p>
+                  <p className="hint">{t("ai_accounts.models_type_it")}</p>
+                  {listed.isError || listProblem ? (
+                    <Button variant="quiet" disabled={listed.isFetching} onClick={() => void listed.refetch()}>
+                      {t("ai_accounts.models_retry")}
+                    </Button>
+                  ) : null}
+                </div>
               )}
+              {Object.keys(models).map((short, i) =>
+                typeIt ? (
+                  <FormField id={`${base}-model-${short}`} label={modelLabel(short)} key={short}>
+                    <input
+                      id={`${base}-model-${short}`}
+                      ref={i === 0 ? firstField : undefined}
+                      type="text"
+                      value={models[short]}
+                      autoComplete="off"
+                      list={kind?.model_examples?.length ? examplesId : undefined}
+                      onChange={(e) => setModels({ ...models, [short]: e.target.value })}
+                    />
+                  </FormField>
+                ) : (
+                  <ModelSelect
+                    key={short}
+                    id={`${base}-model-${short}`}
+                    ref={i === 0 ? firstModel : undefined}
+                    label={modelLabel(short)}
+                    value={models[short]}
+                    models={listedModels}
+                    keep={currentModels}
+                    disabled={listed.isPending}
+                    pickLabel={t("welcome.ai.model_pick")}
+                    onChange={(id) => setModels({ ...models, [short]: id })}
+                  />
+                ),
+              )}
+              {!(HARDER in account.models) &&
+                (typeIt ? (
+                  <FormField id={`${base}-model-new`} label={t("ai_accounts.model_add_harder")}>
+                    <input
+                      id={`${base}-model-new`}
+                      type="text"
+                      value={harder}
+                      autoComplete="off"
+                      list={kind?.model_examples?.length ? examplesId : undefined}
+                      onChange={(e) => setHarder(e.target.value)}
+                    />
+                  </FormField>
+                ) : (
+                  <ModelSelect
+                    id={`${base}-model-new`}
+                    label={t("ai_accounts.model_add_harder")}
+                    value={harder}
+                    models={listedModels}
+                    keep={currentModels}
+                    disabled={listed.isPending}
+                    pickLabel={t("welcome.ai.model_pick")}
+                    sameLabel={t("welcome.ai.model_same")}
+                    onChange={setHarder}
+                  />
+                ))}
               {offersHarderBackup && (
                 <label className="check-line">
                   <input type="checkbox" checked={moveHarder} onChange={(e) => setMoveHarder(e.target.checked)} />
@@ -1056,9 +1192,9 @@ function AccountRow(props: {
     {confirmingRemove && (
       <ModalPanel titleId={`${base}-remove`} onClose={() => setConfirmingRemove(false)}>
         <h2 id={`${base}-remove`}>{t("ai_accounts.remove_title", { name })}</h2>
-        <p>{t("ai_accounts.remove_text")}</p>
+        <p>{t(keyGoesAtOnce ? "ai_accounts.remove_text_no_undo" : "ai_accounts.remove_text")}</p>
         <DialogFooter>
-          <Button variant="quiet" onClick={() => setConfirmingRemove(false)}>
+          <Button variant="quiet" autoFocus onClick={() => setConfirmingRemove(false)}>
             {t("action.cancel")}
           </Button>
           <Button
@@ -1068,11 +1204,12 @@ function AccountRow(props: {
               doRemove();
             }}
           >
-            {t("ai_accounts.remove_go")}
+            {t(keyGoesAtOnce ? "ai_accounts.remove_go_key" : "ai_accounts.remove_go")}
           </Button>
         </DialogFooter>
       </ModalPanel>
     )}
+    {signIn.dialog}
     </>
   );
 }

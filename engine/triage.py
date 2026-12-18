@@ -118,7 +118,7 @@ def automated_code_mail(change: dict[str, Any], params: dict[str, Any]) -> str |
         return None
     text = f"{change.get('title') or ''}\n{change.get('now') or ''}".lower()
     if any(str(w).strip().lower() in text for w in params.get("words", []) if str(w).strip()):
-        return "it is an automated notice, such as a one-time code or a sign-in alert"
+        return "it is an automated notice, such as a one-time code"
     return None
 
 
@@ -137,21 +137,43 @@ SALES_CATEGORIES = ("promotions", "social", "forums")
 NOTICE_CATEGORY = "updates"
 
 
+def _automated_bulk(change: dict[str, Any], params: dict[str, Any]) -> bool:
+    """Bulk mail from an automated sender or in the mail service's updates category, not in a sales category."""
+    if _message(change).get("bulk") is not True:
+        return False
+    seen = {str(c).strip().lower() for c in _message(change).get("categories") or []}
+    if seen & set(SALES_CATEGORIES):
+        return False
+    local = sender_address(change).partition("@")[0]
+    if local and any(local.startswith(str(w).strip().lower()) for w in params.get("senders", []) if str(w).strip()):
+        return True
+    return NOTICE_CATEGORY in seen
+
+
+def security_notice_to_look_at(change: dict[str, Any], params: dict[str, Any]) -> str | None:
+    """An automated bulk notice whose subject holds one of the `keep_words` (a security or account notice): from the
+    header alone it may ask for an action or report a change, so rules-only sorting sets nothing of it aside."""
+    subject = str(change.get("title") or "").lower()
+    if _automated_bulk(change, params) and any(
+        str(w).strip().lower() in subject for w in params.get("keep_words", []) if str(w).strip()
+    ):
+        return "it may ask you to do something or report a change to your account"
+    return None
+
+
 def automated_bulk_notice(change: dict[str, Any], params: dict[str, Any]) -> str | None:
     """Mail that is bulk but is an automated notice rather than sales: the sender's address starts with one of the
     `senders` words (no-reply, notifications and the like), or the mail service files it under its updates category.
-    Mail the service files under promotions, social or forums stays sales. Not bulk, nothing here."""
-    if _message(change).get("bulk") is not True:
+    Mail the service files under promotions, social or forums stays sales, and a security or account notice
+    (`security_notice_to_look_at`) is never one. Not bulk, nothing here."""
+    if security_notice_to_look_at(change, params):
         return None
-    seen = {str(c).strip().lower() for c in _message(change).get("categories") or []}
-    if seen & set(SALES_CATEGORIES):
+    if not _automated_bulk(change, params):
         return None
     local = sender_address(change).partition("@")[0]
     if local and any(local.startswith(str(w).strip().lower()) for w in params.get("senders", []) if str(w).strip()):
         return "it is an automated notice, not a sales mailing"
-    if NOTICE_CATEGORY in seen:
-        return f"your mail service files it under {NOTICE_CATEGORY}"
-    return None
+    return f"your mail service files it under {NOTICE_CATEGORY}"
 
 
 def addressed_to_one(change: dict[str, Any]) -> bool:
@@ -291,7 +313,7 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
         return None, kept, False
     auto = cfg.watch.automated_mail
     if cfg.watch.set_aside_defaults and auto.set_aside:
-        reason = automated_code_mail(change, {"senders": auto.senders, "words": auto.words})
+        reason = automated_code_mail(change, {"senders": auto.senders, "words": auto.routine_words})
         if reason:
             return {"rule": "Automated notices", "reason": reason, "section": "notices"}, kept, False
     if kind_of_change(cfg.watch.mail_kinds, change):
@@ -300,8 +322,10 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
         return None, True, False
     if not cfg.watch.set_aside_defaults:
         return None, kept, False
+    if auto.set_aside and security_notice_to_look_at(change, {"senders": auto.senders, "keep_words": auto.keep_words}):
+        return None, kept, False  # nothing built in sets it aside, "Bulk mail" included
     if cfg.watch.set_aside_defaults and auto.set_aside:
-        reason = automated_bulk_notice(change, {"senders": auto.senders})
+        reason = automated_bulk_notice(change, {"senders": auto.senders, "keep_words": auto.keep_words})
         if reason and addressed_to_one(change):
             # A notice written to the person alone (a new subscriber, a reply to their post) is information for them:
             # nothing here sets it aside, and the assistant's sorting or its run places it. A notice to a list is

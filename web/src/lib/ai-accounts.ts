@@ -147,7 +147,19 @@ export function ago(iso: string, now: Date, t: T): string {
   return t("ai_accounts.ago.days", { n: Math.round(hours / 24) });
 }
 
-export type StateKind = "no_key" | "missing" | "failed" | "paused" | "ending" | "ready" | "checked" | "untested";
+export type StateKind =
+  | "no_key"
+  | "missing"
+  | "failed"
+  | "paused"
+  | "ending"
+  | "failing"
+  | "needs_check"
+  | "checked_since_failure"
+  | "unconfirmed"
+  | "ready"
+  | "checked"
+  | "untested";
 
 /** The worst state of the account, which is the one its row shows, and which tiers it concerns. */
 export function stateOf(account: Account, kind: Kind | undefined, allTiers: string[]): { kind: StateKind; tiers: string[] } {
@@ -157,7 +169,24 @@ export function stateOf(account: Account, kind: Kind | undefined, allTiers: stri
   if (failed.length) return { kind: "failed", tiers: [...failed].sort(byTier) };
   if (account.paused_until) return { kind: "paused", tiers: [] };
   if (account.key_ending) return { kind: "ending", tiers: [] };
-  if (account.answered_at) return { kind: "ready", tiers: [] };
+  // The server's readiness decides the rest when it is there: a success long ago is history, a later failure or changed
+  // settings outrank it, and a check never hides a failure that came after the last success.
+  const readiness = account.readiness;
+  switch (readiness?.state) {
+    case "failing":
+      return { kind: "failing", tiers: [...(readiness.failing_for ?? [])].sort(byTier) };
+    case "needs_check":
+      return { kind: "needs_check", tiers: [] };
+    case "checked_since_failure":
+      return { kind: "checked_since_failure", tiers: [] };
+    case "unconfirmed":
+      return { kind: "unconfirmed", tiers: [] };
+    case "ready":
+      if (readiness.recent && account.answered_at) return { kind: "ready", tiers: [] };
+      break;
+    case undefined:
+      if (account.answered_at) return { kind: "ready", tiers: [] };
+  }
   const checked = account.checked_for ?? [];
   if (checked.length) return { kind: "checked", tiers: allTiers.every((x) => checked.includes(x)) ? [] : [...checked].sort(byTier) };
   return { kind: "untested", tiers: [] };
@@ -183,4 +212,15 @@ export function nextStep(state: StateKind): { step: Next; primary: boolean } {
       // An account is tested when it is added, so a row never waits for a Test button; testing again is in its menu.
       return { step: null, primary: false };
   }
+}
+
+/** The one statement of an account's price, in words: a price with its unit, "Included" where the account establishes it, or
+ *  "Price unknown". It comes from the account's own price sources, never from a check or a sign-in. Empty until known. */
+export function accountPriceWords(price: S["AiAccountView"]["price"], t: (key: string, vars?: Record<string, string | number>) => string, money: (usd: number) => string): string {
+  if (!price) return "";
+  if (price.kind === "included") return t("ai_price.included");
+  if (price.kind === "unknown") return t("ai_price.unknown");
+  const [only] = price.uses ?? [];
+  if (price.varies || !only) return t("ai_price.varies");
+  return t("ai_price.priced", { read: money(only.input_per_million), write: money(only.output_per_million) });
 }

@@ -21,7 +21,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine import agenda as agenda_module
-from engine import areas, entry_rules, own_repeats
+from engine import areas, entry_rules, own_repeats, provenance
 from engine.meeting_guests import Guest, guests, window, with_others
 from engine.names import PacketPeople, People
 from engine.people_memory import Item, Touch, action_item, last_in_touch, open_with
@@ -96,6 +96,50 @@ class Prep:
     guide: list[Guide] = field(default_factory=list)
     #: Nothing is on the agenda of an entry the person added.
     no_agenda: bool = False
+    #: What is known about the entry and what is not (confirmed time, agenda, availability).
+    known: Known | None = None
+
+
+@dataclass(frozen=True)
+class Known:
+    """What the page can state as fact and what it cannot. `time` says where the entry's time stands: `checked` (read
+    from a connected source, as of its last successful check `checked_at`, with that `source`'s label and its
+    `source_status`, which can be a wait or a failure since), `yours` (the person's own entry) or `unchecked` (its
+    source was never read). `agenda` is `known` when something is on it and `unknown` when nothing says;
+    `availability` is `nobody` with no one else on it, `known` when everyone has answered and `unknown` when someone
+    has not. The commitments and who is coming are facts as last checked; the outline and the note are suggestions."""
+
+    time: str
+    checked_at: str | None
+    source: str | None
+    source_status: str | None
+    agenda: str
+    availability: str
+
+
+def _known(store: Any, cfg: Any, view: Any, entry: Any, coming: list[Guest], now: datetime) -> Known:
+    from engine import acquisition, brief_coverage
+
+    here = zone(cfg)
+    data = entry.data
+    source = next((s for s in cfg.watch.sources if s.id == data.get("source")), None)
+    label = status = checked = None
+    if source is not None:
+        progress = acquisition.source_progress(store, cfg, source, now)
+        label, status = progress.label, brief_coverage.status_of(progress)[0]
+        checked = progress.last_read_at
+        when = "checked" if checked else "unchecked"
+    else:
+        when = "yours" if hand_made(data) else "unchecked"
+    answered = [g for g in coming if (g.response or "").strip().casefold() not in ("", "needs_action", "none")]
+    return Known(
+        when,
+        datetime.fromisoformat(str(checked)).isoformat() if checked else None,
+        label,
+        status,
+        "known" if agenda_module.for_entry(view, entry, now.astimezone(here).date(), here) else "unknown",
+        "nobody" if not coming else ("known" if len(answered) == len(coming) else "unknown"),
+    )
 
 
 @dataclass(frozen=True)
@@ -352,6 +396,7 @@ def prep(
         since_last=changed,
         guide=_guide(role, found) if hand_made(entry.data) else [],
         no_agenda=hand_made(entry.data) and not agenda_module.for_entry(view, entry, today, here),
+        known=_known(store, cfg, view, entry, coming, now),
     )
 
 
@@ -659,6 +704,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     # that is filed under another area is left out, like everything else a draft about an area draws on.
     reach = areas.reach(store.read(), [found.data.get("project")])
     hide = areas.outside(reach)
+    if (scope := provenance.current()) is not None:
+        hide = areas.either(hide, scope.hides)
     shown = facts(store, cfg, found.id, moment, hide)
     kept = current(store.read(), "event", found.id, "prep")
     kept_text = read_text(store, kept.data["sha256"]) if kept is not None else ""

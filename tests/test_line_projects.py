@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from engine.storage import Store, WriteContext
-from engine.today_queue import queue
+from engine.today_queue import queue, routine_queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
 
@@ -48,7 +48,7 @@ def projects(store) -> list[str]:
 
 def lines(env, kind):
     ws, cfg, store = env
-    return [x for x in queue(ws, store, cfg, NOW) if x.kind == kind]
+    return [x for x in [*queue(ws, store, cfg, NOW), *routine_queue(ws, store, cfg, NOW)] if x.kind == kind]
 
 
 def a_review(store, *, project=None, op_projects=()):

@@ -3,10 +3,11 @@
 Files whose names differ only by version marks (v3, v3_1, v2.0), dates (2026-10-21, 20261021) and the configured words
 (FOR REVIEW, DRAFT, FINAL) are one family within the same top folder; an archive folder doesn't make a new family. The
 current copy is the highest version, then the latest date in the name, among the family's files outside an archive
-folder. When the versions and dates tie, or one says a copy is newer and the other says another is, nothing is closed
-as older and the person is asked once; the modified time decides only when the person gave no answer, because a sync,
-a restore or a copy changes it. A bare number of three or more digits is an id, never a version, so two documents that
-differ only by an id stay apart.
+folder. Copies are compared only by the version or date both carry: a copy is current only when it outranks every other
+one that way. When the marks tie, only one copy carries a mark, or one says a copy is newer and the other says another
+is, nothing is closed as older and the person is asked once (never again once set aside). The modified time never
+orders copies, because a sync, a restore or a copy changes it. A bare number of three or more digits is an id, never a
+version, so two documents that differ only by an id stay apart.
 
 The person's own choices (design 6.2) are read from the settings: files said to be one document join their families
 (`same_document`), a file said not to belong to its name's family stands alone (`not_same`), and a copy said to be the
@@ -50,8 +51,8 @@ class Listed:
 
 @dataclass(frozen=True)
 class Copy:
-    """One file: its key (path inside the watched folder), family, rank marks (version, date, modified time), whether
-    it sits in an archive, and the hash of its text (empty when not known)."""
+    """One file: its key (path inside the watched folder), family, rank marks (version, date, modified time; the last is
+    never ranked), whether it sits in an archive, and the hash of its text (empty when not known)."""
 
     key: str
     title: str
@@ -119,46 +120,45 @@ class Decision:
     why: str = ""
 
 
-def decide(copies: Iterable[Copy], pinned: Collection[str] = (), by_time: bool = False) -> Decision:
-    """The current copy of a family: a copy the person named, else the highest version, then the latest date in the
-    name. The versions tying with the dates (or the dates saying another copy is newer than the version does) leaves
-    it unclear. With `by_time`, an unclear family falls back to the modified time among the copies in question."""
+def _order(a: Copy, b: Copy) -> str:
+    """How two copies compare by the marks both carry: "a" or "b" when one is newer, "tie" when the marks they share
+    are equal or they share none, "disagree" when the version says one is newer and the date says the other is.
+    A mark only one of them carries is not compared, and the modified time is never read."""
+    by_version = by_date = 0
+    if a.rank[0] and b.rank[0] and a.rank[0] != b.rank[0]:
+        by_version = 1 if a.rank[0] > b.rank[0] else -1
+    if a.rank[1] and b.rank[1] and a.rank[1] != b.rank[1]:
+        by_date = 1 if a.rank[1] > b.rank[1] else -1
+    if by_version and by_date and by_version != by_date:
+        return "disagree"
+    decided = by_version or by_date
+    return "a" if decided > 0 else "b" if decided < 0 else "tie"
+
+
+def outranks(newer: Copy, other: Copy) -> bool:
+    """Whether the marks both carry say `newer` is the later copy of the two."""
+    return _order(newer, other) == "a"
+
+
+def decide(copies: Iterable[Copy], pinned: Collection[str] = ()) -> Decision:
+    """The current copy of a family: a copy the person named, else the one copy that outranks every other eligible
+    copy by the version or date both carry. Anything else (a tie, a mark only one copy carries, a version and a date
+    that disagree) leaves it unclear, with every copy no other outranks in question. The modified time never orders
+    copies."""
     live = [c for c in copies if not c.archived]
     if not live:
         return Decision(None)
     named = [c for c in live if c.named_in(pinned)]
     if named:
-        return Decision(max(named, key=lambda c: (c.rank, c.key)))
+        return Decision(max(named, key=lambda c: (c.rank[:2], c.key)))
     if len(live) == 1:
         return Decision(live[0])
-    best = max(c.rank[0] for c in live)
-    top = [c for c in live if c.rank[0] == best]
-    latest = max(c.rank[1] for c in top)
-    top = [c for c in top if c.rank[1] == latest]
-    unclear: tuple[Copy, ...] = ()
-    why = ""
-    if len(top) > 1:
-        unclear, why = tuple(sorted(top, key=lambda c: c.key)), "tie"
-    else:
-        winner = top[0]
-        later = [
-            c
-            for c in live
-            if c.key != winner.key
-            and c.rank[0]
-            and winner.rank[0]
-            and c.rank[0] < winner.rank[0]
-            and c.rank[1]
-            and winner.rank[1]
-            and c.rank[1] > winner.rank[1]
-        ]
-        if later:
-            unclear, why = tuple(sorted([winner, *later], key=lambda c: c.key)), "disagree"
-    if not unclear:
-        return Decision(top[0])
-    if by_time:
-        return Decision(max(unclear, key=lambda c: (c.rank[2], c.key)))
-    return Decision(None, unclear, why)
+    for c in live:
+        if all(outranks(c, o) for o in live if o.key != c.key):
+            return Decision(c)
+    open_ = [c for c in live if not any(outranks(o, c) for o in live if o.key != c.key)] or live
+    disagree = any(_order(a, b) == "disagree" for a in open_ for b in open_ if a.key < b.key)
+    return Decision(None, tuple(sorted(open_, key=lambda c: c.key)), "disagree" if disagree else "tie")
 
 
 def current_of(copies: Iterable[Copy]) -> Copy | None:
@@ -167,9 +167,9 @@ def current_of(copies: Iterable[Copy]) -> Copy | None:
 
 
 def replaced_by(copies: Iterable[Copy], current: Copy) -> Copy | None:
-    """The copy the current one replaces: the best-ranked other copy of the family."""
+    """The copy the current one replaces: the best-marked other copy of the family, one outside an archive first."""
     others = [c for c in copies if c.key != current.key]
-    return max(others, key=lambda c: (not c.archived, c.rank, c.key)) if others else None
+    return max(others, key=lambda c: (not c.archived, c.rank[:2], c.key)) if others else None
 
 
 def family_id(family: tuple[str, str]) -> str:
@@ -205,9 +205,9 @@ def choices_of(settings: Any, source: str | None, followed: Mapping[str, str] | 
 
 class Families:
     """The files a read found, grouped into families. `source` names the watched folder, so the person's choices for
-    it apply; `give_up` holds the families whose question the person set aside, which fall back to the modified time;
-    with `ask` false there is nobody to ask, so every unclear family does. Each item has a `key`, a `changed_at` and,
-    when known, a `digest` (the hash of its text); `followed` maps the hash a choice names to the file's hash now."""
+    it apply. A family the marks can't decide stays unclear whether or not anyone can be asked. Each item has a `key`,
+    a `changed_at` and, when known, a `digest` (the hash of its text); `followed` maps the hash a choice names to the
+    file's hash now."""
 
     def __init__(
         self,
@@ -215,8 +215,6 @@ class Families:
         settings: Any,
         source: str | None = None,
         *,
-        give_up: Collection[str] = (),
-        ask: bool = True,
         followed: Mapping[str, str] | None = None,
     ) -> None:
         self._settings = settings
@@ -231,8 +229,6 @@ class Families:
         self._joined = self._join()
         self.copies = [self._place(c) for c in raw]
         self.by_key = {c.key: c for c in self.copies}
-        self._give_up = frozenset(give_up)
-        self._ask = ask
 
     def _join(self) -> dict[tuple[str, str], tuple[str, str]]:
         """The family each name's family joins, from the files the person said are one document."""
@@ -282,9 +278,7 @@ class Families:
 
     def decision(self, key: str, modified: str | None = None) -> Decision:
         """Which copy of the file's family is current, or why that can't be told."""
-        mine = self._copy(key, modified)
-        by_time = not self._ask or family_id(mine.family) in self._give_up
-        return decide(self.family(key, modified), self.choices.current, by_time)
+        return decide(self.family(key, modified), self.choices.current)
 
     def unclear(self, key: str) -> tuple[str, tuple[Copy, ...], str] | None:
         """For a file whose family's current copy can't be told: (the family's id, the copies in question, why)."""
@@ -298,7 +292,7 @@ class Families:
         mine = self._copy(key, modified)
         found = self.decision(key, modified)
         current = found.current
-        if current is not None and current.key != key and (not gone or mine.rank < current.rank):
+        if current is not None and current.key != key and (not gone or outranks(current, mine)):
             return f"an older version; the current one is {current.title}"
         if current is None and mine.archived and not gone:
             return "an older version, kept in an archive folder"

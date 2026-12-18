@@ -226,11 +226,32 @@ def test_the_projects_knows_page_carries_the_reading_line(tmp_path):
         assert found["reading"] == {
             "state": "local",
             "levels": ["private"],
-            "readers": [{"account": "localbox", "name": "localbox", "leaves": False}],
+            "readers": [{"account": "localbox", "name": "localbox", "leaves": False, "unknown": False}],
             "choices": [
-                {"account": "stub", "name": "Stand-in account", "reads": False, "leaves": True, "locked": None},
-                {"account": "localbox", "name": "localbox", "reads": True, "leaves": False, "locked": None},
-                {"account": "hosted", "name": "hosted", "reads": False, "leaves": True, "locked": None},
+                {
+                    "account": "stub",
+                    "name": "Stand-in account",
+                    "reads": False,
+                    "leaves": True,
+                    "locked": None,
+                    "unknown": True,
+                },
+                {
+                    "account": "localbox",
+                    "name": "localbox",
+                    "reads": True,
+                    "leaves": False,
+                    "locked": None,
+                    "unknown": False,
+                },
+                {
+                    "account": "hosted",
+                    "name": "hosted",
+                    "reads": False,
+                    "leaves": True,
+                    "locked": None,
+                    "unknown": False,
+                },
             ],
         }
         assert all(u["field"] != "target" for u in found["unknown"] if u["kind"] == "field")
@@ -437,3 +458,151 @@ def test_a_word_is_matched_by_its_stem_but_shown_as_the_whole_word_the_items_wro
     for text in ("File the copies", "Check the copies", "Send the copies", "Count the copies"):
         _item(store, cfg, "action", text)
     assert {w for c in areas.narrowed(store.read(), cfg) for w in c.shared} == {"copies", "swatches"}
+
+
+def test_a_private_network_account_and_an_unknown_program_both_count_as_leaving(tmp_path):
+    from engine.config.schema import ProviderSettings
+
+    ws, cfg = _with_accounts(tmp_path)
+    store = Store(ws.db_path)
+    try:
+        cfg.ai.providers["lan"] = ProviderSettings(
+            adapter=cfg.ai.providers["localbox"].adapter,
+            base_url="http://192.168.1.20:8000/v1",
+            models={"default": "m"},
+            allowed_data=["open", "internal", "restricted"],
+            content_levels=["private"],
+        )
+        cfg.ai.providers["prog"] = ProviderSettings(
+            adapter=cfg.ai.providers["stub"].adapter,
+            models={"default": "m"},
+            allowed_data=["open", "internal", "restricted"],
+            content_levels=["private"],
+        )
+        cfg.ai.tiers["routine"].fallback = ["lan/default", "prog/default"]
+        private = make(store, "project", name="Health", area=True, parent=personal_of(cfg), content_levels=["private"])
+        found = areas.reading(store.read(), cfg, private)
+        by = {r.account: r.leaves for r in found.readers}
+        assert by["localbox"] is False
+        assert by["lan"] is True and by["prog"] is True
+        assert found.state == "away"
+    finally:
+        store.close()
+
+
+def test_an_account_whose_path_is_unknown_still_counts_as_leaving_and_is_marked_may_send(tmp_path):
+    """Where the path is unknown the words say "may send", and the privacy guard is kept: such an account still counts
+    as leaving for every check."""
+    from engine import area_readers
+    from engine.config.schema import ProviderSettings
+
+    ws, cfg = _with_accounts(tmp_path)
+    store = Store(ws.db_path)
+    try:
+        cfg.ai.providers["prog"] = ProviderSettings(
+            adapter=cfg.ai.providers["stub"].adapter,
+            models={"default": "m"},
+            allowed_data=["open", "internal", "restricted"],
+            content_levels=["private"],
+        )
+        cfg.ai.tiers["routine"].fallback = ["prog/default"]
+        private = make(store, "project", name="Health", area=True, parent=personal_of(cfg), content_levels=["private"])
+        readers = {r.account: r for r in areas.reading(store.read(), cfg, private).readers}
+        assert readers["prog"].leaves is True and readers["prog"].unknown is True
+        assert readers["localbox"].leaves is False and readers["localbox"].unknown is False
+        choices = {c.account: c for c in area_readers.choices(store.read(), cfg, private)}
+        assert choices["prog"].leaves is True and choices["prog"].unknown is True
+    finally:
+        store.close()
+
+
+def _offers_one_by_one(view, cfg):
+    """`areas.offers` as it was before it worked out the person's own items once: anew for every offer."""
+    from engine import sides
+
+    personal = sides.personal_project(view, cfg)
+    names = {str(p.data["name"]).strip().lower() for p in view.list("project")}
+    out = []
+    for record in sorted(view.list("area_offer"), key=lambda r: r.id):
+        d = record.data
+        if d["status"] != "offered" or d["name"].strip().lower() in names:
+            continue
+        here = {i[1]: i for i in areas._own_items(view, cfg, personal)}
+        standing = tuple(here[i["id"]] for i in d["items"] if i["id"] in here and here[i["id"]][0] == i["kind"])
+        if len(standing) >= 2:
+            out.append(areas.Offer(record.id, d["name"], d["why"], standing))
+    return out
+
+
+def _many_offers(store, cfg):
+    """Offers of every sort: several that stand, one named like a project, one kept, one whose items moved away until
+    one is left, and one with an item finished and another replaced by a newer fact."""
+    health = tree(store, cfg)["health"]
+    items = _four_dentist_items(store, cfg)
+    for n in range(12):
+        offer_for(store, items, name=f"Dentist {n}")
+    offer_for(store, items, name="Garden")  # already a project's name: not shown
+    kept = offer_for(store, items, name="Kept one")
+    with store.transaction() as tx:
+        cur = tx.get("area_offer", kept)
+        tx.update("area_offer", kept, {"status": "kept"}, _TEST, read_version=cur.version)
+    few = [_item(store, cfg, "action", f"Call the plumber, part {n}") for n in range(3)]
+    offer_for(store, few, name="Plumbing")
+    for gone in few[:2]:
+        with store.transaction() as tx:
+            cur = tx.get("action", gone)
+            tx.update("action", gone, {"project": health}, _TEST, read_version=cur.version)
+    mixed = [_item(store, cfg, "action", f"Renew the passport, step {n}") for n in range(3)]
+    old_fact = _item(store, cfg, "fact", "The passport office opens at nine")
+    offer_for(store, [*mixed, old_fact], name="Passport")
+    with store.transaction() as tx:
+        cur = tx.get("action", mixed[0])
+        tx.update("action", mixed[0], {"status": "done"}, _TEST, read_version=cur.version)
+    made_by_the_assistant(
+        store, "fact", text="The passport office opens at ten", project=personal_of(cfg), supersedes=old_fact
+    )
+
+
+def test_offers_work_out_the_persons_own_items_once_however_many_offers_wait_and_show_the_same(env, monkeypatch):
+    _, cfg, store = env
+    built = []
+    real = areas._own_items
+    monkeypatch.setattr(areas, "_own_items", lambda *a: built.append(1) or real(*a))
+    # No offer waits: the items are never worked out.
+    offer_for(store, _four_dentist_items(store, cfg), name="Garden")
+    tree(store, cfg)
+    assert areas.offers(store.read(), cfg) == []
+    assert built == []
+    _many_offers(store, cfg)
+    view = store.read()
+    expected = _offers_one_by_one(view, cfg)
+    built.clear()
+    shown = areas.offers(view, cfg)
+    assert len(built) == 1
+    assert shown == expected  # every offer, in order, with the same items standing and the same left out
+    names = [o.name for o in shown]
+    assert sorted(n for n in names if n.startswith("Dentist")) == sorted(f"Dentist {n}" for n in range(12))
+    assert "Garden" not in names and "Kept one" not in names and "Plumbing" not in names
+    passport = next(o for o in shown if o.name == "Passport")
+    assert [i[3] for i in passport.items] == [f"Renew the passport, step {n}" for n in (1, 2)]
+
+
+def test_each_fact_is_parsed_once_however_many_offers_wait(env, monkeypatch):
+    _, cfg, store = env
+    import engine.storage.store as store_module
+
+    items = _four_dentist_items(store, cfg)
+    offer_for(store, items, name="Dentist")
+    parsed = []
+    real = store_module._stored
+    monkeypatch.setattr(store_module, "_stored", lambda row: parsed.append(row["kind"]) or real(row))
+    areas.offers(store.read(), cfg)
+    with_one = parsed.count("fact")
+    for n in range(10):
+        offer_for(store, items, name=f"Dentist {n}")
+    parsed.clear()
+    areas.offers(store.read(), cfg)
+    with_eleven = parsed.count("fact")
+    with store.transaction() as tx:
+        facts = len(tx.list("fact", include_deleted=True))
+    assert with_eleven == with_one == facts

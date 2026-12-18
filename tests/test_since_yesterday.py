@@ -8,6 +8,7 @@ seen. Names, ids and texts come from the fixtures."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from engine.names import People
 from engine.ops import CHANGESET
 from engine.records import REGISTRY
 from engine.storage import Store, WriteContext
-from engine.today_queue import queue
+from engine.today_queue import queue, routine_queue
 from engine.watch import refresh
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
@@ -221,6 +222,24 @@ def test_the_list_holds_what_the_assistant_did_newest_first_with_quotes_and_repo
     assert made["own"] not in {e.changeset for e in plan.entries}
 
 
+def test_a_reader_that_only_counts_gets_the_same_entries_without_working_out_who_said_each(env, monkeypatch):
+    """Today's line counts and dates the entries and never names who said them, so it asks for them unnamed: the same
+    entries, in the same order, and the work of naming each speaker is never done (S-1174)."""
+    a_day(env)
+    named = entries(env)
+    assert any(e.said_by_name for e in named.entries)
+
+    def never(*args, **kwargs):
+        raise AssertionError("who said it was worked out for a reader that does not use it")
+
+    monkeypatch.setattr(since_yesterday, "_who", never)
+    ws, cfg, store = env
+    plain = since_yesterday.build(ws, store.read(), cfg, People(store, cfg), NOW, with_names=False)
+    blank = {"said_by": None, "said_by_name": None, "by_you": False}
+    assert plain.entries == [replace(e, **blank) for e in named.entries]
+    assert plain.counts() == named.counts()
+
+
 def test_a_set_aside_mail_is_listed_with_the_rules_reason_and_undo_that_puts_it_back(tmp_path):
     ws, _, store = make_mail(tmp_path, [mail("by-rule", f"a@{LISTS}", bulk=True)])
     cfg = ws.config(env=ENV)
@@ -396,8 +415,8 @@ def test_a_to_do_the_review_lines_already_hold_is_not_counted_again_and_the_line
     with store.transaction() as tx:
         waiting = tx.get("request", request)
         tx.update("request", request, {"state": "review", "changeset": changeset}, _TEST, read_version=waiting.version)
-    lines = queue(ws, store, cfg, NOW)
-    assert any(x.kind == "review" for x in lines)  # the review line holds the to-do
+    lines = routine_queue(ws, store, cfg, NOW)
+    assert any(x.kind == "review" for x in lines)  # the batch Handled lists holds the to-do
     assert line_of(env) is None  # so no second line repeats it
     # With something else done, the line counts only what the review lines don't hold.
     apply_at(
@@ -607,3 +626,68 @@ def test_an_empty_day_serves_an_empty_list(api):
 
 def test_the_list_names_how_many_rows_a_day_shows_before_show_more(api):
     assert api.get("/api/since-yesterday").json()["rows_shown"] == api.cfg.ui.since_rows_shown == 25
+
+
+# ---- the reads the list makes (S-0834) -------------------------------------------------------------------------------
+
+
+def _statements_of(store, call) -> list[str]:
+    seen: list[str] = []
+    store._conn.set_trace_callback(seen.append)
+    try:
+        call()
+    finally:
+        store._conn.set_trace_callback(None)
+    return [s for s in seen if s.strip().upper() not in ("BEGIN", "ROLLBACK", "COMMIT")]
+
+
+def test_the_reads_for_the_list_do_not_grow_with_the_changes_in_the_window(env):
+    ws, cfg, store = env
+    a_day(env)
+
+    def count() -> int:
+        def read() -> None:
+            with store.read_scope():
+                entries(env)
+
+        return len(_statements_of(store, read))
+
+    few = count()
+    for number in range(12):
+        said = f"Book the room number {number} for the launch"
+        apply_at(env, [add_op(said, said)], ADDED_AT, quote_in=said, key=f"more-{number}")
+    assert len(entries(env).entries) >= 15
+    assert count() <= few + 2, f"{few} statements for a day of 3 changes, {count()} with 12 more"
+
+
+def test_a_change_from_before_the_window_is_never_read_for_the_list(env):
+    ws, cfg, store = env
+    a_day(env)
+    long_ago = START - timedelta(days=40)
+    apply_at(
+        env, [add_op("Plan the old trip", "I will plan the old trip")], long_ago, quote_in="I will plan the old trip"
+    )
+    reads: list[str] = []
+
+    def read() -> None:
+        with store.read_scope():
+            entries(env)
+
+    reads = _statements_of(store, read)
+    assert not any("kind='changeset'" in s and "changeset_created" not in s for s in reads), reads
+    assert "Plan the old trip" not in [e.title for e in entries(env).entries]
+
+
+def test_the_closes_of_a_window_are_the_closes_of_all_time_made_in_it(env):
+    from engine import closes
+
+    ws, cfg, store = env
+    a_day(env)
+    apply_at(env, [add_op("Plan the old trip", "I will plan the old trip")], START - timedelta(days=40), quote_in="x")
+    view = store.read()
+    narrow = closes.collect(view, START, NOW)
+    wide = [c for c in closes.collect(view) if c.when and START <= datetime.fromisoformat(c.when) <= NOW]
+    assert [c.ref for c in narrow] == [c.ref for c in wide]
+    with store.read_scope():
+        scoped = [c.ref for c in closes.collect(store.read(), START, NOW)]
+    assert scoped == [c.ref for c in narrow]

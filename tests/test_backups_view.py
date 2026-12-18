@@ -4,6 +4,7 @@ the screen says so, and restoring to a moment in time isn't built."""
 
 from datetime import datetime
 
+from engine import backup_crypto
 from tests.test_first_backup import _choose, _watching, make
 from tests.test_setup import client
 
@@ -29,7 +30,10 @@ def test_choosing_a_folder_and_backing_up_now_shows_the_last_backup_and_the_copy
     started = _watching(c.app.state.worker)
     folder = tmp_path / "drive"
     folder.mkdir()
-    assert _choose(c, api, folder).status_code == 200
+    chosen = _choose(c, api, folder)
+    assert chosen.status_code == 200 and chosen.json()["made"]
+    # The first copy waits for the person to say they have the key (S-1110).
+    assert c.post(f"{api}/setup/backup-first").status_code == 200
     started[0].join(timeout=15)
     before = c.get(f"{api}/backups").json()
     assert c.post(f"{api}/backup").status_code == 200
@@ -44,8 +48,11 @@ def test_choosing_a_folder_and_backing_up_now_shows_the_last_backup_and_the_copy
     in_folder = [c for c in body["copies"] if c["path"].startswith(str(folder))]
     assert in_folder, body["copies"]
     newest = in_folder[0]
-    assert (folder / newest["name"] / "thimbleby.db").is_file()
-    assert newest["encrypted"] is False and datetime.fromisoformat(newest["made_at"])
+    assert (
+        newest["encrypted"] is True
+        and backup_crypto.encrypted(folder / newest["name"])
+        and datetime.fromisoformat(newest["made_at"])
+    )
 
 
 def test_a_folder_that_is_gone_is_shown_as_not_there_with_why_the_backup_failed(tmp_path):
@@ -55,6 +62,7 @@ def test_a_folder_that_is_gone_is_shown_as_not_there_with_why_the_backup_failed(
     folder = tmp_path / "drive"
     folder.mkdir()
     assert _choose(c, api, folder).status_code == 200
+    c.post(f"{api}/setup/backup-first")
     started[0].join(timeout=15)
     folder.rename(tmp_path / "unplugged")
     c.post(f"{api}/backup")

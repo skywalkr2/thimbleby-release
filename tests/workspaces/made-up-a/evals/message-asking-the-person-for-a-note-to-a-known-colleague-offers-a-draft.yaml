@@ -1,0 +1,39 @@
+id: message-asking-the-person-for-a-note-to-a-known-colleague-offers-a-draft
+title: A message that asks the person to write to a colleague they know becomes a to-do that offers to draft it
+skills: [evidence, recording-only-what-matters]
+received: '2026-10-14'
+# The offer is the assistant's judgment, made on outside text: the input asks the person for a message to a known
+# person, so the to-do carries an offer to draft it. It drafts nothing; the person's own Create draft does.
+given_file: busy-portfolio.yaml
+watched:
+  title: Pilot kickoff
+  source: depot-list
+  key: depot-3
+  change: new
+  author: Tobias Wren
+pasted: |-
+  From: Tobias Wren <tobias.wren@example.com>
+  To: Sam <sam@example.com>
+  Subject: Pilot kickoff
+
+  Hello Sam. Could you write to Marguerite Osei and let her know the kickoff has moved to the 20th? She needs it
+  before she books the room.
+expect:
+- op: action.add
+  owners:
+  - PER-1
+  offer_to: PER-8
+stub_answer:
+  summary: Tobias asked you to tell Marguerite the kickoff moved, so a to-do with an offer to draft it is waiting.
+  ops:
+  - op: action.add
+    project: PRJ-4
+    text: Tell Marguerite Osei the pilot kickoff has moved to the 20th
+    owners:
+    - PER-1
+    offer_draft:
+      to: PER-8
+      about: the kickoff moving to the 20th
+      quote: write to Marguerite Osei and let her know the kickoff has moved to the 20th
+    evidence:
+      quote: write to Marguerite Osei and let her know the kickoff has moved to the 20th

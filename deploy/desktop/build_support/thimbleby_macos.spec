@@ -4,9 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, SPECPATH)
 from freeze_common import freeze_inputs
+from release_tools import read_maker
 
 root = Path(SPECPATH).parents[2]  # the repository root: this folder is deploy/desktop/build_support
 inputs = freeze_inputs(root, "darwin")
+maker = read_maker()  # raises when the maker is empty, so no app is built without a copyright line
 a = Analysis(
     [str(Path(SPECPATH) / "launcher.py")],
     pathex=[str(root)],
@@ -47,6 +49,7 @@ app = BUNDLE(
         "CFBundleShortVersionString": inputs["numeric_version"],
         "CFBundleVersion": inputs["numeric_version"],
         "CFBundleGetInfoString": "Thimbleby " + inputs["version"],
+        "NSHumanReadableCopyright": maker["copyright"],
         "LSMinimumSystemVersion": "15.0",
         "NSHighResolutionCapable": True,
         # The window shows the app served on this computer's own address.

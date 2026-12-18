@@ -13,7 +13,7 @@ from engine.ai.router import Router
 from engine.dispatcher import looks_good, process
 from engine.intake import hand_in
 from engine.storage import Store
-from engine.today_queue import queue
+from engine.today_queue import queue, routine_queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 from tests.test_corrections import NOW, other_of, pm_of
@@ -66,7 +66,7 @@ def add_op(cfg, text="Send the proof to the printer"):
 
 def lines_of(env, kind):
     ws, cfg, store = env
-    return [line for line in queue(ws, store, cfg, NOW) if line.kind == kind]
+    return [line for line in [*queue(ws, store, cfg, NOW), *routine_queue(ws, store, cfg, NOW)] if line.kind == kind]
 
 
 def test_a_change_holding_only_a_held_op_has_no_review_line_and_one_decide_line(env):

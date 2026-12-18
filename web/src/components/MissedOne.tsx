@@ -17,8 +17,8 @@ import { FormField } from "../ui/FormField";
 /** Whether there is anything the assistant could have missed yet: something has been handed in or read, so a change exists.
  * On a new workspace, before any input has been read, the header offers no "Missed one". */
 export function useAnythingToMiss(): boolean {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: api.changes });
-  return (changes.data?.length ?? 0) > 0;
+  const any = useQuery({ queryKey: ["changes", "any"], queryFn: api.anyChange });
+  return any.data?.any === true;
 }
 
 /** Marks every control that opens the form, so focus can go back to one when it closes. */

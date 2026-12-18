@@ -1,32 +1,36 @@
 // Today's lines for an account that is not being read (design 7.7): "<name>'s mail isn't being read · since 4:20 PM", with the one
 // button that fixes it. They come first in At risk and count among the things that need the person. The name is the side the
 // account serves, as the calendar's banner and the header's chip name it; the address is on Connections only.
+import { RowType } from "./RowType";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { sidesOfAccount, unreadParts } from "../lib/account-today";
-import { accountStates, type AccountState } from "../lib/connections";
+import { sidesOfAccount, unreadParts, useAccountHealth } from "../lib/account-today";
+import { accountStates, type AccountSource, type AccountState } from "../lib/connections";
 import { whenWords } from "../lib/coverage";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Row } from "../ui/Row";
 import { FilledPrimary } from "../ui/rowContext";
-import { accountName } from "../lib/account-name";
+import { accountName, coreServiceWord, serviceKey } from "../lib/account-name";
 import { useSignInAgain } from "./AccountRow";
 import { addonOfConnector } from "./MissingAddon";
 import { addonOfSignIn } from "./SignIns";
 import styles from "./Today.module.css";
 
-function AccountTodayRow(props: { account: AccountState; first: boolean; filled: boolean; everySide: boolean; onOpenConnections: () => void }) {
-  const { t } = useWords();
+function AccountTodayRow(props: { account: AccountState<AccountSource>; first: boolean; filled: boolean; everySide: boolean; onOpenConnections: () => void }) {
+  const { t, has } = useWords();
   const { account } = props;
   const again = useSignInAgain(account);
   const sides = sidesOfAccount(account);
-  const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
+  const health = useAccountHealth();
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: api.signIns });
   const addon = addonOfConnector(account.connector);
-  const service = (signIns.data ?? []).find((s) => addonOfSignIn(s.name) === addon)?.label ?? account.sources[0]?.connector_label ?? "";
-  const same = accountStates(watch.data ?? []).filter((a) => addonOfConnector(a.connector) === addon);
+  // An add-on's service is named as its sign-in is; one the app itself provides, by the wording sheet's word for it, never the picker's label.
+  const service = addon
+    ? ((signIns.data ?? []).find((s) => addonOfSignIn(s.name) === addon)?.label ?? account.sources[0]?.connector_label ?? "")
+    : coreServiceWord(account.connector, { has, t });
+  const same = accountStates(health.data ?? []).filter((a) => serviceKey(a.connector) === serviceKey(account.connector));
   const name = accountName(account, service, same, {
     single: (svc) => t("account_today.service", { service: svc }),
     numbered: (svc, n) => t("account_today.numbered", { service: svc, n }),
@@ -46,6 +50,7 @@ function AccountTodayRow(props: { account: AccountState; first: boolean; filled:
       data-account-line={account.key}
       title={
         <>
+          <RowType group="risk" />
           <span>{title}</span>
           {/* Under one side's filter, an account that serves no side says so, so it is never read as that side's. */}
           {props.everySide && sides.length === 0 && (
@@ -72,7 +77,7 @@ function AccountTodayRow(props: { account: AccountState; first: boolean; filled:
   );
 }
 
-export function AccountTodayRows(props: { accounts: AccountState[]; /** The first account carries the screen's one filled button. */ filled?: boolean; everySide: boolean; onOpenConnections: () => void }) {
+export function AccountTodayRows(props: { accounts: AccountState<AccountSource>[]; /** The first account carries the screen's one filled button. */ filled?: boolean; everySide: boolean; onOpenConnections: () => void }) {
   return (
     <>
       {props.accounts.map((account, i) => (

@@ -106,7 +106,7 @@ def row(view, title):
 def test_the_two_lists_hold_different_mail_and_no_mail_is_in_both(app):
     ws, cfg, store, client, base = app
     aside, read = get(client, base, tab="set_aside"), get(client, base, tab="read")
-    assert aside["counts"] == read["counts"] == {"set_aside": 4, "read": 2}
+    assert aside["counts"] == read["counts"] == {"work": 0, "set_aside": 4, "read": 2}
     assert {i["tab"] for g in aside["groups"] for i in g["items"]} == {"set_aside"}
     assert {i["tab"] for g in read["groups"] for i in g["items"]} == {"read"}
     assert not (ids(aside) & ids(read))
@@ -211,7 +211,7 @@ def test_a_search_narrows_by_sender_subject_and_kind_and_leaves_the_counts_alone
     assert len(titles(get(client, base, tab="set_aside", q="sales"))) == 3, "a kind"
     assert len(titles(get(client, base, tab="set_aside", q="sale zebra"))) == 0, "every word must be found"
     none = get(client, base, tab="read", q="no such words")
-    assert none["groups"] == [] and none["counts"] == {"set_aside": 4, "read": 2}
+    assert none["groups"] == [] and none["counts"] == {"work": 0, "set_aside": 4, "read": 2}
     assert titles(get(client, base, tab="read", q="bills")) == ["Your statement is ready"]
     assert len(titles(get(client, base, tab="set_aside", q="mailing list"))) == 3, "a reason"
 
@@ -234,7 +234,7 @@ def test_a_personal_message_from_a_friend_is_not_on_the_set_aside_tab_and_is_fil
     ws, cfg, store, client, base = start(tmp_path, [friend, promo("sale-a", SHOP_LIST, 2)], sorting="ai")
     try:
         aside = get(client, base, tab="set_aside")
-        assert titles(aside) == ["Sale sale-a"] and aside["counts"] == {"set_aside": 1, "read": 0}
+        assert titles(aside) == ["Sale sale-a"] and aside["counts"] == {"work": 0, "set_aside": 1, "read": 0}
         assert "Dinner on Friday" not in titles(get(client, base, tab="read"))
         (made,) = [
             r
@@ -347,7 +347,7 @@ def test_a_row_carries_the_one_side_its_source_serves_and_the_side_filter_narrow
     assert {i["side"] for g in everything["groups"] for i in g["items"]} == {sides.UNASSIGNED}
     for chosen in (side, personal):
         assert titles(get(client, base, tab="set_aside", side=chosen)) == []
-        assert get(client, base, tab="set_aside", side=chosen)["counts"] == {"set_aside": 0, "read": 0}
+        assert get(client, base, tab="set_aside", side=chosen)["counts"] == {"work": 0, "set_aside": 0, "read": 0}
     unassigned = get(client, base, tab="set_aside", side=sides.UNASSIGNED)
     assert titles(unassigned) == titles(everything) and unassigned["counts"] == everything["counts"]
     path = ws.config_dir / "watch.yaml"
@@ -359,7 +359,7 @@ def test_a_row_carries_the_one_side_its_source_serves_and_the_side_filter_narrow
     mine = get(client, base, tab="set_aside", side=side)
     assert titles(mine) == titles(everything) and {i["side"] for g in mine["groups"] for i in g["items"]} == {side}
     elsewhere = get(client, base, tab="set_aside", side=personal)
-    assert titles(elsewhere) == [] and elsewhere["counts"] == {"set_aside": 0, "read": 0}
+    assert titles(elsewhere) == [] and elsewhere["counts"] == {"work": 0, "set_aside": 0, "read": 0}
     # A source that serves two sides says neither alone: its mail shows under each of the two, and under no other choice
     # (H4-03: it used to show under every side, even one the connection does not serve).
     config["sources"][0]["sides"] = [side, personal]
@@ -369,7 +369,33 @@ def test_a_row_carries_the_one_side_its_source_serves_and_the_side_filter_narrow
         assert titles(both) == titles(everything) and {i["side"] for g in both["groups"] for i in g["items"]} == {None}
     assert titles(get(client, base, tab="set_aside", side=sides.UNASSIGNED)) == []
     other = get(client, base, tab="set_aside", side="PRJ-no-such-side")
-    assert titles(other) == [] and other["counts"] == {"set_aside": 0, "read": 0}
+    assert titles(other) == [] and other["counts"] == {"work": 0, "set_aside": 0, "read": 0}
+
+
+def test_the_handled_count_follows_the_side_choice_as_the_lists_do(app):
+    import yaml
+
+    from tests.test_sides import BUSINESS_NAME
+
+    ws, cfg, store, client, base = app
+    side = sides.set_business(ws, store, cfg, BUSINESS_NAME, kind="business").project
+    personal = sides.personal_project(store.read(), cfg)
+    path = ws.config_dir / "watch.yaml"
+    config = yaml.safe_load(path.read_text())
+    for serves in ([], [side], [personal], [side, personal]):
+        config["sources"][0]["sides"] = serves
+        path.write_text(yaml.safe_dump(config))
+        for chosen in (None, side, personal, sides.UNASSIGNED):
+            query = f"?side={chosen}" if chosen else ""
+            counted = client.get(f"{base}/handled/counts{query}").json()
+            listed = get(client, base, tab="set_aside", side=chosen)["counts"] if chosen else None
+            if listed is not None:
+                assert {k: counted[k] for k in ("work", "set_aside", "read")} == listed, (serves, chosen)
+    # The one thing the count must never do: count under a side what the lists leave out of it.
+    config["sources"][0]["sides"] = [side]
+    path.write_text(yaml.safe_dump(config))
+    assert client.get(f"{base}/handled/counts?side={personal}").json()["set_aside"] == 0
+    assert client.get(f"{base}/handled/counts?side={side}").json()["set_aside"] > 0
 
 
 def test_treat_as_work_on_mail_read_with_nothing_to_do_reads_it_again_and_records_a_signal(app):
@@ -468,7 +494,7 @@ def test_the_count_for_today_is_the_handled_mail_that_came_in_on_the_persons_day
     later = handled.counts(ws, store, cfg, newest + timedelta(days=3))
     assert later["today"] == 0 and later["set_aside"] == day_of_it["set_aside"] and later["read"] == day_of_it["read"]
     shown = client.get(f"{base}/handled/counts").json()
-    assert set(shown) == {"set_aside", "read", "today"}
+    assert set(shown) == {"work", "set_aside", "read", "today"}
 
 
 def start_acted(tmp_path):

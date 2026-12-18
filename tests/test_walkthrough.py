@@ -584,6 +584,22 @@ def test_removing_a_side_and_undoing_it_gives_back_the_same_projects_order_kind_
     assert c.post(f"/api/setup/sides/{middle}/restore", json={"kind": "hobby", "position": 0}).status_code == 422
 
 
+def test_undoing_a_sides_removal_gives_it_back_the_hours_set_on_it(tmp_path):
+    ws, c = _fresh(tmp_path)
+    _add_side(c, JOB_NAME, "job")
+    middle = _add_side(c, FIRST_BUSINESS, "business")
+    assert c.post(f"/api/sides/{middle}/hours", json={"hours": "any"}).status_code == 200
+    seen = {s["project"]: s for s in c.get("/api/setup/business").json()["sides"]}[middle]
+    assert seen["hours"] == "any"
+    assert c.post(f"/api/setup/sides/{middle}/remove").status_code == 200
+    body = {"kind": seen["kind"], "position": 1, "hours": seen["hours"]}
+    assert c.post(f"/api/setup/sides/{middle}/restore", json=body).status_code == 200
+    kept = {e.project: e.hours for e in ws.config(env={}).workspace.project.sides}
+    assert kept[middle] == "any"
+    back = {s["project"]: s for s in c.get("/api/setup/business").json()["sides"]}
+    assert back[middle]["hours"] == "any"
+
+
 def test_undoing_the_removal_of_the_last_side_brings_back_the_work_answer(tmp_path):
     _, c = _fresh(tmp_path)
     only = _add_side(c, JOB_NAME, "job")
@@ -711,3 +727,48 @@ def test_offers_never_change_where_the_walkthrough_stands_and_a_skipped_screen_i
     c.post("/api/setup/walkthrough", json={"step": "people"})
     walk = _view(c)["walkthrough"]
     assert walk["open"] is True and walk["step"] == "backup"
+
+
+def test_setup_finishes_and_today_opens_while_one_read_waits_for_the_go_and_another_for_a_paused_account(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from engine import acquisition
+    from engine.storage import Store
+
+    ws = init_workspace(tmp_path / "ws", git=False)
+    mailbox = {"host": "mail.example.com", "user": "me@example.com", "password": "env:MAIL_PASSWORD"}
+    sources = [
+        {"id": s, "label": label, "connector": "mailbox", "settings": mailbox}
+        for s, label in (("work", "Work inbox"), ("home", "Home inbox"))
+    ]
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump({"version": 1, "sources": sources}))
+    now = datetime.now(UTC)
+    until = (now + timedelta(hours=2)).isoformat()
+    cfg = ws.config(env={})
+    store = Store(ws.db_path, cfg=cfg)
+    with store.transaction() as tx:
+        for source in ("work", "home"):
+            auth = {"reach": {"days": 30, "max_items": 500, "granted_at": now.isoformat(), "by": "pm"}}
+            tx.create(
+                "watch_run",
+                {"source": source, "started_at": now.isoformat(), "outcome": "baseline", "authorization": auth},
+                _PM,
+            )
+        held = {"task": "notes", "origin": "input", "state": "queued", "created_at": now.isoformat(), "scope": "reach"}
+        tx.create("request", {**held, "intake": "work", "approval": "required"}, _PM)
+        tx.create(
+            "request", {**held, "intake": "home", "cause": {"kind": "paused", "account": "main", "until": until}}, _PM
+        )
+    whys = {p.source: (p.phase, p.why) for p in acquisition.snapshot(store, cfg, now).sources}
+    assert whys == {"work": ("held", "go"), "home": ("held", "pause")}
+
+    c = _open(ws)
+    for step in COUNTED:
+        c.post(f"/api/setup/{step}/skip")
+    view = _view(c)
+    assert view["finished"] and view["walkthrough"]["finished"] is not None
+    assert c.get("/api/today/queue").status_code == 200
+    # Finishing setup gave no go and changed neither wait: both reads are still held for the person.
+    whys = {p.source: (p.phase, p.why) for p in acquisition.snapshot(store, cfg, now).sources}
+    assert whys == {"work": ("held", "go"), "home": ("held", "pause")}
+    store.close()

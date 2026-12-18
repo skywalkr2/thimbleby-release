@@ -34,9 +34,9 @@ export function daysOffSentence(data: S["WeekAheadView"], t: T): string {
   });
 }
 
-/** `leaveOutAgenda`: on Today, a row whose record Today's agenda already lists is left out, so the card is never a copy of Today. */
-export function WeekAhead(props: { headingLevel?: 2 | 3; leaveOutAgenda?: boolean }) {
-  const { t } = useWords();
+/** `entries`: on the Schedule, how many entries the days shown hold; a card with no rows of its own then says that many are listed below, never that nothing is dated. `leaveOutAgenda`: on Today, a row whose record Today's agenda already lists is left out, so the card is never a copy of Today. */
+export function WeekAhead(props: { headingLevel?: 2 | 3; leaveOutAgenda?: boolean; entries?: number }) {
+  const { t, tn } = useWords();
   const act = useAct();
   const money = useMoney();
   const filter = useSideFilter();
@@ -78,7 +78,9 @@ export function WeekAhead(props: { headingLevel?: 2 | 3; leaveOutAgenda?: boolea
       )}
       {data.sentence && !filtered && !leftOut && <p className={styles.sentence} data-week-ahead-sentence="">{plainDates(data.sentence)}</p>}
       {rows.length === 0 ? (
-        ((data.state === "empty" && data.days_off.length === 0) || ((filtered || leftOut) && data.rows.length > 0)) && <p className={styles.quiet}>{t("week_ahead.empty")}</p>
+        ((data.state === "empty" && data.days_off.length === 0) || ((filtered || leftOut) && data.rows.length > 0)) && (
+          <p className={styles.quiet}>{props.entries ? tn("week_ahead.entries", props.entries) : t("week_ahead.empty")}</p>
+        )
       ) : (
         <ul className={styles.rows}>
           {rows.map((row) => (

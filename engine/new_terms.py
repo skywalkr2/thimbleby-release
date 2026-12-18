@@ -27,13 +27,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from engine import addresses, knowledge
+from engine import addresses, knowledge, provenance
 from engine.config import Config
 from engine.html_text import as_text
 from engine.language_words import language_words
 from engine.names import People
 from engine.note_titles import sender_name
 from engine.ops import GlossaryAddOp
+from engine.records import Scope
 from engine.reply_lines import leading_headers
 from engine.sides import word
 from engine.storage import WriteContext
@@ -104,9 +105,16 @@ def candidates(
     return terms
 
 
-def known_names(view: Any, leave_out: frozenset[str] = frozenset()) -> set[str]:
+def known_names(
+    view: Any,
+    leave_out: frozenset[str] = frozenset(),
+    sides: frozenset[str] | None = None,
+    cfg: Any = None,
+) -> set[str]:
     """The names the workspace already has, lowercased: each glossary term that is active or proposed, and each name
-    of a person, project, organization or team, whole and word by word. Entries named in `leave_out` don't count."""
+    of a person, project, organization or team, whole and word by word. Entries named in `leave_out` don't count.
+    For an input on `sides`, a glossary term tied to a side outside them doesn't count: a word defined on one side is
+    still asked about on another, where it may mean something else."""
     names: set[str] = set()
 
     def add(value: Any) -> None:
@@ -116,6 +124,10 @@ def known_names(view: Any, leave_out: frozenset[str] = frozenset()) -> set[str]:
 
     for entry in view.list("glossary_entry"):
         if entry.data.get("status") in _STATUSES and entry.id not in leave_out:
+            if sides and cfg is not None:
+                tied = provenance.knowledge_sides(view, cfg, entry)
+                if tied is not None and (not tied or not tied <= sides):
+                    continue
             names.add(" ".join(_WORDS.findall(str(entry.data["term"]).lower())))
     for person in view.list("person"):
         for key in ("full_name", "first_name"):
@@ -229,10 +241,20 @@ def _key(term: str) -> str:
     return " ".join(_WORDS.findall(term.lower()))
 
 
-def raised_terms(view: Any) -> set[str]:
+def raised_terms(view: Any, sides: frozenset[str] | None = None, cfg: Any = None) -> set[str]:
     """The terms already asked about, whatever became of the question (open, answered or dropped), as the scan compares
-    them. A dropped question is the person's "never ask this again", so it stays in this set for good."""
-    return {_key(str(term_of(q))) for q in _term_questions(view)}
+    them. A dropped question is the person's "never ask this again", so it stays in this set for good. For an input on
+    `sides`, a question that was asked about an input on another side doesn't count: the same word there is its own
+    question."""
+    found: set[str] = set()
+    for q in _term_questions(view):
+        if sides and cfg is not None:
+            asked = q.data.get("resolves") or {}
+            there = provenance.item_sides(view, cfg, source=asked.get("source"), request=asked.get("request"))
+            if there and not there <= sides:
+                continue
+        found.add(_key(str(term_of(q))))
+    return found
 
 
 def open_for(view: Any, person: str | None) -> list[Any]:
@@ -273,14 +295,25 @@ def room(store: Any, cfg: Config, source: str | None, day: str) -> int:
     return max(0, min(per_input - for_input, per_day - _asked_on(asked, day)))
 
 
-def unknown_words(store: Any, cfg: Config, text: str) -> list[tuple[str, str]]:
+def sides_of_input(store: Any, cfg: Config, request_id: str | None, source: str | None = None) -> frozenset[str] | None:
+    """The sides an input is on, from its request (and its source when the request names none): None when it is on
+    no side or the workspace has one."""
+    stored = store.read().get("request", request_id) if request_id else None
+    data = dict(stored.data) if stored is not None else {}
+    if source and not data.get("source"):
+        data["source"] = source
+    return provenance.search_sides(store, cfg, data)
+
+
+def unknown_words(store: Any, cfg: Config, text: str, sides: frozenset[str] | None = None) -> list[tuple[str, str]]:
     """The words in an input's text the workspace doesn't know, each with the line it was found on, from any source:
     what looks like a term (acronyms and run-together product names, by the language settings) less everything the
     filters leave out (see the module's text) and every term already asked about, dropped ones included. These are
-    candidates only: the assistant decides which, if any, to ask the person about."""
+    candidates only: the assistant decides which, if any, to ask the person about. For an input on `sides`, a term
+    defined only on another side is unknown here."""
     view = store.read()
-    known = known_names(view) | never_asked(cfg)
-    before = raised_terms(view)
+    known = known_names(view, sides=sides, cfg=cfg) | never_asked(cfg)
+    before = raised_terms(view, sides, cfg)
     ordinary = ordinary_words() if cfg.language.known_terms_shipped else frozenset()
     plain = as_text(text, keep_structured=False)  # a booking page kept as markup for its data is read as its words here
     sender = sender_words(plain)
@@ -309,7 +342,8 @@ def packet_section(store: Any, cfg: Config, request: dict[str, Any], text: str) 
     left = room(store, cfg, request.get("source"), day)
     if left <= 0:
         return ""
-    words = [w for w, _ in unknown_words(store, cfg, text)][: left * CANDIDATE_FACTOR]
+    sides = provenance.search_sides(store, cfg, request)
+    words = [w for w, _ in unknown_words(store, cfg, text, sides)][: left * CANDIDATE_FACTOR]
     if not words:
         return ""
     return f'<{BLOCK} ask_at_most="{left}">\n{", ".join(words)}\n</{BLOCK}>'
@@ -356,7 +390,10 @@ def limit_questions(changeset: Any, store: Any, cfg: Config, inputs: Any) -> Any
         return changeset
     person = People(store, cfg).pm
     text = f"{inputs.raw_input}\n{inputs.note}"
-    listed = {_key(w): w for w, _ in unknown_words(store, cfg, text)}
+    listed = {
+        _key(w): w
+        for w, _ in unknown_words(store, cfg, text, sides_of_input(store, cfg, inputs.request, inputs.source))
+    }
     left = room(store, cfg, inputs.source, day_of(store.read(), cfg, inputs.request)) if person is not None else 0
     out: list[Any] = []
     seen: set[str] = set()
@@ -396,7 +433,9 @@ def keep_answer(store: Any, cfg: Config, question_id: str, answer: str) -> str |
     meaning = " ".join(answer.split())
     if not meaning or not term:
         return None
-    if " ".join(_WORDS.findall(term.lower())) in known_names(view):
+    asked = question.data.get("resolves") or {}
+    sides = sides_of_input(store, cfg, asked.get("request"), asked.get("source"))
+    if " ".join(_WORDS.findall(term.lower())) in known_names(view, sides=sides, cfg=cfg):
         return None
     standing = knowledge.Standing(
         person=True,
@@ -408,8 +447,18 @@ def keep_answer(store: Any, cfg: Config, question_id: str, answer: str) -> str |
         now=store.clock(),
         hold_days=cfg.dispatch.knowledge.discards_hold_days,
         alike=cfg.dispatch.knowledge.discard_similarity,
+        cfg=cfg,
     )
-    op = GlossaryAddOp(text=f"{term}: {meaning}", term=term, meaning=meaning, confidence="confirmed")
+    # What the person explains about one side's input holds for that side; it reaches the others only if they say so.
+    tie = (
+        {
+            "project": next(iter(sides)) if len(sides) == 1 else None,
+            "applies_to": Scope(scope="projects", projects=sorted(sides)),
+        }
+        if sides
+        else {}
+    )
+    op = GlossaryAddOp(text=f"{term}: {meaning}", term=term, meaning=meaning, confidence="confirmed", **tie)
     write = WriteContext(actor="pm", trust="trusted", op="terms.answer")
     with store.transaction() as tx:
         return knowledge.apply(tx, op, write, standing)[0]["id"]

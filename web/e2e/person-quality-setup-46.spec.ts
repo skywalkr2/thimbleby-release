@@ -164,7 +164,9 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
     await key.blur();
     const rejected = main.locator('[data-key-state="rejected"]');
     await expect(rejected).toBeVisible(LOADED);
-    await expect(rejected).toHaveText(reason);
+    // The reason is the check's own words, whole; the note's one action follows it.
+    await expect(rejected.locator(":scope > span").first()).toHaveText(reason);
+    await expect(rejected.getByRole("button", { name: "Check again" })).toBeVisible();
     await expect(rejected).toHaveAttribute("role", "alert");
     await expect(rejected.locator("svg")).toHaveCount(1);
     await expect(key).toHaveAttribute("aria-invalid", "true");

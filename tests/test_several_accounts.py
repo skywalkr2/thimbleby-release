@@ -441,3 +441,41 @@ def test_the_follow_ups_list_carries_the_mailboxes_and_the_one_to_start_on(world
     listed = as_started(ws).get(f"{api}/followups").json()
     pat = next(s for s in listed if s["name"] == "Pat Example")
     assert pat["send_from"] == [ALICE, BOB] and pat["send_from_default"] == ALICE  # no mail from them: the first
+
+
+def test_a_message_another_mailbox_holds_is_taken_in_once_without_reading_that_mailboxs_saved_messages(
+    tmp_path, monkeypatch
+):
+    import engine.storage.store as store_mod
+
+    shared = message("same-a", received(2), sender="Landlord <landlord@example.com>", message_id="<same@example.com>")
+    others = [
+        message(f"other-{n}", received(3 + n), sender="Pat <pat@example.com>", message_id=f"<o{n}@example.com>")
+        for n in range(12)
+    ]
+    copy = message("same-b", received(2), sender="Landlord <landlord@example.com>", message_id="<same@example.com>")
+    own = message("own-b", received(1), sender="Sam <sam@example.com>", message_id="<own@example.com>")
+    ws, cfg, store = two_sources(tmp_path, [shared, *others], [copy, own])
+    try:
+        watch.refresh(ws, store, cfg, "a", NOW_UTC)
+        before = {r.id for r in store.read().list("request")}
+        parsed = []
+        real = store_mod._stored
+
+        def counted(row):
+            record = real(row)
+            if record.kind == "snapshot" and record.data.get("source") == "a":
+                parsed.append(record.id)
+            return record
+
+        monkeypatch.setattr(store_mod, "_stored", counted)
+        watch.refresh(ws, store, cfg, "b", NOW_UTC)
+        monkeypatch.setattr(store_mod, "_stored", real)
+        made = [r for r in store.read().list("request") if r.id not in before]
+        handed = {
+            store.read().get("source", r.data["source"]).data["watched"]["key"] for r in made if r.data.get("source")
+        }
+        assert handed == {"own-b"}  # the copy the first mailbox already took in is not handed in again
+        assert parsed == []  # none of the first mailbox's saved messages was read to find that out
+    finally:
+        store.close()

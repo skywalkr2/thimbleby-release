@@ -20,7 +20,7 @@ const account = (name: string, label: string, extra: Partial<S["AiAccountView"]>
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -68,7 +68,7 @@ const SKILLS: S["AiSkillsView"] = {
 
 const estimate = (usd: number | null, needs_go = false, left_today_usd = 1.4): S["AiMeasureEstimate"] => {
   const passes_limit = usd != null && usd > left_today_usd;
-  return { models: ["everyday"], level: "internal", cases: 12, skipped: 0, runs: 3, usd, confirm_above_usd: 0.1, per_day_usd: 2, left_today_usd, passes_limit, needs_go: needs_go || passes_limit };
+  return { models: ["everyday"], level: "internal", cases: 12, skipped: 0, runs: 3, usd, confirm_above_usd: 0.1, per_day_usd: 2, left_today_usd, passes_limit, needs_go: needs_go || passes_limit, state: "eligible", state_text: "12 cases can be measured." };
 };
 
 function api(extra: Record<string, (body: unknown) => unknown> = {}, skills: S["AiSkillsView"] = SKILLS) {

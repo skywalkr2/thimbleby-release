@@ -55,8 +55,8 @@ test("a project row has no Details button and no filled button; a click on the r
   renderApp(<Projects />);
   const tr = await rowOf("Harbor");
   expect(within(tr).queryByRole("button", { name: /Details/ })).toBeNull();
-  // The only button on the row is its menu.
-  expect(within(tr).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["More actions for Harbor"]);
+  // The row's buttons are its own Preview and its menu, both plain.
+  expect(within(tr).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Preview Harbor", "More actions for Harbor"]);
   await user.click(within(tr).getByText("Ana Person"));
   expect(await screen.findByRole("dialog", { name: "Harbor" })).toBeInTheDocument();
 });
@@ -77,17 +77,17 @@ test("Enter on a focused row opens the detail", async () => {
   expect(await screen.findByRole("dialog", { name: "Dock" })).toBeInTheDocument();
 });
 
-test("the name link opens the pane on a plain click and still points at the page for a new tab", async () => {
+test("the name link follows its link on a plain click and does not open the pane, and Preview opens it", async () => {
   const user = userEvent.setup();
   projectsApi();
   renderApp(<Projects />);
   const link = await screen.findByRole("link", { name: "Harbor" });
   expect(link.getAttribute("href")).toMatch(/#records\/project\/PRJ-1$/);
-  // A modified click is the browser's own (a new tab); the pane stays shut.
-  const notPrevented = fireEvent.click(link, { ctrlKey: true });
-  expect(notPrevented).toBe(true);
+  // Neither a plain nor a modified click is cancelled: the browser follows the link (or opens a new tab), and the pane stays shut.
+  expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+  expect(fireEvent.click(link)).toBe(true);
   expect(screen.queryByRole("dialog", { name: "Harbor" })).toBeNull();
-  await user.click(link);
+  await user.click(screen.getByRole("button", { name: "Preview Harbor" }));
   expect(await screen.findByRole("dialog", { name: "Harbor" })).toBeInTheDocument();
 });
 

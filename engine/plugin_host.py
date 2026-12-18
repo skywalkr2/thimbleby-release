@@ -119,13 +119,27 @@ EVENT_SPECS: dict[str, tuple[str, dict[str, str]]] = {
     ),
     "request.queued": ("AI work was queued.", {"id": "The request's id."}),
     "question.answered": ("A question was answered.", {"id": "The question's id."}),
-    "changeset.applied": ("A changeset was applied (some of its ops may be held or refused).", {"id": "Its id."}),
+    "changeset.applied": (
+        "A changeset was applied (some of its ops may be held or refused).",
+        {
+            "id": "Its id.",
+            "outcome": "applied (every op went through, or it has none), held (every op waits for the person), "
+            "refused (every op was refused) or mixed (any other combination).",
+            "reviewed_by": "person or app when it is already marked reviewed (the app closes a read that changed "
+            "nothing itself), else None.",
+        },
+    ),
     "changeset.reviewed": (
-        "The person accepted the assistant's answer to a request, or sent it back with a note (which undoes it and "
-        "queues the work again). A draft the person accepts raises text.accepted instead.",
+        "The person accepted the assistant's answer to a request, sent it back with a note (which undoes it and "
+        "queues the work again), or let a batch go without doing it. A draft the person accepts raises "
+        "text.accepted instead.",
         {
             "id": "The changeset's id.",
-            "outcome": "accepted or sent_back.",
+            "outcome": "accepted; sent_back; not_done (every item was refused, so nothing was done); or dismissed (the "
+            "person let a refused or routine batch go with Dismiss). Test for sent_back itself: any outcome other than "
+            "accepted is no longer a send-back.",
+            "reviewed_by": "person or app: who marked the changeset reviewed (None when it isn't, as after a send-back "
+            "of one never reviewed).",
             "request": "The request it answered.",
             "task": "That request's kind of work.",
             "part": "The part of a text that request named (as given to queue_request(part=)), or None.",
@@ -223,6 +237,8 @@ class PluginHost:
         self.candidates: dict[str, Path] = {}
         self.notes: dict[str, list[str]] = {}  # things the person should know about a plugin that still loads
         self.failures: dict[tuple[str, str], int] = {}  # (plugin, where) -> failures in a row
+        self._job_counted: dict[str, datetime] = {}  # job -> when its last counted failure started
+        self._job_unrecorded: dict[str, datetime] = {}  # job -> when a run that couldn't be recorded was tried
         self._ungrouped: set[tuple[str, str]] = set()  # Today contributors already warned about lines with no group
         self._items: dict[str, tuple[str, str, Any]] = {}  # interface item key -> (provider, interface, raw item)
         self._modules: list[str] = []
@@ -1202,11 +1218,16 @@ class PluginHost:
     ) -> Any:
         """Read a plugin's connector, as the source's account when it names one: its ConnectorError passes through;
         anything else is contained like a job."""
+        from dataclasses import replace
+
         from engine.connectors import ConnectorError, checked_poll
 
         plugin = connector.name.split("/", 1)[0]
         where = f"connector {connector.name}"
+        first_window = getattr(context, "first_window", None)
         context = self.connector_context(plugin, context.workspace_root, account)
+        if first_window is not None:
+            context = replace(context, first_window=first_window)
         try:
             poll = checked_poll(connector.poll(settings, deepcopy(state), context))
             if poll.stopped is not None:
@@ -1514,6 +1535,14 @@ class PluginHost:
         runs = self.store.read().find("job_run", {"plugin": plugin, "job": name})
         return runs[-1] if runs else None
 
+    def job_wait(self, name: str, last_outcome: str | None, every: int) -> timedelta:
+        """How long after its last run a job is due again: its interval after a good run, the shorter of the interval
+        and the retry wait after a run that failed or found no network (a failed run is not a run)."""
+        if last_outcome in (None, "ok"):
+            return timedelta(minutes=every)
+        retry = self.cfg.workspace.plugins.job_retry_minutes
+        return timedelta(minutes=min(every, retry))
+
     def due_jobs(self, now: datetime) -> list[str]:
         """Jobs of running plugins that are on and whose time has come."""
         due = []
@@ -1522,19 +1551,37 @@ class PluginHost:
                 continue
             for name in sorted(registrar.jobs):
                 enabled, every = self.job_settings(name)
+                if not enabled:
+                    continue
                 last = self.last_job_run(name)
                 started = datetime.fromisoformat(str(last.data["started_at"])) if last else None
-                if enabled and (started is None or now - started >= timedelta(minutes=every)):
+                outcome = str(last.data.get("outcome")) if last else None
+                tried = self._job_unrecorded.get(name)
+                if tried is not None and (started is None or tried > started):
+                    started, outcome = tried, "failed"  # a run that couldn't be recorded waits the retry time too
+                if started is None or now - started >= self.job_wait(name, outcome, every):
                     due.append(name)
         return due
 
     def run_job(self, name: str, now: datetime | None = None) -> str:
-        """Run one job now and record it. Returns the outcome."""
+        """Run one job now and record it. Returns the outcome. A run that can't be recorded is contained here: it
+        never stops the other due jobs, and the job waits the retry time before it is tried again."""
+        tried = now or datetime.now(UTC)
+        try:
+            outcome = self._run_job(name, tried)
+        except Exception:
+            log.exception("Plugin job %s ran but couldn't be recorded", name)
+            self._job_unrecorded[name] = tried
+            return "failed"
+        self._job_unrecorded.pop(name, None)
+        return outcome
+
+    def _run_job(self, name: str, now: datetime) -> str:
         import time
 
         plugin = name.split("/", 1)[0]
         registrar = self.registrars[plugin]
-        started, clock = now or datetime.now(UTC), time.monotonic()
+        started, clock = now, time.monotonic()
         context = self._with_files(EventContext(self.store.read(), plugin, registrar.config))
         network = list(self.manifests[plugin].requires.network)
         if network:
@@ -1556,8 +1603,15 @@ class PluginHost:
                 log.info("Plugin %s: job %s found no network and will run again", plugin, name)
             else:
                 outcome, error = "failed", str(err) or type(err).__name__
-                self.failed(plugin, f"job {name}", error)
+                every = self.job_settings(name)[1]
+                counted = self._job_counted.get(name)
+                if counted is None or started - counted >= timedelta(minutes=every):
+                    self._job_counted[name] = started
+                    self.failed(plugin, f"job {name}", error)
+                else:
+                    log.warning("Plugin %s: job %s failed again in its interval (%s); not counted", plugin, name, error)
         else:
+            self._job_counted.pop(name, None)
             self.succeeded(plugin, f"job {name}")
         finally:
             if context.web is not None:
@@ -2151,9 +2205,29 @@ class PluginHost:
         view.find_interface_about = lambda item, task: self.interface_about(plugin, item, task)
         view.user = self.cfg.workspace.user.person
         view.source_cfg = self.cfg
+        manifest = self.manifests.get(plugin) if plugin else None
+        view.declared_reads = frozenset(manifest.requires.reads) if manifest is not None else frozenset()
+        view.clock = self._clock_now
+        view.read_coverage = lambda now: self._coverage(now)
+        view.read_acquisition = lambda now: self._acquisition(now)
         view.read_tracking_page = self._tracking_page
         view.stage_status_of = self._stage_status
         return view
+
+    def _clock_now(self) -> datetime:
+        """The store's clock as an aware time, the one the core's own readers are given."""
+        found = datetime.fromisoformat(self.store.clock())
+        return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+    def _coverage(self, now: datetime) -> Any:
+        from engine import brief_coverage
+
+        return brief_coverage.of(self.store, self.cfg, now)
+
+    def _acquisition(self, now: datetime) -> Any:
+        from engine import acquisition
+
+        return acquisition.snapshot(self.store, self.cfg, now, skip_off=True)
 
     def _tracking_page(self, carrier: str | None, tracking: str | None) -> str | None:
         from engine import delivery_tracking
@@ -2374,7 +2448,7 @@ class PluginHost:
                     problems.append(f"validator plugin {name} failed")
         return problems
 
-    def apply(self, tx: Any, op: Any, context: WriteContext) -> list[dict[str, str]]:
+    def apply(self, tx: Any, op: Any, context: WriteContext, links: Any = None) -> list[dict[str, str]]:
         name = op.op.split("/")[0]
         if not self.active(name):
             raise StoreError(self.off_message(name))
@@ -2390,6 +2464,7 @@ class PluginHost:
         )
         self._with_files(writer)
         writer.check_emit = lambda event, payload: self._check_emit(name, event, payload)
+        writer.check_links = links
         try:
             registration.apply(op.model_copy(deep=True), writer, self.registrars[name].config.model_copy(deep=True))
         except PluginMisuse as err:

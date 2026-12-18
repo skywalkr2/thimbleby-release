@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.legacy_names import private_dir
-from engine.state_file import write_whole
+from engine.state_file import changing, write_whole
 from engine.today import zone
 
 _LOCK = threading.Lock()
@@ -97,21 +97,23 @@ def hold_unsafe(private: Path, account: str, why: str) -> None:
     """An agent account whose lock-down check failed is paused with no reset, and the reason is kept for its Today
     line. Its waiting work stays queued and nothing counts as an attempt; it runs again once a check passes
     (`release_unsafe`)."""
-    kept = _unsafe(private)
-    kept[account] = why
-    with contextlib.suppress(OSError):
-        write_whole(private / LOCKDOWN_FILE, json.dumps(kept, sort_keys=True))
+    with changing(private / LOCKDOWN_FILE):  # read, change and write as one step: two accounts held at once both stay
+        kept = _unsafe(private)
+        kept[account] = why
+        with contextlib.suppress(OSError):
+            write_whole(private / LOCKDOWN_FILE, json.dumps(kept, sort_keys=True))
     Pauses(private / "ai-pauses.json").pause(account, NO_RESET)
 
 
 def release_unsafe(private: Path, account: str) -> bool:
     """An account whose lock-down check passed again is let go. True when it was held for that."""
-    kept = _unsafe(private)
-    if account not in kept:
-        return False
-    del kept[account]
-    with contextlib.suppress(OSError):
-        write_whole(private / LOCKDOWN_FILE, json.dumps(kept, sort_keys=True))
+    with changing(private / LOCKDOWN_FILE):
+        kept = _unsafe(private)
+        if account not in kept:
+            return False
+        del kept[account]
+        with contextlib.suppress(OSError):
+            write_whole(private / LOCKDOWN_FILE, json.dumps(kept, sort_keys=True))
     Pauses(private / "ai-pauses.json").clear(account)
     return True
 
@@ -186,13 +188,20 @@ def backups_not_allowed(cfg: Any, account: str, data_level: str = "internal") ->
     return found
 
 
+def used_up_key(cfg: Any, account: str) -> str:
+    """The wording-sheet suffix for an account with nothing left and no reset given: a subscription's plan allowance
+    (a flat-rate account, `pricing.is_flat`) or a pay-per-use account's credit. A disconnect is never either."""
+    from engine.ai.pricing import is_flat
+
+    return "plan_used_up" if is_flat(cfg, account) else "no_credit"
+
+
 def waiting_text(cfg: Any, account: str, until: datetime, now: datetime, data_level: str = "internal") -> str:
     """What work waits on while an account's limit is not yet reset. A backup that cannot see this material is named."""
     if no_reset(until):
-        text = (
-            f"Waiting for {account}: the service says it is out of credit or at its plan's limit. Add credit, then "
-            "check the account under AI accounts, or add another account; the waiting work goes on by itself"
-        )
+        from engine.sides import word
+
+        text = word(cfg, f"waiting.{used_up_key(cfg, account)}").format(account=account)
     else:
         text = f"Waiting for {account}'s limit to reset at {when_text(cfg, until, now)}"
     blocked = backups_not_allowed(cfg, account, data_level)

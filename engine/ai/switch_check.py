@@ -175,9 +175,10 @@ def waiting(store: Any) -> list[str]:
 
 
 def _template() -> Path:
-    from engine.shipped import demo
+    """The folder the evaluator reads its cases, pairs, scenarios and starting records from."""
+    from engine.shipped import evaluation
 
-    return demo()
+    return evaluation()
 
 
 #: About how many calls one learning pair makes, for its estimate.

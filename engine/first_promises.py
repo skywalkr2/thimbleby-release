@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import followups, promises, source_intake, watch
+from engine import action_reads, followups, promises, source_intake, watch
 from engine.blocked import standing_hold
 from engine.connectors import CORE, declared_reads, reads
 from engine.dispatcher import waits_on_first_go
@@ -341,10 +341,11 @@ def found(store: Any, cfg: Any, limit: int, today: date | None = None) -> FirstP
         owed_by_me = me is not None and any(o.get("person") == me for o in data.get("owners") or [])
         return promises.is_promise(data) or (owed_by_me and data.get("source") in read_inputs)
 
+    held_on = today or _today(store, cfg)
     open_promises = [
         a
-        for a in reader.list("action")
-        if a.data.get("status") == "open" and not standing_hold(reader, a.data) and counts(a.data)
+        for a in action_reads.open_only(reader)
+        if a.data.get("status") == "open" and not standing_hold(reader, a.data, today=held_on) and counts(a.data)
     ]
     # A date still to be checked sorts as no date: it isn't a deadline.
     firm = lambda a: None if a.data.get("due_check") else a.data.get("due")  # noqa: E731
@@ -354,7 +355,7 @@ def found(store: Any, cfg: Any, limit: int, today: date | None = None) -> FirstP
         Promise(
             action=a.id,
             text=a.data["text"],
-            owner=", ".join(people.owner(o) for o in a.data.get("owners") or []),
+            owner=", ".join(people.owner(o, a.data) for o in a.data.get("owners") or []),
             mine=people.pm is not None and any(o.get("person") == people.pm for o in a.data.get("owners") or []),
             promised_to=[people.name(p) for p in a.data.get("promised_to") or []],
             due=date.fromisoformat(str(a.data["due"])) if a.data.get("due") else None,

@@ -138,7 +138,7 @@ test("a clash line names both meetings with their times and calendars and offers
     { "POST suggestions/not-now": () => ({ signal: "SIG-1" }) },
   );
   // The title says how many meetings overlap and when; the meta names the two meetings.
-  expect(await screen.findByText(/^2 meetings overlap · /)).toBeInTheDocument();
+  expect(await screen.findByText(/^2 things overlap · /)).toBeInTheDocument();
   expect(row("clash")).toHaveTextContent("Site visit and Supplier call");
   // The line names the calendar the meetings are in, so two accounts' meetings are told apart.
   expect(row("clash")).toHaveTextContent("Work calendar");

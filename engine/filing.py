@@ -191,11 +191,12 @@ def waiting(view: Any, cfg: Any) -> list[Waiting]:
     other_ids = [s.project for s in others]
     every = [personal, *other_ids]
     kept = _kept(view, personal)
-    replaced = {f.data["supersedes"] for f in view.list("fact") if f.data.get("supersedes")}
+    replaced = {f.data["supersedes"] for f in view.shared_having("fact", ("supersedes",)) if f.data.get("supersedes")}
     found: list[Waiting] = []
     for kind, (text_field, _, open_statuses) in KINDS.items():
         creators = view.creators(kind)
-        for record in view.list(kind):
+        # What the person made themselves is never asked about, so only the records someone else made are read.
+        for record in view.shared_among(kind, [rid for rid, (who, _) in creators.items() if who != PERSON]):
             data = record.data
             who, at = creators.get(record.id, (PERSON, ""))
             reason = data.get("filed_by") or {}
@@ -448,7 +449,7 @@ def propose_rule(store: Any, cfg: Any, side: str, name: str, sender: str, now: d
         "constrains": [],
     }
     with store.transaction() as tx:
-        if duplicate_of(tx, "rule", data) is not None:
+        if duplicate_of(tx, "rule", data, cfg=cfg) is not None:
             return None
         if any(r.data["name"] == data["name"] for r in tx.list("rule", include_deleted=True)):
             return None

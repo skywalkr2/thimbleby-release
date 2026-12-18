@@ -72,6 +72,5 @@ fi
 uv tool update-shell >/dev/null 2>&1 || true
 echo
 echo "Installed. Open a new terminal, then:"
-echo "  thimbleby demo                    try it on made-up data"
 echo "  thimbleby                         start your workspace (made the first time) and open it"
 echo "To update later, run this script again with the newer file."

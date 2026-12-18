@@ -85,6 +85,16 @@ def register(registrar):
         expected_output=300,
         tier="routine",
     )
+    registrar.task_kind(
+        "p05/revise",
+        ops=("p05/add-finding",),
+        label="Revise the chapter",
+        prompt="p05/review",
+        playbook="p05/review",
+        on="p05/chapter",
+        packet=packet,
+        needs_note=True,
+    )
 """
 
 
@@ -109,7 +119,7 @@ def env(tmp_path):
         "provides": {
             "record_types": ["p05/chapter", "p05/finding"],
             "ops": ["p05/add-chapter", "p05/add-finding"],
-            "ai_task_kinds": ["p05/review"],
+            "ai_task_kinds": ["p05/review", "p05/revise"],
         },
     }
     (plugin / "plugin.yaml").write_text(yaml.safe_dump(manifest))
@@ -313,11 +323,41 @@ def test_the_person_starts_a_task_kind_on_a_record_through_the_api(env):
     client.headers["Authorization"] = f"Bearer {token}"
     api = cfg.server.base_path.rstrip("/") + "/api"
     offered = client.get(f"{api}/task-kinds", params={"kind": "p05/chapter"}).json()
-    assert offered == [{"name": "p05/review", "label": "Review the chapter", "on": "p05/chapter"}]
+    assert offered == [
+        {"name": "p05/review", "label": "Review the chapter", "on": "p05/chapter", "needs_note": False},
+        {"name": "p05/revise", "label": "Revise the chapter", "on": "p05/chapter", "needs_note": True},
+    ]
     started = client.post(f"{api}/task-kinds/p05/review/start", json={"about": {"kind": record.kind, "id": record.id}})
     assert started.status_code == 200, started.text
     refused = client.post(f"{api}/task-kinds/p05/review/start", json={})
     assert refused.status_code == 409 and "works on a chapter" in refused.json()["detail"]
+
+
+def test_a_task_kind_that_needs_the_note_is_refused_without_one_before_anything_is_queued(env):
+    from api.app import create_app
+
+    ws, cfg, store = env
+    record = chapter(env)
+    store.close()
+    token = "test-token"
+    client = TestClient(create_app(ws, cfg, token, start_worker=False))
+    client.headers["Authorization"] = f"Bearer {token}"
+    api = cfg.server.base_path.rstrip("/") + "/api"
+    about = {"kind": record.kind, "id": record.id}
+
+    for note in ({}, {"note": ""}, {"note": "   \n "}):
+        refused = client.post(f"{api}/task-kinds/p05/revise/start", json={"about": about, **note})
+        assert refused.status_code == 409 and "needs your note" in refused.json()["detail"]
+    ok = client.post(f"{api}/task-kinds/p05/revise/start", json={"about": about, "note": "Cut the second sentence."})
+    assert ok.status_code == 200, ok.text
+    # The kind that doesn't ask for a note still starts without one.
+    assert client.post(f"{api}/task-kinds/p05/review/start", json={"about": about}).status_code == 200
+    from engine.storage import Store
+
+    again = Store(ws.db_path, cfg=cfg)
+    queued = [r.data["task"] for r in again.read().list("request") if str(r.data.get("task", "")).startswith("p05/")]
+    again.close()
+    assert sorted(queued) == ["p05/review", "p05/revise"]  # the three refusals queued nothing
 
 
 # ---- refusals --------------------------------------------------------------------------------------------------------
@@ -468,3 +508,43 @@ def test_only_the_person_sets_a_records_content_levels(env):
     ctx = Context(store, cfg, People(store, cfg), tuple(store.plugins.ops), Inputs("REQ-0", None, "", "", "trusted"))
     cs_id = apply_changeset(cs, [], ctx, run=None)
     assert store.read().get("changeset", cs_id).data["ops"][0]["status"] == "refused"
+
+
+def test_a_plugin_packet_that_shows_a_record_from_restricted_mail_is_admitted_as_restricted(env):
+    from datetime import date
+
+    from engine import packet as packets
+    from engine.storage import WriteContext
+
+    ws, cfg, store = env
+    me = WriteContext("pm", "trusted", "x")
+    with store.transaction() as tx:
+        source = tx.create(
+            "source",
+            {
+                "received_at": NOW.isoformat(),
+                "kind": "mail",
+                "title": "a message",
+                "content_hash": "a" * 64,
+                "trust": "untrusted",
+                "sensitivity": "restricted",
+            },
+            me,
+        ).id
+        action = tx.create(
+            "action",
+            {"text": "Reply to the printer", "owners": [{"person": cfg.workspace.user.person}], "source": source},
+            me,
+        ).id
+    request = start(env, chapter(env, text=f"The ferry left at dawn, as {action} says."))
+    built = packets.build(ws, store, cfg, request, date(2026, 10, 12))
+    assert built.provenance.level == "restricted" and built.data_level == "restricted"
+    for account in cfg.ai.providers.values():
+        account.allowed_data = ["open", "internal"]
+    run(env, request)
+    kept = store.read().get("request", request).data
+    assert (
+        kept["state"] == "needs_you"
+        and kept["cause"]["kind"] == "data_level"
+        and kept["cause"]["level"] == "restricted"
+    )

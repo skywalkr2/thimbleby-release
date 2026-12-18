@@ -15,7 +15,7 @@ from engine import report_send
 from engine.legacy_names import private_dir
 from engine.reminder_content import own_address
 from engine.storage import WriteContext
-from engine.workspace import init_workspace
+from engine.workspace import Workspace, init_workspace
 from tests.conftest import DEMO_B
 
 TOKEN = "test-token-value"
@@ -170,6 +170,15 @@ def test_no_connection_says_offline(monkeypatch):
     monkeypatch.setattr(engine.net, "TRANSPORT", httpx.MockTransport(refuse))
     done = report_send.send(LOCAL_FORM, words=WORDS, reply_to="", version="1", problems="")
     assert (done.ok, done.why) == (False, "offline")
+
+
+def make_client_for(tmp_path, address: str):
+    """The same workspace again, as after a restart."""
+    ws = Workspace(tmp_path / "ws")
+    flags = {"storage.backups.automatic": False, **({"ui.report_to": address} if address else {})}
+    cfg = ws.config(env={}, flags=flags)
+    app = create_app(ws, cfg, TOKEN, ui_dist=ws.root / "no-ui")
+    return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}), app, cfg
 
 
 def make_client(tmp_path, address: str):
@@ -380,3 +389,58 @@ def test_lines_that_may_hold_the_assistants_words_go_as_removed_and_the_rest_of_
     (body,) = [b for _url, b in seen]
     assert body["problems"] == f"{LINES}\n{removed}"
     assert "engine.x: slow" in body["details"] and removed in body["details"] and printed[5:70] not in body["details"]
+
+
+# ---- a slow screen is told once, sent once, and never asked about again (S-1012) -------------------------
+
+
+def _slow(tmp_path, route: str = "/api/people", times: int = 3, ms: float = 9000):
+    from engine import slow_screens
+
+    found = slow_screens.for_workspace(tmp_path / "ws")
+    for _ in range(times):
+        found.note(route, ms)
+
+
+def test_a_slow_screen_is_sent_once_with_the_report_and_remembered_across_a_restart(tmp_path, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(200, seen))
+    client, app, cfg = make_client(tmp_path, LOCAL_FORM)
+    with client:
+        _slow(tmp_path)
+        (offer,) = client.get("/api/report/facts").json()["slow_screens"]
+        # The same fingerprint named twice is one copy; one the app doesn't know is ignored.
+        sent = client.post(
+            "/api/report/send",
+            json={"words": WORDS, "problems": LINES, "slow": [offer["fingerprint"], offer["fingerprint"], "nope"]},
+        )
+        assert sent.json()["ok"] is True
+        ((_, body),) = seen
+        assert body["problems"].count(offer["text"]) == 1 and body["problems"].startswith(LINES)
+        # Submitted: never offered again, and a second report carries no copy.
+        assert client.get("/api/report/facts").json()["slow_screens"] == []
+        seen.clear()
+        again = client.post("/api/report/send", json={"words": WORDS, "slow": [offer["fingerprint"]]})
+        assert again.json()["ok"] is True
+        assert offer["text"] not in seen[0][1]["problems"]
+    # A restart: the in-memory times start clean, the screen is slow again the same day, and it is still not offered.
+    from engine import slow_screens
+
+    slow_screens._by_workspace.clear()
+    client2, app2, _ = make_client_for(tmp_path, LOCAL_FORM)
+    with client2:
+        _slow(tmp_path)
+        assert client2.get("/api/report/facts").json()["slow_screens"] == []
+
+
+def test_a_slow_screen_that_failed_to_send_is_still_offered_and_a_copy_does_not_count_as_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine.net, "TRANSPORT", serve(503))
+    client, app, _ = make_client(tmp_path, LOCAL_FORM)
+    with client:
+        _slow(tmp_path)
+        (offer,) = client.get("/api/report/facts").json()["slow_screens"]
+        sent = client.post("/api/report/send", json={"words": WORDS, "slow": [offer["fingerprint"]]})
+        assert sent.json()["ok"] is False
+        assert [x["fingerprint"] for x in client.get("/api/report/facts").json()["slow_screens"]] == [
+            offer["fingerprint"]
+        ]

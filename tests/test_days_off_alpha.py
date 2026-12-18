@@ -233,3 +233,51 @@ def test_the_evening_brief_names_a_day_off_only_the_day_before_it(env):
 def test_the_monday_briefing_has_no_days_off_line_of_its_own(env):
     lines, found = _line(env, "monday", MONDAY)
     assert lines == [] and found.sections == []
+
+
+# ---- an open absence is never shown with a made-up return (S-1058, review of 4C) -------------------------------------
+
+
+def test_an_open_absence_shows_since_when_and_never_a_made_up_return_day(env):
+    """S-1058: on the Wednesday of an absence with no return date the row is held as before, the section carries the
+    first day and no return day, and the next step says no return date was given; after the return is reported the real
+    day shows and the open wording is gone."""
+    _, cfg, store = env
+    wait = cfg.ui.followups.undated_after_days
+    person = _other(cfg, store)
+    monday, wednesday = date(2026, 12, 7), date(2026, 12, 9)
+    action = _told_action(store, cfg, person, wednesday - timedelta(days=wait))
+    found = store.read().get("person", person)
+    with store.transaction() as tx:
+        tx.update(
+            "person",
+            person,
+            {"away": [{"start": monday.isoformat(), "end": None, "label": None, "open": True}]},
+            _W,
+            read_version=found.version,
+        )
+    assert days_off.back_on(store.read(), cfg, person, wednesday) is not None, "scheduling still has a day"
+    section, row = _row(store, cfg, wednesday, action, person)
+    assert not row["chase_due"], "held as before"
+    assert section.out_until is None and section.out_since == monday.isoformat()
+    assert row["next_step"] == cfg_word(cfg, "followups.next.back_open")
+    assert "back on" not in row["next_step"]
+    # The return is reported: the period now ends on Friday, so the person is back on the Monday and the day is real.
+    found = store.read().get("person", person)
+    with store.transaction() as tx:
+        tx.update(
+            "person",
+            person,
+            {"away": [{"start": monday.isoformat(), "end": date(2026, 12, 11).isoformat()}]},
+            _W,
+            read_version=found.version,
+        )
+    section, row = _row(store, cfg, wednesday, action, person)
+    assert section.out_since is None and section.out_until == date(2026, 12, 14).isoformat()
+    assert row["next_step"] != cfg_word(cfg, "followups.next.back_open") and "back on" in row["next_step"]
+
+
+def cfg_word(cfg, key: str) -> str:
+    from engine import sides
+
+    return sides.word(cfg, key)

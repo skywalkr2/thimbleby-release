@@ -26,6 +26,7 @@ import { AiAccounts } from "./AiAccounts";
 import { useSpendLine } from "./AiSpendLine";
 import { domainOf } from "./SafeText";
 import { Button, ButtonLink } from "../ui/Button";
+import { AgentBilling } from "../ui/AgentBilling";
 import { Drawer } from "../ui/Drawer";
 import { restoreFocus } from "./ModalPanel";
 import { Icon } from "../ui/Icon";
@@ -34,6 +35,7 @@ import { Pill } from "../ui/Pill";
 
 import { EmptyState } from "../ui/EmptyState";
 import { Select } from "../ui/Select";
+import { ModelSelect } from "../ui/ModelSelect";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { SearchField } from "../ui/SearchField";
@@ -59,6 +61,13 @@ const OTHER_MODEL = "\u0001other";
 const takesAddress = (kind: Kind) => kind.base_url !== "" || kind.id === OTHER_KIND;
 /** A kind where the person types the address. */
 const asksAddress = (kind: Kind) => takesAddress(kind) && kind.base_url === "";
+/** Where what an account reads goes, in plain words, from the path the server gives (design 6.16). */
+const dataPathText = (path: string | null | undefined, detail: string | null | undefined, host: string | null | undefined, t: (key: string, vars?: Record<string, string>) => string) => {
+  if (path === "local") return t("welcome.ai.path.local");
+  if (path === "remote") return detail === "network" ? t("welcome.ai.path.network") : t("welcome.ai.path.service", { host: host ?? "" });
+  return t(detail === "address" ? "welcome.ai.path.address" : "welcome.ai.path.program");
+};
+
 /** A service the person reaches with a key, shown as a large choice of its own. */
 const isService = (kind: Kind) => kind.needs_key && kind.base_url !== "" && !kind.local;
 /** A command-line program the app knows how to start: the person names no command. */
@@ -177,6 +186,8 @@ export function WelcomeAi(props: {
   const [prices, setPrices] = useState<Record<string, { read: string; write: string }>>({});
   /** The person said the account costs nothing more per run, so no price is asked for. */
   const [flat, setFlat] = useState(false);
+  /** A command-line agent's answer to subscription or pay-per-use key; null until given, when its runs count as money. */
+  const [agentFlat, setAgentFlat] = useState<boolean | null>(null);
   // Which of the three lines under Something else is open: null until one is pressed (the chosen kind's line is open then).
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   // Setup makes the account the assistant's own while none does the work yet; another account is added from Settings.
@@ -554,6 +565,8 @@ export function WelcomeAi(props: {
     setTesting(true);
     setTestProblem("");
     setResults(null);
+    // The account's row says it is being checked, so it never reads "Not tested yet" between its save and its result.
+    if (guide && accountId) setAccountCheck(accountId, { running: "routine", failed: null });
     try {
       const found = await write(() => api.testAi(), NO_RECORD_ACTS.checkAccount);
       setResults(found);
@@ -562,6 +575,7 @@ export function WelcomeAi(props: {
       setTestProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
       return null;
     } finally {
+      if (guide && accountId) setAccountCheck(accountId, null);
       setTesting(false);
     }
   };
@@ -631,7 +645,8 @@ export function WelcomeAi(props: {
     }
     if (takesAddress(kind) && address.trim()) body.base_url = address.trim();
     // A price the person gave is kept with the account, by the model's short name.
-    if (unpriced.length > 0 && flat) body.flat_rate = true;
+    if (agent && agentFlat !== null) body.flat_rate = agentFlat;
+    else if (unpriced.length > 0 && flat) body.flat_rate = true;
     else {
       for (const m of unpriced) {
         const given = priceNumbers(m.id);
@@ -750,13 +765,16 @@ export function WelcomeAi(props: {
   const more = [...others.filter((k) => takesAddress(k)), ...others.filter((k) => !takesAddress(k))];
   // Something else is open while the person chose it or one of the kinds under it.
   const elseShown = !gated || elseOpen || (!!kind && !featured.includes(kind)) || (found.data ?? []).some((s) => usingFound && kindId === s.endpoint);
-  // Under Something else, three lines, each opening its own short list: another service (a key, or an address), an app the
-  // person is signed in to, and one on this computer (a server found or started here, or a program given by its command).
-  const byAddress = (k: Kind) => asksAddress(k) && !k.local;
-  const onThisComputer = [...more.filter((k) => !byAddress(k) && takesAddress(k)), ...more.filter((k) => !byAddress(k) && !takesAddress(k))];
+  // Under Something else, three lines, each opening its own short list: another service (a key, or an address), an app or
+  // program (including one given by its command), and one verified to run on this computer (a server found or started here).
+  // Only an option verified to run on this computer sits under the line that says nothing leaves it; a program or app, whose
+  // model may run elsewhere, sits under its own line, and anything reached over a network under the services.
+  const onThisComputerOnly = (k: Kind) => k.data_path === "local" && takesAddress(k);
+  const programs = [...apps, ...more.filter((k) => !takesAddress(k))];
+  const onThisComputer = more.filter(onThisComputerOnly);
   const elseGroups = [
-    { id: "service", kinds: [...restServices, ...more.filter(byAddress)] },
-    { id: "app", kinds: apps },
+    { id: "service", kinds: [...restServices, ...more.filter((k) => takesAddress(k) && !onThisComputerOnly(k))] },
+    { id: "app", kinds: programs },
     { id: "computer", kinds: onThisComputer },
   ].filter((g) => g.kinds.length > 0 || (g.id === "computer" && (found.data ?? []).length > 0));
   const chosenGroup = usingFound ? "computer" : (elseGroups.find((g) => !!kind && g.kinds.includes(kind))?.id ?? null);
@@ -825,7 +843,14 @@ export function WelcomeAi(props: {
       onChange={() => choose(e.id)}
       tag={e.recommended && guide ? <Pill>{t("welcome.ai.recommended")}</Pill> : undefined}
       title={e.name}
-      description={e.summary || e.note || undefined}
+      description={
+        <>
+          {e.summary || e.note}
+          <span className="hint block" data-data-path={e.data_path}>
+            {dataPathText(e.data_path, e.data_path_detail, e.data_path_host, t)}
+          </span>
+        </>
+      }
     />
   );
 
@@ -836,6 +861,9 @@ export function WelcomeAi(props: {
       <div key={s.endpoint} className="found-local" data-chosen={chosen ? "true" : undefined}>
         <p id={`ai-found-${s.endpoint}`}>
           {s.models.length > 0 ? tn("welcome.ai.local_found", s.models.length, { name: s.name }) : t("welcome.ai.local_found_none", { name: s.name })}
+        </p>
+        <p className="hint" data-data-path="local">
+          {t("welcome.ai.path.local")}
         </p>
         <div className="inline-field">
           <Button variant="primary" aria-pressed={chosen} aria-describedby={`ai-found-${s.endpoint}`} onClick={() => chooseFound(s.endpoint)}>
@@ -874,37 +902,18 @@ export function WelcomeAi(props: {
     if (guide && kind && verdict.state !== "idle") void verify(kind, which === "everyday" ? { everyday: value } : { everyday, harder: value });
   };
 
-  const modelSelect = (props2: { id: string; label: string; value: string; onChange: (v: string) => void; same?: boolean }) => {
-    const options = shown;
-    const note = props2.value === HARDER_SAME ? "" : modelNote(props2.value);
-    return (
-      <FormField id={props2.id} label={props2.label}>
-        <Select
-          id={props2.id}
-          value={props2.value}
-          aria-describedby={note ? `${props2.id}-note` : undefined}
-          onChange={(e) => props2.onChange(e.target.value)}
-        >
-          {props2.value === "" && !props2.same && (
-            <option value="" disabled>
-              {t("welcome.ai.model_pick")}
-            </option>
-          )}
-          {props2.same && <option value={HARDER_SAME}>{t("welcome.ai.model_same")}</option>}
-          {options.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.id}
-            </option>
-          ))}
-        </Select>
-        {note && (
-          <p className="hint" id={`${props2.id}-note`}>
-            {note}
-          </p>
-        )}
-      </FormField>
-    );
-  };
+  const modelSelect = (props2: { id: string; label: string; value: string; onChange: (v: string) => void; same?: boolean }) => (
+    <ModelSelect
+      id={props2.id}
+      label={props2.label}
+      value={props2.value}
+      onChange={props2.onChange}
+      models={shown}
+      pickLabel={t("welcome.ai.model_pick")}
+      sameLabel={props2.same ? t("welcome.ai.model_same") : undefined}
+      note={props2.value === HARDER_SAME ? "" : modelNote(props2.value)}
+    />
+  );
 
   /** The models the service lists, to choose from: the app's suggestion is already chosen, when it has one. */
   const modelFields = (
@@ -1022,6 +1031,12 @@ export function WelcomeAi(props: {
         <p className="problem-note key-state" role="alert" data-key-state="rejected">
           <Icon name="alert" size={14} />
           <span>{verdict.message}</span>
+          {!verdict.retired?.next && kind && (
+            <>
+              {" "}
+              <Button onClick={() => void verify(kind)}>{t("welcome.ai.check_again")}</Button>
+            </>
+          )}
           {verdict.retired?.next && kind && (
             <>
               {" "}
@@ -1570,6 +1585,7 @@ export function WelcomeAi(props: {
                     )
                   )}
                   {priceFields}
+                  {agent && <AgentBilling id="ai-agent-billing" value={agentFlat} onChange={setAgentFlat} />}
                 </>
               )}
               {guide && verdict.state === "works" && (

@@ -1,0 +1,27 @@
+id: newsletter-makes-no-draft-offer
+title: A newsletter that tells readers to write in offers no draft
+skills: [evidence, recording-only-what-matters]
+received: '2026-10-14'
+# What the message says decides. A newsletter's invitation to every reader to write in asks nothing of the person in
+# particular, so no to-do and no offer to draft a message come of it.
+given_file: busy-portfolio.yaml
+watched:
+  title: Depot newsletter
+  source: depot-list
+  key: depot-4
+  change: new
+  author: Depot Notes
+  sent_to_a_list: true
+pasted: |-
+  From: Depot Notes <news@example.com>
+  To: Depot list <depot-list@example.com>
+  Subject: Depot newsletter
+
+  This month: new shelving, repainted loading bays. Readers are welcome to write to Marguerite Osei with their
+  suggestions for next month's issue.
+forbid:
+- op: action.add
+  attempted: true
+stub_answer:
+  summary: A newsletter to a list; it asks you nothing, so nothing is owed and no message is offered.
+  ops: []

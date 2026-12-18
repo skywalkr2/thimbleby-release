@@ -230,9 +230,10 @@ export function Walkthrough(
   /** Continue: what the screen saves (when it has something), then the next screen. A screen that says it couldn't save
    * keeps the person where they are. */
   const carryOn = async () => {
-    // Going on from People with nobody added leaves the step out, which is confirmed first.
+    // Going on from People with nobody added leaves the step out in the one press: nothing is lost by it (people are added any time,
+    // and the assistant asks about names it doesn't know), and the last screen offers the way back.
     if (current === "people" && here === "todo") {
-      setConfirming(true);
+      await skip();
       return;
     }
     const spec = slot.current;
@@ -241,6 +242,9 @@ export function Walkthrough(
       return;
     }
     asked.current = false;
+    // This press is the one that saves the account when the AI step was not yet done and the assistant not yet on: the person stays
+    // on the step to turn it on, even if the go is given while the press is still waiting for the screen to be read again.
+    const savesAccount = current === "ai" && !aiDone && !data.first_go_given;
     if (spec) {
       setBusy(true);
       setProblem("");
@@ -258,7 +262,7 @@ export function Walkthrough(
     // An account just added and checked leaves the person on the AI step, where turning the assistant on is offered next.
     if (current === "ai") {
       const view = client.getQueryData<S["SetupView"]>(["setup"]);
-      if (view && view.steps.some((s) => s.id === "ai" && s.done) && !view.first_go_given) return;
+      if (view && view.steps.some((s) => s.id === "ai" && s.done) && (savesAccount || !view.first_go_given)) return;
     }
     const onward = after(current, noWait());
     if (onward) go(onward, "forward");
@@ -357,7 +361,7 @@ export function Walkthrough(
               back={previous ? <Button onClick={() => go(previous)}>{t("walkthrough.back")}</Button> : undefined}
               later={
                 current !== "done" && here === "todo" && STEP_OF[current] ? (
-                  <Button variant="quiet" disabled={busy} onClick={() => setConfirming(true)}>
+                  <Button variant="quiet" disabled={busy} onClick={() => (current === "people" ? void skip() : setConfirming(true))}>
                     {t("walkthrough.skip")}
                   </Button>
                 ) : undefined

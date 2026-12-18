@@ -136,6 +136,7 @@ def test_the_command_runs_in_the_source_folder(monkeypatch, checkout, capsys):
         return (0, "abc1234\n" if command[1] == "rev-parse" else "") if capture else (0, "")
 
     monkeypatch.setattr(cli, "repo_root", lambda: checkout)
+    monkeypatch.setattr(cli, "update_workspaces", lambda workspace: [])  # no workspace is looked for or opened
     monkeypatch.setattr(cli, "run_command", run)
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     assert main(["update"]) == 0
@@ -154,7 +155,7 @@ def digest(folder: Path) -> dict[str, str]:
 
 @pytest.fixture
 def backup(tmp_path):
-    """A workspace made from demo-a that an old computer had open, and one dated backup of it."""
+    """A workspace made from made-up-a that an old computer had open, and one dated backup of it."""
     ws = init_workspace(tmp_path / "ws", template=DEMO_A, git=False)
     offsite = tmp_path / "offsite"
     offsite.mkdir()

@@ -167,7 +167,8 @@ def test_a_rule_stated_in_a_note_applies_at_once_with_its_read_back_and_undo(env
     assert back["applies"]["targets"][0]["field"] == "project"
     assert [o["id"] for o in back["overlaps"]] == [existing]
     assert back["count"] >= 1 and back["unchanged"]
-    shown = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    listed = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    shown = client.get(f"/api/changes/{listed['id']}").json()
     assert shown["changeset"]["ops"][0]["read_back"]["overlaps"][0]["text"] == OLD
     rule_id = outcome["records"][0]["id"]
     assert store.read().get("rule", rule_id).data["status"] == "active"

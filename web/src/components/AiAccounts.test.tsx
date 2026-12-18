@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
+import { resetAccountChecks, setAccountCheck } from "../lib/account-checks";
 import { RestartNotice, RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp } from "../test-utils";
 import { AiAccounts } from "./AiAccounts";
@@ -31,7 +32,7 @@ const account = (name: string, extra: Partial<S["AiAccountView"]> = {}): S["AiAc
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -50,6 +51,12 @@ const LIST = [
 
 const SAVED = { changes: [], fingerprint: "fp-2", needs_restart: false };
 
+/** What the service lists for any saved account in these tests. */
+const LISTED = { models: ["model-a", "model-b", "model-y", "model-z"].map((id) => ({ id })), problem: null };
+const EVERYDAY = "AI model for everyday work";
+const HARDER = "AI model for harder work";
+const HARDER_OPTIONAL = "AI model for harder work (optional)";
+
 function api(extra: Record<string, (body: unknown) => unknown> = {}) {
   return fakeApi({
     "GET ai/accounts": () => LIST,
@@ -57,6 +64,7 @@ function api(extra: Record<string, (body: unknown) => unknown> = {}) {
     "GET settings": () => ({ fingerprint: "fp-1", items: [LIMIT] }),
     "GET setup": () => ({ steps: [], finished: false, local: true }),
     "GET ai/skills": () => ({ min_score: 0.8, stale_days: 60, accounts: [] }),
+    "POST ai/models": () => LISTED,
     ...extra,
   });
 }
@@ -66,6 +74,16 @@ const row = async (name: string) => (await screen.findByText(name, { selector: "
 const menu = async (user: ReturnType<typeof userEvent.setup>, name: string, item: string) => {
   await user.click(within(await row(name)).getByRole("button", { name: `More actions for ${name}` }));
   await user.click(await screen.findByRole("menuitem", { name: item }));
+};
+/** The list of a models field, once the service's answer has come. */
+const modelList = async (label: string) => {
+  const field = await screen.findByRole("combobox", { name: label });
+  await waitFor(() => expect(field).toBeEnabled());
+  return field;
+};
+const pick = async (user: ReturnType<typeof userEvent.setup>, label: string, model: string) => {
+  await user.click(await modelList(label));
+  await user.click(await screen.findByRole("option", { name: model }));
 };
 const answered = (name: string) => () => [{ tier: "account", account: name, main: false, ok: true, detail: "answered" }];
 
@@ -157,6 +175,24 @@ test("an account whose harder work is on a stronger model says so in its summary
   expect(main).not.toHaveTextContent("model-b");
 });
 
+test("every row says where what it reads goes, from its address: only a local one says it stays on this computer", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("here", { label: "Here account", data_path: "local", data_path_detail: null, data_path_host: "localhost" }),
+      account("lan", { label: "Network account", data_path: "remote", data_path_detail: "network", data_path_host: "192.168.1.20" }),
+      account("far", { label: "Far account", data_path: "remote", data_path_detail: "service", data_path_host: "api.service-a.example.com" }),
+      account("prog", { label: "Program account", kind: "app-a", data_path: "unknown", data_path_detail: "program", data_path_host: "" }),
+    ],
+  });
+  open();
+  expect(await row("Here account")).toHaveTextContent("Stays on this computer");
+  expect(await row("Network account")).toHaveTextContent("Goes to another computer on your network");
+  expect(await row("Network account")).not.toHaveTextContent("Stays on this computer");
+  expect(await row("Far account")).toHaveTextContent("Goes to api.service-a.example.com");
+  expect(await row("Program account")).toHaveTextContent("Where its model runs isn't known");
+  expect(await row("Program account")).not.toHaveTextContent("Stays on this computer");
+});
+
 test("every row says its role in words, its own name, what it covers, its state in words, and shows no id", async () => {
   api();
   open();
@@ -220,6 +256,81 @@ test("the one next step follows the state: add its key or see why; every other r
   expect(await row("Fresh")).toHaveTextContent("Not tested yet");
   expect(await row("Broke")).toHaveTextContent("Check failed for harder work");
   expect(await row("Paused")).toHaveTextContent(/Paused until .*2:20.* \(usage limit\)/);
+});
+
+test("an account being checked reads Checking, never Not tested yet (S-0918)", async () => {
+  api({ "GET ai/accounts": () => [account("fresh", { label: "Fresh" })] });
+  setAccountCheck("fresh", { running: "routine", failed: null });
+  open();
+  const shown = await row("Fresh");
+  expect(shown).toHaveTextContent("Checking it with the saved settings");
+  expect(shown).not.toHaveTextContent("Not tested yet");
+  resetAccountChecks();
+});
+
+test("a row says what the account may see and whether its price is known (S-0918)", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("every", { label: "Every", content_levels: null, price: { kind: "priced", uses: [{ tiers: ["routine"], input_per_million: 1, output_per_million: 5 }], varies: false } }),
+      account("some", { label: "Some", content_levels: ["private", "open"], price: { kind: "unknown", uses: [], varies: false } }),
+    ],
+  });
+  open();
+  const every = await row("Every");
+  expect(every).toHaveTextContent("Takes every kind of item");
+  expect(every).toHaveTextContent("Price: $1.00 to read and $5.00 to write, per million text units");
+  const some = await row("Some");
+  expect(some).toHaveTextContent("Takes only private, open items");
+  expect(some).toHaveTextContent("Price unknown");
+});
+
+test("rates that differ by kind of work say so and open in place, naming no model; an included account says Included (S-0918)", async () => {
+  const onCompare = vi.fn();
+  api({
+    "GET ai/accounts": () => [
+      account("varied", { label: "Varied", models: { everyday: "model-secret-a", harder: "model-secret-b" }, price: { kind: "priced", varies: true, uses: [{ tiers: ["routine"], input_per_million: 1, output_per_million: 5 }, { tiers: ["deep"], input_per_million: 3, output_per_million: 15 }] } }),
+      account("flat", { label: "Flat", price: { kind: "included", uses: [], varies: false } }),
+    ],
+  });
+  renderApp(<AiAccounts local onCompare={onCompare} />);
+  const varied = await row("Varied");
+  expect(varied).toHaveTextContent("Price differs by kind of work");
+  const open = within(varied).getByRole("button", { name: "See the rate for each kind of work" });
+  expect(open).toHaveAttribute("aria-expanded", "false");
+  await userEvent.setup().click(open);
+  expect(open).toHaveAttribute("aria-expanded", "true");
+  expect(varied).toHaveTextContent("everyday work: $1.00 to read and $5.00 to write, per million text units");
+  expect(varied).toHaveTextContent("harder work: $3.00 to read and $15.00 to write, per million text units");
+  expect(varied.textContent).not.toMatch(/model-secret/);
+  expect(onCompare).not.toHaveBeenCalled();
+  expect(await row("Flat")).toHaveTextContent("Included: no charge for each use on this account");
+});
+
+test("a subscription's cost today is said as an estimate of what it would cost on a key, never as an amount spent", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("plan", { label: "Plan", subscription: true, answered_at: hoursAgo(1), spent_today_usd: 0, equivalent_today_usd: 0.26 }),
+      account("metered", { label: "Metered", answered_at: hoursAgo(1), spent_today_usd: 0.4 }),
+    ],
+  });
+  open();
+  expect(await row("Plan")).toHaveTextContent("about $0.26 today if it were on a key (an estimate, not charged)");
+  expect((await row("Plan")).textContent).not.toMatch(/\$0\.26 today(?! if)/);
+  expect(await row("Metered")).toHaveTextContent("$0.40 today");
+  expect((await row("Metered")).textContent).not.toMatch(/estimate/);
+});
+
+test("an account with nothing left and no reset reads out of credit when pay-per-use and plan allowance used up when a subscription", async () => {
+  api({
+    "GET ai/accounts": () => [
+      account("metered", { label: "Metered", paused_until: "9999-01-01T00:00:00+00:00" }),
+      account("plan", { label: "Plan", paused_until: "9999-01-01T00:00:00+00:00", subscription: true }),
+    ],
+  });
+  open();
+  expect(await row("Metered")).toHaveTextContent("Out of credit.");
+  expect(await row("Plan")).toHaveTextContent("Plan allowance used up.");
+  expect((await row("Plan")).textContent).not.toMatch(/credit|9999/);
 });
 
 test("a key that ends soon says so in the state line; a far end date is a quiet part of the line above", async () => {
@@ -295,6 +406,55 @@ test("when the account it replaces fails its check it is not made a backup, and 
   await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/trial")?.body).toEqual({ fingerprint: "fp-1", use: { routine: "everyday", deep: "everyday" } }));
   expect(await screen.findByText("Helper now uses Trial account. Main account failed its test and isn't a backup.")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST ai/accounts/main")).toBe(false);
+});
+
+test("when removing deletes the saved key at once, Remove asks first and says the key is lost even if Undo restores the account", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "GET ai/accounts": () => [account("main", { label: "Main account", used_for: ["routine", "deep"] }), account("trial", { label: "Trial account", removal_deletes_sign_in: true })],
+    "POST ai/accounts/trial/remove": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }),
+  });
+  open();
+  await menu(user, "Trial account", "Remove");
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/Its saved key is deleted from this computer now\. Undo brings the account back, but not the key/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  expect(calls.some((c) => c.route === "POST ai/accounts/trial/remove")).toBe(false);
+  await user.click(within(dialog).getByRole("button", { name: "Remove it and delete the key" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST ai/accounts/trial/remove")).toBe(true));
+});
+
+test("a screen that was out of date: the server refuses, the question opens with the cursor on Cancel, its button sends the yes, and Cancel sends nothing more", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "POST ai/accounts/trial/remove": (sent) =>
+      (sent as { delete_sign_in?: boolean }).delete_sign_in
+        ? { changes: [], fingerprint: "fp-2", needs_restart: false }
+        : new Refuse(428, "Removing this deletes its saved sign-in from this computer now."),
+  });
+  open();
+  await menu(user, "Trial account", "Remove");
+  let dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/Its saved key is deleted from this computer now\. Undo brings the account back, but not the key/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(calls.filter((c) => c.route === "POST ai/accounts/trial/remove")).toHaveLength(1);
+  await menu(user, "Trial account", "Remove");
+  dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "Remove it and delete the key" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST ai/accounts/trial/remove").at(-1)?.body).toEqual({ fingerprint: "fp-1", delete_sign_in: true }));
+});
+
+test("with no key saved to lose, even with no grace period, Remove acts at once with Undo and asks nothing", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "GET settings": () => ({ fingerprint: "fp-1", items: [LIMIT], kept_secrets_undo_minutes: 0 }),
+    "POST ai/accounts/trial/remove": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }),
+  });
+  open();
+  await menu(user, "Trial account", "Remove");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(calls.some((c) => c.route === "POST ai/accounts/trial/remove")).toBe(true));
 });
 
 test("Remove acts at once, reads back with Undo, and Undo posts the change back to the settings", async () => {
@@ -493,26 +653,65 @@ test("Rename changes the name the person sees and nothing else", async () => {
   expect(await screen.findByText("Renamed to Spare key.")).toBeInTheDocument();
 });
 
-test("Change AI models edits the ids it has, can add one for harder work, and Cancel changes nothing", async () => {
+test("Change AI models opens on a list with the current model chosen, can add one for harder work, and Cancel changes nothing", async () => {
   const user = userEvent.setup();
   const calls = api({ "POST ai/accounts/trial": () => SAVED });
   open();
   await menu(user, "Trial account", "Change AI models");
-  const everyday = await screen.findByLabelText("AI model for everyday work");
-  expect(everyday).toHaveValue("model-a");
+  expect(await modelList(EVERYDAY)).toHaveTextContent("model-a");
+  expect(screen.queryByRole("textbox", { name: EVERYDAY })).toBeNull();
+  expect(calls.find((c) => c.route === "POST ai/models")?.body).toEqual({ endpoint: "service-a", account: "trial" });
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByLabelText("AI model for everyday work")).toBeNull();
+  expect(screen.queryByText(EVERYDAY)).toBeNull();
   expect(calls.some((c) => c.route === "POST ai/accounts/trial")).toBe(false);
   await menu(user, "Trial account", "Change AI models");
-  const again = await screen.findByLabelText("AI model for everyday work");
-  await user.clear(again);
-  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  await user.type(again, "model-z");
-  await user.type(screen.getByLabelText("AI model for harder work (optional)"), "model-y");
+  await pick(user, EVERYDAY, "model-z");
+  await pick(user, HARDER_OPTIONAL, "model-y");
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/trial")?.body).toEqual({ fingerprint: "fp-1", models: { everyday: "model-z", harder: "model-y" } }));
   expect(await screen.findByText("Changed the models for Trial account.")).toBeInTheDocument();
+});
+
+test("a model the account uses that the list no longer holds stays chosen and in the list", async () => {
+  const user = userEvent.setup();
+  api({ "GET ai/accounts": () => [account("trial", { label: "Trial account", models: { everyday: "model-gone" } })] });
+  open();
+  await menu(user, "Trial account", "Change AI models");
+  const field = await modelList(EVERYDAY);
+  expect(field).toHaveTextContent("model-gone");
+  await user.click(field);
+  expect(await screen.findByRole("option", { name: "model-gone" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "model-z" })).toBeInTheDocument();
+});
+
+test("a list that can't be read says why and falls back to typing the model's name, keeping the current one", async () => {
+  const user = userEvent.setup();
+  const calls = api({
+    "POST ai/models": () => ({ models: [], problem: "The service didn't accept the key. Check that it was copied whole and is still active." }),
+    "POST ai/accounts/trial": () => SAVED,
+  });
+  open();
+  await menu(user, "Trial account", "Change AI models");
+  const field = await screen.findByRole("textbox", { name: EVERYDAY });
+  expect(field).toHaveValue("model-a");
+  expect(screen.getByText(/didn't accept the key/)).toBeInTheDocument();
+  expect(screen.getByText("You can type the name of a model instead.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Try the list again" })).toBeInTheDocument();
+  await user.clear(field);
+  await user.type(field, "model-typed");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST ai/accounts/trial")?.body).toEqual({ fingerprint: "fp-1", models: { everyday: "model-typed" } }));
+});
+
+test("an account whose list is refused by the server still opens with typing as the fallback", async () => {
+  const user = userEvent.setup();
+  api({ "POST ai/models": () => new Refuse(500, "boom") });
+  open();
+  await menu(user, "Trial account", "Change AI models");
+  expect(await screen.findByRole("textbox", { name: EVERYDAY })).toHaveValue("model-a");
+  expect(screen.getByText("The list of models couldn't be read just now.")).toBeInTheDocument();
+  expect(screen.queryByText(/boom/)).toBeNull();
 });
 
 test("Change AI models saves with the fingerprint it opened with: a change made since is refused, the typed ids stay, and saving again is the person's own choice", async () => {
@@ -527,16 +726,15 @@ test("Change AI models saves with the fingerprint it opened with: a change made 
   await waitFor(() => expect(calls.some((c) => c.route === "GET settings")).toBe(true));
   const before = calls.filter((c) => c.route === "GET settings").length;
   await menu(user, "Trial account", "Change AI models");
-  const everyday = await screen.findByLabelText("AI model for everyday work");
+  await modelList(EVERYDAY);
   // Something else changed the settings after the form opened and read them.
   await waitFor(() => expect(calls.filter((c) => c.route === "GET settings").length).toBeGreaterThan(before));
   fingerprint = "fp-2";
-  await user.clear(everyday);
-  await user.type(everyday, "model-z");
+  await pick(user, EVERYDAY, "model-z");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("This was changed since you opened it. What you typed is still here; check it against what is saved now, then save again.")).toBeInTheDocument();
   expect(calls.filter((c) => c.route === "POST ai/accounts/trial").map((c) => (c.body as { fingerprint: string }).fingerprint)).toEqual(["fp-1"]);
-  expect(screen.getByLabelText("AI model for everyday work")).toHaveValue("model-z");
+  expect(screen.getByRole("combobox", { name: EVERYDAY })).toHaveTextContent("model-z");
   await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Changed the models for Trial account.")).toBeInTheDocument();
@@ -562,15 +760,13 @@ test("after a refusal the models nobody typed in are refreshed from what is save
   open();
   await screen.findByText("Trial account");
   await menu(user, "Trial account", "Change AI models");
-  const everyday = await screen.findByLabelText("AI model for everyday work");
-  await user.clear(everyday);
-  await user.type(everyday, "model-z");
+  await pick(user, EVERYDAY, "model-z");
   await user.click(screen.getByRole("button", { name: "Save" }));
   const lines = await screen.findByRole("status", { name: "Refreshed from what is saved now" });
   expect(lines).toHaveTextContent(/refreshed: AI model for harder work is now model-new, changed elsewhere at .*\d/);
   expect(lines).not.toHaveTextContent("everyday");
-  expect(screen.getByLabelText("AI model for everyday work")).toHaveValue("model-z");
-  await waitFor(() => expect(screen.getByLabelText("AI model for harder work")).toHaveValue("model-new"));
+  expect(screen.getByRole("combobox", { name: EVERYDAY })).toHaveTextContent("model-z");
+  await waitFor(() => expect(screen.getByRole("combobox", { name: HARDER })).toHaveTextContent("model-new"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST ai/accounts/trial")).toHaveLength(2));
@@ -587,7 +783,7 @@ test("a backup that gains a harder model offers to move its harder work there, c
   open();
   await menu(user, "Stand", "Change AI models");
   expect(screen.queryByRole("checkbox")).toBeNull();
-  await user.type(await screen.findByLabelText("AI model for harder work (optional)"), "model-y");
+  await pick(user, HARDER_OPTIONAL, "model-y");
   const move = await screen.findByRole("checkbox", { name: /harder-work model for backup too/ });
   expect(move).toBeChecked();
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -609,7 +805,7 @@ test("when the harder model fails its check the models are still saved and harde
   });
   open();
   await menu(user, "Stand", "Change AI models");
-  await user.type(await screen.findByLabelText("AI model for harder work (optional)"), "model-y");
+  await pick(user, HARDER_OPTIONAL, "model-y");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText(/The harder-work model failed its test.*no such model/)).toBeInTheDocument();
   expect(calls.filter((c) => c.route === "POST ai/accounts/stand").length).toBe(1);
@@ -620,10 +816,10 @@ test("a refused change shows the server's words and keeps the form open", async 
   api({ "POST ai/accounts/trial": () => new Refuse(400, "Name at least one model the account uses.") });
   open();
   await menu(user, "Trial account", "Change AI models");
-  await user.type(await screen.findByLabelText("AI model for harder work (optional)"), "model-y");
+  await pick(user, HARDER_OPTIONAL, "model-y");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Name at least one model the account uses.");
-  expect(screen.getByLabelText("AI model for harder work (optional)")).toHaveValue("model-y");
+  expect(screen.getByRole("combobox", { name: HARDER_OPTIONAL })).toHaveTextContent("model-y");
 });
 
 const OFFER = { offered: true, usd: 0.8, cases: 40, runs: 3 };
@@ -636,9 +832,7 @@ test("changing the model of an account that does the work is a switch: the cost 
   });
   open();
   await menu(user, "Main account", "Change AI models");
-  const field = await screen.findByLabelText("AI model for everyday work");
-  await user.clear(field);
-  await user.type(field, "model-z");
+  await pick(user, EVERYDAY, "model-z");
   const go = await screen.findByRole("button", { name: "Switch and check (about $0.80)" });
   expect(screen.getByRole("button", { name: "Switch without checking" })).toBeInTheDocument();
   await user.click(go);
@@ -887,4 +1081,21 @@ test("with no account Settings shows a warning row with the dot, the words and t
   // The one Add an account is in that row; the heading carries no second one.
   expect(screen.getAllByRole("button", { name: "Add an account" })).toHaveLength(1);
   expect(within(row).getByRole("button", { name: "Add an account" })).toBeInTheDocument();
+});
+
+test("a command-line agent's row asks whether it is on a subscription or a key, saves the answer with Undo, and the other rows don't ask", async () => {
+  const user = userEvent.setup();
+  const agent = account("helper", { label: "Helper agent", kind: "app-a", adapter: "cli-agent", has_key: false, key_state: "none", models: { default: "default" } });
+  const calls = api({
+    "GET ai/accounts": () => [account("main", { label: "Main account", used_for: ["routine", "deep"] }), agent],
+    "POST settings": () => ({ changes: [{ key: "ai.providers.helper.flat_rate", before: null, after: true, was_default: true, is_default: false }], fingerprint: "fp-2", needs_restart: false }),
+  });
+  open();
+  const asks = await screen.findAllByRole("combobox", { name: /subscription or a pay-per-use key/ });
+  expect(asks).toHaveLength(1);
+  await user.click(asks[0]);
+  await user.click(await screen.findByRole("option", { name: /^A subscription/ }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST settings")?.body).toEqual({ changes: { "ai.providers.helper.flat_rate": true }, reset: [], fingerprint: "fp-1" }));
+  expect(await screen.findByText(/Helper agent is on a subscription/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
 });

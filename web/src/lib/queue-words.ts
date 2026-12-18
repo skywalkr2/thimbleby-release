@@ -2,7 +2,7 @@
 // 7.7). The title is the item as a question with the item named in quotes; the primary button names what it does, and the
 // other answer is as specific, so nobody has to read the title again to know what they are agreeing to.
 import type { S } from "./api";
-import { day, wallWhen } from "./dates";
+import { clockDay, clockTime, day, wallWhen, writtenTime } from "./dates";
 import { shortTitle } from "./title-dates";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -39,6 +39,12 @@ function factKind(held: S["HeldAsk"], t: T): string {
   return t(`queue.held.fact_kind.${held.day && kinds.includes(held.day) ? held.day : "other"}`);
 }
 
+/** What yes does for a detail about a saved person: the value saved, for whom and on which side, in one sentence. */
+function personEffect(held: S["HeldAsk"], t: T): string {
+  const values = { value: held.value ?? "", kind: held.detail_kind ?? "", name: held.item, side: held.side_name ?? "" };
+  return t(`queue.held.will.${held.ask}${held.side_name ? "" : "_plain"}`, values);
+}
+
 /** A held line's title: the item as a question, named in quotes (design 7.6). */
 export function heldTitle(held: S["HeldAsk"], t: T): string {
   const item = shortTitle(held.item);
@@ -67,8 +73,55 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
       return t("queue.held.q.contradiction", { item });
     case "fact_date":
       return t("queue.held.q.fact_date", { item, date: held.value ? day(held.value) : "", kind: factKind(held, t) });
+    case "organization":
+      return t("queue.held.q.organization", { item });
+    case "contact":
+      return t("queue.held.q.contact", { kind: held.detail_kind ?? "", name: held.item });
+    case "relation":
+      return t("queue.held.q.relation", { name: held.item });
+    case "sender":
+      return t("queue.held.q.sender", { name: held.item });
     default:
       return item;
+  }
+}
+
+/** What happens if the person says yes to a held decision, in one sentence naming the item: the same words on Today's line, in
+ * the inspector, in a batch and wherever else the decision is shown (design 7.6). */
+export function heldEffect(held: S["HeldAsk"], t: T): string {
+  const item = shortTitle(held.item);
+  const from = held.from_value ?? "";
+  switch (held.ask) {
+    case "date":
+      return held.from_value ? t("queue.held.will.date_from", { item, from: day(held.from_value), date: held.value ? day(held.value) : "" }) : t("queue.held.will.date", { item, date: held.value ? day(held.value) : "" });
+    case "owner":
+      return from ? t("queue.held.will.owner_from", { item, from, name: held.to_name ?? "" }) : t("queue.held.will.owner", { item, name: held.to_name ?? "" });
+    case "routing":
+      return from ? t("queue.held.will.routing_from", { item, from, name: held.to_name ?? "" }) : t("queue.held.will.routing", { item, name: held.to_name ?? "" });
+    case "drop":
+      return (held.told ?? []).length > 0 ? t("queue.held.will.drop_tell", { item, names: (held.told ?? []).join(", ") }) : t("queue.held.will.drop", { item });
+    case "move":
+      return t("queue.held.will.move", { item, when: moveWhen(held, t) });
+    case "part":
+      return t("queue.held.will.part", { item });
+    case "ending":
+      return t("queue.held.will.ending", { item, who: endingWho(held, t) });
+    case "effort":
+      return t("queue.held.will.effort", { item, time: effortTime(held, t) });
+    case "remind":
+      return t("queue.held.will.remind", { item, when: held.value ? wallWhen(held.value) : "" });
+    case "contradiction":
+      return t("queue.held.will.contradiction", { item });
+    case "fact_date":
+      return t("queue.held.will.fact_date", { item, date: held.value ? day(held.value) : "", kind: factKind(held, t) });
+    case "organization":
+      return t("queue.held.will.organization", { item });
+    case "contact":
+    case "relation":
+    case "sender":
+      return personEffect(held, t);
+    default:
+      return t("queue.held.will.close", { item });
   }
 }
 
@@ -108,6 +161,12 @@ export function heldAnswers(held: S["HeldAsk"], t: T): { primary: string; other:
       return { primary: t("queue.held.a.contradiction"), other: t("queue.held.k.contradiction") };
     case "fact_date":
       return { primary: t("queue.held.a.fact_date"), other: t("queue.held.k.fact_date") };
+    case "organization":
+      return { primary: t("queue.held.a.organization"), other: "" };
+    case "contact":
+    case "relation":
+    case "sender":
+      return { primary: t(`queue.held.a.${held.ask}`), other: t(`queue.held.k.${held.ask}`) };
     default:
       return { primary: t("queue.held.a.close"), other: t("queue.held.k.close") };
   }
@@ -167,4 +226,27 @@ export function titleWords(title: S["ItemTitle"] | null | undefined, t: T, has?:
   const head = t(`queue.title.${title.kind}`, { who });
   // With no topic worth showing, the title is the kind and who it came from, never a cut-off sentence.
   return title.topic ? t("queue.title.with_topic", { head, topic: title.topic }) : head;
+}
+
+/** The kept organizations a named one could be, each as an answer: "It's Harbor Works (Day Job, harbor.example.org)". */
+export function heldOrganizationAnswers(held: S["HeldAsk"], t: T): Array<{ id: string; label: string }> {
+  return (held.choices ?? []).map((c) => ({
+    id: c.id,
+    label: t(c.detail ? "queue.held.a.organization_same" : "queue.held.a.organization_same_plain", { name: c.name, detail: c.detail ?? "" }),
+  }));
+}
+
+/** When a question or decision is needed by, at the precision it was given: a day, or a day with a time. */
+export function neededBy(line: S["QueueLineView"], t: T): string | null {
+  const when = line.needed_by;
+  if (!when) return null;
+  const at = writtenTime(when) ? `${day(clockDay(when))}, ${clockTime(when)}` : day(when);
+  return t("queue.needed_by", { when: at });
+}
+
+/** What waits on this line, one clause each, named in its own row: work that waits on a decision, or time-bound work a stopped
+ * assistant (stuck, held for a restart, the folder's handover) can't go ahead with until it is fixed. */
+export function awaiting(line: { kind: string; blocks?: S["QueueBlock"][] }, t: T): string[] {
+  const key = ["stuck", "restart", "handover"].includes(line.kind) ? "queue.blocks_stalled" : "queue.blocks";
+  return (line.blocks ?? []).map((b) => t(key, { what: b.text }));
 }

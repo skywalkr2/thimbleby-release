@@ -118,6 +118,7 @@ test.describe("mail and calendar acts", () => {
     const send = pane.getByRole("button", { name: "Approve and send" });
     await expect(send).toBeDisabled();
     await pane.getByRole("checkbox", { name: new RegExp(`I know about ${first.reply.sender}`) }).check();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await checkAccessibility(page);
     await send.click();
     const dialog = page.getByRole("dialog", { name: `Go ahead with this now: Reply to ${first.reply.sender}?` });
@@ -165,11 +166,12 @@ test.describe("mail and calendar acts", () => {
     await expect(messages).toContainText(`${first.reply.sender}: ${first.tidy.title}`);
     await checkAccessibility(page);
 
-    await pane.getByRole("button", { name: "Approve and send" }).click();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+    await pane.getByRole("button", { name: "Approve the mail change" }).click();
     const dialog = page.getByRole("dialog", { name: "Go ahead with this now: Archive 1 message?" });
     await expect(dialog.getByText(/You can take it back afterward/)).toBeVisible();
     expect((await seeded(page)).delivered).toHaveLength(before);
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Change my mail" }).click();
 
     // Sent, with Undo while the service allows it; Undo takes it back and says so.
     await expect(page.getByText("Sent the change to your mail.")).toBeVisible();
@@ -235,11 +237,12 @@ test.describe("mail and calendar acts", () => {
     await checkAccessibility(page);
 
     await pane.getByRole("checkbox", { name: new RegExp(`I know about ${first.invitation.organizer}`) }).check();
-    await pane.getByRole("button", { name: "Approve and send" }).click();
+    await pane.getByRole("checkbox", { name: "I checked every recipient and address" }).check();
+    await pane.getByRole("button", { name: "Approve and send the answer" }).click();
     const dialog = page.getByRole("dialog", { name: `Go ahead with this now: ${title}?` });
     await expect(dialog).toBeVisible();
     expect((await seeded(page)).delivered).toHaveLength(before);
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send the answer" }).click();
 
     await expect(page.getByText(`Sent the answer to ${first.invitation.title}.`)).toBeVisible();
     await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0); // others are told of an answer

@@ -19,11 +19,13 @@ from api.schemas import (
     StandingYesIn,
     StandingYesView,
 )
+from api.scoped import read_scoped
 from engine import act_accounts, reminder_content, reminder_lines, reminder_template, standing_yes
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.intake import IntakeError
 from engine.names import People
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -31,7 +33,7 @@ from engine.workspace import Workspace
 
 
 def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def guard(fn: Any) -> Any:
         try:
@@ -125,7 +127,7 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
         """End the standing yes for reminders, with Undo."""
         stands = standing_yes.active(store.read())
         if stands is None:
-            raise HTTPException(status_code=409, detail="nothing to end")
+            raise HTTPException(status_code=409, detail=said("routes.nothing_to_end"))
         op = {"op": "standing_yes.end", "id": stands.id}
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Ended the yes to reminders going without asking"))
         events.changed()
@@ -137,22 +139,24 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
         it. A time that has passed, or a choice with no time left, is refused in plain words."""
         record = store.read().get("action", action_id)
         if record is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         if body.choice is not None and body.at is not None:
-            raise HTTPException(status_code=409, detail="Pick a choice or a time, not both.")
+            raise HTTPException(status_code=409, detail=said("routes.pick_a_choice_or_a_time_not"))
         value: str | None = None
         if body.choice is not None or body.at is not None:
             found = reminder_lines.resolve(cfg, worker.now(), choice=body.choice, at=body.at)
             if found.status != "known" or found.at is None:
                 raise HTTPException(
                     status_code=409,
-                    detail="That time has passed. Pick a time that is still ahead."
+                    detail=said("routes.that_time_has_passed")
                     if body.at is not None
-                    else "That choice has no time left. Pick another.",
+                    else said("routes.that_choice_has_no_time_left"),
                 )
             value = found.at.isoformat()
         elif record.data.get("remind_at") is None:
-            raise HTTPException(status_code=409, detail="nothing to change")
+            raise HTTPException(status_code=409, detail=said("routes.nothing_to_change"))
         op = {
             "op": "record.edit",
             "record": {"kind": "action", "id": action_id},

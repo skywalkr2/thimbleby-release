@@ -6,13 +6,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
 
-import { copyPlain } from "../lib/copy";
 import { problemText } from "../lib/problem";
 import { readable } from "../lib/records";
 import { asReference } from "../lib/secret-ref";
 import { inOrder, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
-import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
+import { MadeKey } from "./MadeKey";
 import { SecretField } from "./SecretField";
 import { Button } from "../ui/Button";
 import { FormBlock } from "../ui/FormBlock";
@@ -160,7 +159,6 @@ export function BackupKey() {
   const { t } = useWords();
   const afterSave = useAfterSave();
   const fingerprint = useFreshFingerprint();
-  const { push } = useToasts();
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
   const state = useQuery({ queryKey: ["backup-key"], queryFn: api.backupKey });
   const base = useId();
@@ -183,11 +181,6 @@ export function BackupKey() {
     } finally {
       setMaking(false);
     }
-  };
-  const copy = async () => {
-    // A key is copied as plain text only.
-    const blocked = (await copyPlain(made ?? "")) === "blocked";
-    push({ message: t(blocked ? "toast.copy_blocked" : "backup_key.copied"), tone: blocked ? "warn" : undefined });
   };
   return (
     <section className="kept-secrets backups-block" aria-labelledby={`${base}-title`}>
@@ -221,23 +214,7 @@ export function BackupKey() {
           {problem}
         </p>
       )}
-      {made && (
-        <div className="made-key" role="group" aria-labelledby={`${base}-made-title`}>
-          <p className="what" id={`${base}-made-title`}>
-            {t("backup_key.made_title")}
-          </p>
-          <input type="text" readOnly value={made} aria-labelledby={`${base}-made-title`} onFocus={(e) => e.currentTarget.select()} />
-          <p className="hint">{t("backup_key.made_hint")}</p>
-          <Actions align="end">
-            <Button size="sm" onClick={() => void copy()}>
-              {t("backup_key.copy")}
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => setMade(null)}>
-              {t("backup_key.done")}
-            </Button>
-          </Actions>
-        </div>
-      )}
+      {made && <MadeKey value={made} onDone={() => setMade(null)} />}
     </section>
   );
 }

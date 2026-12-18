@@ -85,7 +85,7 @@ def test_a_manifest_field_is_caught(field):
 
 def test_a_command_is_caught_and_the_subcommand_names_come_from_the_parser():
     names = command_names()
-    assert {"serve", "init", "demo", "restore"} <= names
+    assert {"serve", "init", "restore"} <= names
     for name in names:
         assert problems(f"Run `cockpit {name}` again."), name
     for text in ("Run uv run pytest.", "Use uv sync first.", "Then npm install.", "Try git pull."):
@@ -272,7 +272,8 @@ def test_the_web_wording_test_lists_the_command_lines_own_subcommands():
     source = (Path(__file__).parent.parent / "web" / "src" / "wording" / "wording.test.ts").read_text()
     listed = re.search(r"const COMMANDS = \[(.*?)\];", source, re.S)
     assert listed, "the web wording test lists the commands it screens for"
-    assert set(re.findall(r'"([a-z-]+)"', listed.group(1))) == set(command_names())
+    # A source checkout may also carry the private sandbox command (`engine/sandbox_command.py`).
+    assert set(re.findall(r'"([a-z-]+)"', listed.group(1))) == set(command_names()) - {"demo"}
     files = re.search(r"const SETTINGS_FILES = \[(.*?)\];", source, re.S)
     assert files and set(re.findall(r'"([a-z]+)"', files.group(1))) == set(FILES)
 

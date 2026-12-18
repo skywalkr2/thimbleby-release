@@ -46,7 +46,9 @@ def read(client):
 
 
 def kinds(client, *wanted):
-    return [x for x in client.get("/api/today/queue").json() if x["kind"] in wanted]
+    # The batches that need no decision are Handled's, beside what Today holds.
+    lines = [*client.get("/api/today/queue").json(), *client.get("/api/handled/batches").json()]
+    return [x for x in lines if x["kind"] in wanted]
 
 
 def test_the_first_read_shows_the_look_back_date_and_the_choices_on_the_source(api):

@@ -59,7 +59,7 @@ test("key families built at run time are complete", () => {
     ...states.map((x) => `changes.state.${x}`),
     ...opStatuses.map((x) => `op.status.${x}`),
     "op.status.owner",
-    ...["done", "all"].map((x) => `changes.filter.${x}`),
+    ...["all", "decision", "unchecked", "checked"].map((x) => `changes.filter.${x}`),
     ...["connecting", "live", "offline"].filter((x) => x !== "live").map((x) => `live.${x}`),
     ...["next", "previous", "primary", "send_back", "copy", "edit", "move", "undo", "hand_in", "ask", "show_new", "help"].map((x) => `help.${x}`),
     ...["notes", "other"].map((x) => `task.${x}`),
@@ -144,13 +144,13 @@ test("no internal terms reach the screen", () => {
 
 // The same patterns as the server's wording check (api/screen_text.py): text the screen shows never names a settings
 // file, a secret reference, a settings key, a manifest field or a command. The settings files' names and the command
-// line's subcommands are listed here by hand; a server test checks that this list is the command line's own.
+// line's subcommands are listed here by hand; a server test checks that this list is the command line's own (a source
+// checkout's private sandbox command aside).
 const SETTINGS_FILES = ["workspace", "server", "storage", "ai", "dispatch", "checks", "language", "ui", "stages", "rules", "watch", "steward", "updates"];
 const COMMANDS = [
   "ai",
   "backup",
   "config",
-  "demo",
   "erase",
   "evaluate",
   "export",
@@ -171,8 +171,8 @@ const COMMANDS = [
 ];
 const VCS = "pull|push|commit|clone|checkout|status|add|merge|rebase|fetch|log|diff|reset|stash|init|config|remote|tag|branch";
 
-/** Entries that may name a command because they are shown only under a "For developers" disclosure. */
-const COMMAND_ALLOWED = new Set(["addons.demo_command"]);
+/** Entries that may name a command. None does now: no screen offers one to type. */
+const COMMAND_ALLOWED = new Set<string>();
 
 function wordingProblems(text: string): string[] {
   const found: string[] = [];

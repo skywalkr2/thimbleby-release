@@ -17,7 +17,7 @@ import { RowList } from "../ui/RowList";
 import { Select } from "../ui/Select";
 import { RowMenu } from "./RowMenu";
 
-type Period = { start: string; end: string | null; label: string | null };
+type Period = { start: string; end: string | null; label: string | null; open?: boolean };
 const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 
 /** The fields these sections own: the page's ordinary details and form leave them to this section. */
@@ -25,7 +25,7 @@ export const DAYS_OFF_FIELDS = new Set(["away", "days_off", "working_days", "hol
 
 function periodsOf(value: unknown): Period[] {
   if (!Array.isArray(value)) return [];
-  return value.map((p) => ({ start: writtenDay(String(p.start ?? "")), end: p.end ? writtenDay(String(p.end)) : null, label: p.label ? String(p.label) : null }));
+  return value.map((p) => ({ start: writtenDay(String(p.start ?? "")), end: p.end ? writtenDay(String(p.end)) : null, label: p.label ? String(p.label) : null, ...(p.open ? { open: true } : {}) }));
 }
 
 export function DaysOff(props: { kind: "person" | "team"; record: S["GenericRecordView"] }) {
@@ -63,7 +63,8 @@ export function DaysOff(props: { kind: "person" | "team"; record: S["GenericReco
     setEditing(null);
     requestAnimationFrame(() => addButton.current?.focus());
   };
-  const sayRange = (p: Period) => (p.end && p.end !== p.start ? t("daysoff.range", { from: day(p.start), to: day(p.end) }) : day(p.start));
+  const sayRange = (p: Period) =>
+    p.open ? t("daysoff.open", { from: day(p.start) }) : p.end && p.end !== p.start ? t("daysoff.range", { from: day(p.start), to: day(p.end) }) : day(p.start);
 
   return (
     <section className="panel-section" aria-labelledby={`${ids}-title`} data-days-off="">
@@ -145,7 +146,9 @@ function PeriodForm(props: { start: Period; onSave: (p: Period) => Promise<unkno
   const [first, setFirst] = useState(props.start.start);
   const [last, setLast] = useState(props.start.end ?? "");
   const [label, setLabel] = useState(props.start.label ?? "");
-  const inOrder = !last || !first || last >= first;
+  // Away with no return date yet: no last day, and the period runs on until one is given.
+  const [open, setOpen] = useState(!!props.start.open);
+  const inOrder = open || !last || !first || last >= first;
   const ready = !!first && inOrder;
   return (
     <form
@@ -153,16 +156,19 @@ function PeriodForm(props: { start: Period; onSave: (p: Period) => Promise<unkno
       aria-label={t("daysoff.form")}
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) void props.onSave({ start: first, end: last && last !== first ? last : null, label: label.trim() || null });
+        if (ready) void props.onSave(open ? { start: first, end: null, label: label.trim() || null, open: true } : { start: first, end: last && last !== first ? last : null, label: label.trim() || null });
       }}
       onKeyDown={(e) => e.key === "Escape" && props.onCancel()}
     >
       <FormField id={`${id}-first`} label={t("daysoff.first")}>
         <DateField id={`${id}-first`} autoFocus value={first} onChange={(e) => setFirst(e.target.value)} />
       </FormField>
-      <FormField id={`${id}-last`} label={t("daysoff.last")} optional hint={inOrder ? t("daysoff.last.hint") : t("daysoff.order")}>
-        <DateField id={`${id}-last`} aria-describedby={`${id}-last-hint`} min={first || undefined} value={last} onChange={(e) => setLast(e.target.value)} />
+      <FormField id={`${id}-last`} label={t("daysoff.last")} optional hint={open ? t("daysoff.no_return.last") : inOrder ? t("daysoff.last.hint") : t("daysoff.order")}>
+        <DateField id={`${id}-last`} aria-describedby={`${id}-last-hint`} min={first || undefined} value={open ? "" : last} disabled={open} onChange={(e) => setLast(e.target.value)} />
       </FormField>
+      <label>
+        <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} /> {t("daysoff.no_return")}
+      </label>
       <FormField id={`${id}-label`} label={t("daysoff.label")} optional hint={t("daysoff.label.hint")}>
         <input id={`${id}-label`} type="text" aria-describedby={`${id}-label-hint`} maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />
       </FormField>

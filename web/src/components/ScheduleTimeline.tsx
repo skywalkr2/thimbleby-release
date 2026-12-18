@@ -44,6 +44,7 @@ function whenOf(item: Item, t: T): string {
 /** The day a mark or row shows beside an item's title: its day; for a to-do past its day, drawn at today, the day it was due ("due Oct 14"). */
 function shownDay(item: Item, t: T, withWeekday = false): string {
   if (item.state === "overdue" && item.detail) return t("schedule.timeline.due_on", { day: monthDay(item.detail) });
+  if (withWeekday && item.start !== item.end) return t("schedule.timeline.range_short", { start: `${weekday(item.start)} ${monthDay(item.start)}`, end: monthDay(item.end) });
   return withWeekday ? `${weekday(item.start)} ${monthDay(item.start)}` : monthDay(item.start);
 }
 
@@ -81,13 +82,16 @@ function laneTitle(lane: Lane, other: string, t: T): string {
 /** The day an item is on the list: what is past due is held at today as one stack, so it is told apart by the day it was due. */
 const dueDay = (item: Item): string => (item.state === "overdue" && item.detail ? item.detail : item.start);
 
+/** The workspace's days off as one lane has them: a holiday the lane's side works is not a day off there. */
+const offFor = (off: TimelineData["off_days"], lane: Lane) => off.filter((o) => !(o.kind === "holiday" && (lane.works_on ?? []).includes(o.day)));
+
 function Details(props: { active: { item: Item; lane: Lane } | null; off: TimelineData["off_days"]; other: string; owners: (item: Item) => string }) {
   const { t } = useWords();
   const { active } = props;
   if (!active) return <p className="sr">{t("schedule.timeline.hint")}</p>;
   const { item, lane } = active;
   // The days off that fall on the item's days, from the workspace's and from its lane.
-  const offs = [...props.off, ...lane.days_off].filter((o) => o.day >= item.start && o.day <= item.end);
+  const offs = [...offFor(props.off, lane), ...lane.days_off].filter((o) => o.day >= item.start && o.day <= item.end);
   const owners = props.owners(item);
   const rows: [string, string][] = [
     [t("schedule.timeline.detail.kind"), kindWord(item, t)],
@@ -277,8 +281,9 @@ export function Timeline(props: {
               )}
               {group.lanes.map((lane) => {
                 const { placed, rows } = packedOf(lane);
-                const off = runsOf([...data.off_days, ...lane.days_off]);
+                const off = runsOf([...offFor(data.off_days, lane), ...lane.days_off]);
                 const own = lane.days_off.map((o) => t("schedule.timeline.off_on", { day: day(o.day), reason: o.reason || t(`schedule.timeline.off.${o.kind}`) }));
+                const works = data.off_days.filter((o) => o.kind === "holiday" && (lane.works_on ?? []).includes(o.day)).map((o) => `${o.reason || t("schedule.timeline.off.holiday")}, ${day(o.day)}`);
                 const id = `timeline-lane-${lane.project ?? "none"}`;
                 return (
                   <div key={lane.project ?? "none"} className={styles.lane} data-lane={lane.project ?? ""} data-depth={lane.depth}>
@@ -286,6 +291,7 @@ export function Timeline(props: {
                       <span className={styles.laneText}>{laneTitle(lane, other, t)}</span>
                     </Head>
                     {own.length > 0 && <p className="sr">{t("schedule.timeline.off_lane", { days: own.join("; ") })}</p>}
+                    {works.length > 0 && <p className="sr">{t("schedule.timeline.works_on", { days: works.join("; ") })}</p>}
                     <div className={styles.track} style={{ width: trackW, height: rows * ROW + 8 }}>
                       {off.map((r) => (
                         <span
@@ -299,17 +305,20 @@ export function Timeline(props: {
                       ))}
                       {todayX !== null && <span className={styles.todayLine} style={{ left: todayX }} aria-hidden="true" />}
                       <ul className={styles.items} aria-label={t("schedule.timeline.items", { lane: lane.name || other })}>
-                        {placed.map(({ item, x, w, row, point, flip }) => {
+                        {placed.map(({ item, x, w, row, point, flip, stub, below, stubAt }) => {
+                          const range = !point && item.start !== item.end;
                           const key = itemKey(lane, item);
                           return (
-                            <li key={key + item.title} className={styles.slot} style={{ left: x, width: w, top: 2 + row * ROW, height: ROW - 4 }} onMouseMove={() => setActive((now) => (now?.item === item ? now : { item, lane }))} onMouseLeave={() => setActive(null)}>
+                            <li key={key + item.title} className={styles.slot} style={{ left: x, width: w, top: 2 + row * ROW, height: (below ? 2 * ROW : ROW) - 4 }} onMouseMove={() => setActive((now) => (now?.item === item ? now : { item, lane }))} onMouseLeave={() => setActive(null)}>
                               <button
                                 type="button"
                                 className={styles.mark}
                                 data-kind={item.kind}
                                 data-state={item.state}
-                                data-bar={point ? undefined : w > TOUCH ? "" : undefined}
+                                data-bar={point ? undefined : stub || w > TOUCH ? "" : undefined}
+                                data-stub={stub ? "" : undefined}
                                 data-flip={flip ? "" : undefined}
+                                data-below={below ? "" : undefined}
                                 data-entry-key={item.entry ? key : undefined}
                                 data-item-key={key}
                                 data-color={item.entry && !item.entry.own && item.entry.kind !== "due" ? props.colorOf?.(item.entry) : undefined}
@@ -319,7 +328,17 @@ export function Timeline(props: {
                                 onBlur={(event) => releaseFocus(event)}
                                 onClick={() => open(item, props.onOpen)}
                               >
+                                {below && <span className={styles.lead} style={{ width: stubAt }} aria-hidden="true" />}
                                 <Shape item={item} />
+                                {stub !== undefined && <span className={styles.stub} style={{ width: stub }} aria-hidden="true" />}
+                                {range && (
+                                  <span className={styles.label} data-range-label="">
+                                    <span className={styles.pointDate} aria-hidden="true">
+                                      {t("schedule.timeline.range_short", { start: monthDay(item.start), end: monthDay(item.end) })}
+                                    </span>
+                                    <span className={styles.pointTitle} title={item.title}>{item.title}</span>
+                                  </span>
+                                )}
                                 {point && (
                                   <span className={styles.label}>
                                     <span className={styles.pointDate} aria-hidden="true">

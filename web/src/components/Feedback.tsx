@@ -22,6 +22,7 @@ import { FormField } from "../ui/FormField";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 const VIEW_LABEL: Record<CoreView, string> = {
   today: "nav.home",
+  briefing: "briefing.title",
   schedule: "schedule.title",
   "work/changed": "nav.changed",
   "work/since": "since.title",

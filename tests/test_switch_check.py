@@ -37,8 +37,10 @@ def env(tmp_path, monkeypatch):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
     raw = yaml.safe_load(path.read_text())
+    raw["providers"]["stub"]["flat_rate"] = False  # these tests spend money: a flat plan's cost never counts
     raw["providers"][OTHER] = {
         "adapter": "stub",
+        "flat_rate": False,
         "models": {"default": "other-a", "harder": "other-b"},
         "allowed_data": ["open", "internal", "restricted"],
     }

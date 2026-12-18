@@ -121,7 +121,10 @@ def test_what_makes_an_account_flat(env):
     provider.flat_rate = None
     assert pricing.is_flat(cfg, name)  # the stand-in is flat by what it is
     provider.adapter = "cli-agent"
+    assert not pricing.is_flat(cfg, name)  # flat only once the person says so
+    provider.flat_rate = True
     assert pricing.is_flat(cfg, name)
+    provider.flat_rate = None
     provider.adapter, provider.kind = HOSTED["adapter"], LOCAL["id"]
     assert pricing.is_flat(cfg, name)  # a server on this computer, by its kind in the catalog
     provider.kind = HOSTED["id"]

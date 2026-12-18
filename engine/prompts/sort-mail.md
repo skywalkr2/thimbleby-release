@@ -13,8 +13,11 @@ The answer is one of four words:
 - "personal": mail from someone the user knows personally, or about their private life. It is filed under the user's
   Personal project and handed in like any other mail; it is never hidden.
 - "sales": a newsletter, a promotion or an advertisement.
-- "notice": an automatic notice with nothing to do or track: a one-time code, a sign-in alert, a security notice, or
-  a message that only says a statement or a document is ready to view, with no amount or date in its header.
+- "notice": an automatic notice with nothing to do or track: a routine one-time code on its own (a code to verify a
+  sign-in), or a message that only says a statement or a document is ready to view, with no amount or date in its
+  header. A security or account notice is only a "notice" when its header is clearly such a routine code. One that
+  asks the user to do something (confirm a sign-in, verify an address, reset a password), reports a change to their
+  account (a recovery address, a password, a new device or sign-in) or is unclear from its header is "work".
 
 The kind is one of four words, and it is yours to decide:
 - "bill": a bill, an invoice or a statement the user may have to pay or keep. A message that only says a statement

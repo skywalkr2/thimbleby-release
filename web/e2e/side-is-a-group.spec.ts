@@ -32,8 +32,9 @@ const wider = (page: Page) => page.evaluate(() => document.documentElement.scrol
 test.describe("a business is a group, not a project", () => {
   test.beforeAll(async ({ request }) => {
     const made = await request.post("api/setup/business", { headers: AUTH, data: { name: SIDE, kind: "business", summary: SUMMARY } });
-    expect(made.ok()).toBe(true);
-    side = (await made.json()).project;
+    // A worker that starts beside another, or again after a failure, finds the business there already.
+    if (made.ok()) side = (await made.json()).project;
+    else side = ((await (await request.get("api/projects", { headers: AUTH })).json()) as Array<{ id: string; name: string }>).find((p) => p.name === SIDE)!.id;
     // A worker that starts again after a failure finds the project there already.
     const added = await request.post("api/projects", { headers: AUTH, data: { name: PROJECT, parent: side } });
     if (added.ok()) project = (await added.json()).id;
@@ -94,6 +95,45 @@ test.describe("a business is a group, not a project", () => {
     });
   }
 
+  test("S-1009. a project's whole row on a side's page opens the project from its blank part and from the keyboard, at 1280px and at 390px", async ({ page }) => {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("?token=e2e-token");
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
+      const open = async () => {
+        await go(page, `records/project/${encodeURIComponent(side)}`);
+        const region = page.getByRole("region", { name: "Projects", exact: true });
+        await expect(region.getByRole("link", { name: PROJECT })).toBeVisible(LOADED);
+        return region;
+      };
+      const opened = async () => {
+        await expect(page.getByRole("heading", { level: 1, name: PROJECT, exact: true })).toBeVisible(LOADED);
+        expect(page.url()).toContain(`records/project/${encodeURIComponent(project)}`);
+      };
+
+      // The click lands on the blank part of the row, well to the right of the words, not on the title.
+      let region = await open();
+      const row = region.locator("li", { has: page.getByRole("link", { name: PROJECT }) });
+      const box = (await row.boundingBox())!;
+      const words = (await region.getByRole("link", { name: PROJECT }).boundingBox())!;
+      const x = Math.min(box.x + box.width - 8, words.x + words.width + 40);
+      expect(x).toBeGreaterThan(words.x + words.width);
+      await page.mouse.click(x, box.y + box.height - 6);
+      await opened();
+
+      // The keyboard: one link in the row, reached by Tab, opened by Enter.
+      region = await open();
+      await expect(region.locator("li", { has: page.getByRole("link", { name: PROJECT }) }).getByRole("link")).toHaveCount(1);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await region.getByRole("heading", { level: 2, name: "Projects" }).evaluate((h) => (h as HTMLElement).setAttribute("tabindex", "-1"));
+      await region.getByRole("heading", { level: 2, name: "Projects" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(region.getByRole("link", { name: PROJECT })).toBeFocused();
+      await page.keyboard.press("Enter");
+      await opened();
+    }
+  });
+
   test("the business's page lists its projects and its Edit details has no target date, status or role", async ({ page }) => {
     await go(page, `records/project/${encodeURIComponent(side)}`);
     const inside = page.getByRole("region", { name: "Projects", exact: true });
@@ -150,9 +190,8 @@ test.describe("a business is also an organization", () => {
     await expect(page.getByRole("menuitem", { name: "Remove" })).toBeDisabled();
     await page.keyboard.press("Escape");
     // The business and its organization are one page: the organization's name opens the business's own page.
-    // A plain click on the name opens its detail beside the table; the detail's link is the page.
+    // A plain click on the name opens the page itself.
     await rows.getByRole("link", { name: SIDE }).click();
-    await page.getByRole("link", { name: `Open ${SIDE}'s page` }).click();
     await expect(page.getByRole("heading", { level: 1, name: SIDE, exact: true })).toBeVisible(LOADED);
     await expect(page).toHaveURL(/#records\/project\//);
     await expect(page.getByRole("region", { name: "Details", exact: true }).getByText("Organization", { exact: true })).toHaveCount(0);

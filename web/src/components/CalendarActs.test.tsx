@@ -176,6 +176,8 @@ describe("a new event", () => {
     renderApp(<NewEvent today="2026-11-02" />);
     await user.click(await screen.findByRole("button", { name: "Put on a calendar…" }));
     const choice = await screen.findByLabelText("Calendar");
+    // The panel is settled once the cursor has landed in its first field; the list is opened only after that.
+    await waitFor(() => expect(screen.getByLabelText("What")).toHaveFocus());
     expect(choice).toHaveValue("");
     expect(within(await snapshotOf(choice)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a calendar", "Home (a@example.com)", "Work (b@example.com)"]);
     await user.type(screen.getByLabelText("What"), "Dentist");
@@ -224,7 +226,7 @@ describe("in Waiting to go out", () => {
     expect(within(pane).getByText("When: Mon, Nov 2, 9:00 AM to Mon, Nov 2, 10:00 AM")).toBeInTheDocument();
     expect(within(pane).getByText("Alarm: 15 minutes before")).toBeInTheDocument();
     expect(within(pane).getByText("Calendar: your own calendar on Demo service (pat@example.com)")).toBeInTheDocument();
-    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Approve the calendar change" })).toBeInTheDocument();
   });
 
   test("a move says which event and the new time, and a cancel says it calls the event off", async () => {
@@ -238,6 +240,6 @@ describe("in Waiting to go out", () => {
     show(drafted({ action: "cancel", about: [event] }));
     const pane = await screen.findByRole("complementary", { name: "Cancel Planning session" });
     expect(within(pane).getByText("This calls the event off on the calendar.")).toBeInTheDocument();
-    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Approve the calendar change" })).toBeInTheDocument();
   });
 });

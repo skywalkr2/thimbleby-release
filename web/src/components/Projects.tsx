@@ -4,6 +4,7 @@
 // only (design 6.32). With none, the table is grouped by the configured grouping. A row, Enter on it or its name opens the
 // detail pane beside the table (over it when the priority columns would not fit, a drawer on a narrower window); the name's
 // link is the project's page for a new tab. Adding and editing happen in a drawer.
+import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
@@ -114,6 +115,7 @@ export function Projects() {
   const [chosen, setChosen] = useState<string | null>(null);
   const all = projects.data ?? [];
   const selected = all.find((p) => p.id === chosen) ?? null;
+  useRestoredRow(all.map((p) => p.id), setChosen);
   // A side is a group: it is no project to list, count, pick or edit here, so what is inside it is looked up among projects.
   const real = all.filter((p) => !p.side);
   const sides = new Map(all.filter((p) => p.side).map((p) => [p.id, p]));
@@ -187,9 +189,9 @@ export function Projects() {
                 name={{
                   header: t("projects.col.name"),
                   title: (p) => p.name,
-                  cell: (p, open) => (
+                  cell: (p) => (
                     <span className={styles.inside} data-depth={depth(p)} style={{ "--depth": depth(p) } as React.CSSProperties}>
-                      <a className={styles.name} href={viewHref(recordView("project", p.id))} onClick={open}>
+                      <a className={styles.name} href={viewHref(recordView("project", p.id))}>
                         {p.name}
                       </a>
                       {p.completed && p.group && <div className="hint">{t("projects.was_in", { group: p.group })}</div>}
@@ -219,13 +221,17 @@ export function Projects() {
                 selected={chosen}
                 onSelect={(p) => setChosen(p.id)}
                 actionsHeader={t("people.col.actions")}
-                actions={(p) => (
-                  <InRowActions.Provider value={true}>
-                    {statusDisagrees(p) && (
+                lead={(p) =>
+                  statusDisagrees(p) ? (
+                    <InRowActions.Provider value={true}>
                       <Button size="sm" variant="primary" onClick={() => setEditing(p)} aria-label={`${t("project.health.update")}: ${p.name}`}>
                         {t("project.health.update")}
                       </Button>
-                    )}
+                    </InRowActions.Provider>
+                  ) : null
+                }
+                actions={(p) => (
+                  <InRowActions.Provider value={true}>
                     <RowMenu label={p.name} actions={menu(p)} />
                   </InRowActions.Provider>
                 )}

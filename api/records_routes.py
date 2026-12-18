@@ -26,11 +26,13 @@ from api.schemas import (
     UnfiledItem,
     UnfiledView,
 )
+from api.scoped import read_scoped
 from engine import area_readers, areas, filing, project_knows, series_page
 from engine import settings as config_screens
 from engine import unfiled as unfiled_module
 from engine.applier import apply_as_person
 from engine.config import Config, ConfigError, load_config
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -38,7 +40,7 @@ from engine.workspace import Workspace
 
 
 def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def current() -> Config:
         """The settings as the files hold them now; the running app may have started with older ones."""
@@ -70,7 +72,9 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         project is an edit of the assistant's work, so each is recorded as a correction."""
         view = store.read()
         if view.get("project", body.project) is None:
-            raise HTTPException(status_code=404, detail=f"There is no project {body.project}.")
+            raise HTTPException(
+                status_code=404, detail=said("routes.there_is_no_project_project", project=body.project)
+            )
         try:
             ops = unfiled_module.file_ops(view, [(i.kind, i.id, i.read_version) for i in body.items], body.project)
             cs_id = apply_as_person(store, cfg, ops, "Filed under a project on screen")
@@ -157,7 +161,7 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
             settings=cfg.ui.series,
         )
         if found is None:
-            raise HTTPException(status_code=404, detail=f"There is no series {series_id}.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_series_seriesid", series_id=series_id))
         return SeriesPageView(**found)
 
     @r.get("/projects/{project_id}/knows")
@@ -167,7 +171,7 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         question asked for it."""
         found = project_knows.knows(store.read(), project_id, current())
         if found is None:
-            raise HTTPException(status_code=404, detail=f"There is no project {project_id}.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_project_project", project=project_id))
         return ProjectKnowsView(**found)
 
     @r.post("/projects/{project_id}/readers")
@@ -180,9 +184,9 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         view = store.read()
         project = view.get("project", project_id)
         if project is None:
-            raise HTTPException(status_code=404, detail=f"There is no project {project_id}.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_project_project", project=project_id))
         if not project.data.get("area"):
-            raise HTTPException(status_code=409, detail="Only an area of life has accounts picked for it.")
+            raise HTTPException(status_code=409, detail=said("routes.only_an_area_of_life_has_accounts"))
         try:
             made = area_readers.plan(view, current(), project_id, body.accounts)
         except ValueError as err:

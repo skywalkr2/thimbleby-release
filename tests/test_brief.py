@@ -869,11 +869,21 @@ CASES = [pytest.param(ws, case, id=f"{ws.name}-{case['id']}") for ws in WORKSPAC
 def test_each_workspace_has_all_ten_sample_mornings_as_cases_with_their_day_and_records():
     for ws in WORKSPACES:
         cases = load_cases(ws)
-        assert sorted(c["sample"] for c in cases) == list(range(1, 11)), ws.name
+        assert {c["sample"] for c in cases} == set(range(1, 11)), ws.name
         assert all(c["received"] and c["now"] and c["form"] == "morning" for c in cases)
         assert all(c.get("given") for c in cases), "a case carries the records its day starts from"
         quiet = {c["sample"] for c in cases if c.get("quiet")}
         assert quiet == {5, 10}, "the samples that need nothing are the quiet ones"
+
+
+def test_a_morning_with_two_items_moved_overnight_and_nothing_due_names_both_and_is_not_quiet(tmp_path):
+    case = next(c for c in load_cases(DEMO_A) if c["id"] == "brief-11-two-items-moved-and-nothing-due")
+    assert case["form"] == "morning" and not case.get("quiet")
+    outcome = run_case(DEMO_A, case, tmp_path)
+    assert outcome.problems == [], outcome.problems
+    changed = next(s for s in outcome.made.sections if s.key == "changed")
+    assert sorted(line.link[1] for line in changed.lines) == ["ACT-91", "ACT-92"]
+    assert not outcome.made.quiet
 
 
 @pytest.mark.parametrize(("ws", "case"), CASES)

@@ -1,0 +1,73 @@
+/* The briefing page: the brief's parts in a main column, and from 1024px the state of the briefing as a quiet panel beside it; below
+   that the panel is the last part of the page. Nothing here is wider than the window: every text wraps. */
+.page { min-width: 0; display: grid; gap: var(--space-4); align-content: start; }
+.layout { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+@media (min-width: 1024px) {
+  .layout { grid-template-columns: minmax(0, 1fr) minmax(15rem, 20rem); }
+}
+.main { min-width: 0; display: grid; gap: var(--space-5); }
+.part, .rail { min-width: 0; display: grid; gap: var(--space-2); align-content: start; }
+.part { gap: var(--space-3); }
+.rail { padding: var(--space-4); background: var(--surface); border: 1px solid var(--pane-border); border-radius: var(--radius-lg); color: var(--text-muted); }
+.rail .heading { color: var(--text); }
+.heading { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); }
+.part > .heading { font-family: var(--font-display); font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-medium); }
+.rail .heading:focus { outline-offset: 2px; }
+.sub { margin: 0; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-subtle); }
+.lines, .sources, .commitments { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); min-width: 0; }
+.commitments { gap: var(--space-1); }
+.commitments li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; overflow-wrap: anywhere; color: var(--text-muted); }
+
+/* What matters: the one thing to know first is a card with an accent edge and the page's one serif headline. */
+.lead { min-width: 0; display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-5); background: var(--surface); border: 1px solid var(--pane-border); border-left: 4px solid var(--warn); border-radius: var(--radius-lg); }
+.eyebrow { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); color: var(--warn); }
+.headline { margin: 0; min-width: 0; font-family: var(--font-display); font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-medium); letter-spacing: -0.01em; overflow-wrap: anywhere; }
+@media (min-width: 1024px) {
+  .headline { font-size: var(--text-title); line-height: var(--lh-title); }
+}
+/* The confirmed change under a consequence: smaller, with its kind in a pill. */
+.under, .what { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.under { color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.chip { flex: none; }
+
+.line { min-width: 0; display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--pane-border); border-radius: var(--radius-lg); }
+.consequence { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.consequenceText { font-weight: var(--weight-semibold); }
+.kind { flex: none; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-subtle); text-transform: none; }
+.meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
+.evidence { min-width: 0; display: grid; gap: var(--space-1); color: var(--text-muted); }
+.control { margin: 0; }
+
+/* Prepare next: the time stands in its own column beside the meeting; on a phone it leads the line. */
+.prepare { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--pane-border); border-radius: var(--radius-lg); }
+@media (min-width: 640px) {
+  .prepare:has(.time) { grid-template-columns: 5.5rem minmax(0, 1fr); }
+  .prepare .time { padding-right: var(--space-4); border-right: 1px solid var(--pane-border); }
+}
+.time { margin: 0; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.prepareBody { min-width: 0; display: grid; gap: var(--space-1); }
+.prepareTitle { margin: 0; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+@media (max-width: 639.98px) {
+  .time { font-weight: var(--weight-semibold); color: var(--text); }
+}
+
+.decision { min-width: 0; display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--pane-border); border-radius: var(--radius-lg); }
+.decisionText { font-weight: var(--weight-semibold); }
+
+/* On a phone: a source that is behind, in a short card near the top. The words say it; the dot only marks the place. */
+.gap { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-3); background: var(--warn-soft); border: 1px solid var(--pane-border); border-radius: var(--radius-md); }
+.details { grid-column: 2; justify-self: start; }
+.gapText { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 var(--space-2); overflow-wrap: anywhere; }
+.dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--warn); align-self: center; }
+
+.source { min-width: 0; display: grid; gap: var(--space-1); }
+.sourceHead { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.sourceHead strong { color: var(--text); }
+.state { color: var(--text-muted); }
+.quiet { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+/* "Show updated briefing" has a place of its own in the line under the title. The place always holds its room, with the
+   words unseen, so the line never changes height when an update arrives and nothing below it moves. */
+.slot { min-width: 0; }
+.held { visibility: hidden; font-weight: var(--weight-semibold); white-space: nowrap; }
+/* The button sits in the line like words, so showing it never makes the line taller. */
+.update { display: inline; min-height: 0; line-height: inherit; font-size: inherit; white-space: nowrap; }

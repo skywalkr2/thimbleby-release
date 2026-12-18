@@ -19,7 +19,7 @@ from engine.config.schema import Price
 from engine.dispatcher import process
 from engine.storage import Store, StoreError
 from engine.workspace import init_workspace
-from tests.conftest import DEMO_B, fixture_records, without_first_go
+from tests.conftest import DEMO_A, DEMO_B, fixture_records, without_first_go
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 PEOPLE = fixture_records(DEMO_B, "person")
@@ -35,6 +35,22 @@ def env(tmp_path):
     store = Store(ws.db_path, cfg=cfg)
     yield ws, cfg, store
     store.close()
+    set_responder(None)
+
+
+@pytest.fixture
+def app_in_a_workspace(tmp_path):
+    """The app on the fixture with two sides, with the ids of two of them."""
+    from api.app import create_app
+    from engine import sides
+
+    ws = init_workspace(tmp_path / "ws", template=DEMO_A, git=False)
+    without_first_go(ws.config_dir)
+    cfg = ws.config(env={}, flags={"server.base_path": "/"})
+    application = create_app(ws, cfg, "t", start_worker=False)
+    store = application.state.store
+    here, there = sides.side_ids(store.read(), cfg)[:2]
+    yield TestClient(application, headers={"Authorization": "Bearer t"}), ws, cfg, store, here, there
     set_responder(None)
 
 
@@ -147,6 +163,44 @@ def test_the_conversation_is_kept_on_the_record_oldest_first_and_other_records_h
     assert [r.id for r in conversation.turns(store.read(), "action", other.id)] == [c]
 
 
+def test_a_records_conversation_and_its_sources_parse_no_request_for_other_work(env, monkeypatch):
+    import engine.storage.store as store_mod
+    from engine import conversation_sources
+    from engine.storage import WriteContext
+
+    ws, cfg, store = env
+    a = say(env, "First")
+    b = say(env, "Second")
+    with store.transaction() as tx:
+        for _ in range(40):
+            tx.create(
+                "request",
+                {
+                    "task": "summarize",
+                    "state": "done",
+                    "created_at": NOW.isoformat(),
+                    "origin": "schedule",
+                    "waiting": "",
+                },
+                WriteContext(actor="engine", trust="trusted", op="test"),
+            )
+    parsed = []
+    real = store_mod._stored
+
+    def counted(row):
+        record = real(row)
+        if record.kind == "request" and record.data.get("task") != "ask":
+            parsed.append(record.id)
+        return record
+
+    monkeypatch.setattr(store_mod, "_stored", counted)
+    view = store.read()
+    assert [r.id for r in conversation.turns(view, "action", ACTION["id"])] == [a, b]
+    assert conversation.thread_turns(view, a) == []
+    conversation_sources.drew_on(ws, store, cfg, "action", ACTION["id"])
+    assert parsed == []  # none of the 40 requests for other work was read
+
+
 # ---- the answer, with its changes inline ----
 
 
@@ -237,3 +291,189 @@ def test_a_message_is_estimated_and_waits_for_the_go_above_the_amount_to_confirm
     held = store.read().get("request", made).data
     assert (held["state"], held["approval"]) == ("needs_you", "required") and held["estimate_usd"] > 0
     assert seen == [], "nothing was sent before the go"
+
+
+# ---- a question back, and Continue in a conversation ----
+
+
+def _answer(store, request: str, text: str, *, asks: str | None = None, cites=()) -> None:
+    with store.transaction() as tx:
+        tx.create(
+            "answer",
+            {"request": request, "text": text, "cites": list(cites), **({"asks": asks} if asks else {})},
+            conversation._ASK,
+        )
+
+
+def test_the_answer_op_keeps_what_it_asks_the_person_and_only_when_it_has_one(env):
+    ws, cfg, store = env
+    asking = {"op": "answer", "text": "Part of it.", "cites": [{"quote": ACTION["text"]}], "asks": " Which  printer? "}
+    set_responder(lambda task: json.dumps({"summary": "Asked.", "ops": [asking]}))
+    first = say(env)
+    process(ws, store, cfg, Router(cfg, store, env={}), first, now=NOW)
+    (kept,) = store.read().find("answer", {"request": first})
+    assert kept.data["asks"] == "Which printer?"
+    reply("Plain.", [ACTION["text"]])
+    second = say(env, "And now?")
+    process(ws, store, cfg, Router(cfg, store, env={}), second, now=NOW)
+    (plain,) = store.read().find("answer", {"request": second})
+    assert not plain.data.get("asks")
+
+
+def test_a_reply_to_the_assistants_question_carries_the_exchange_into_the_next_packet(env):
+    ws, cfg, store = env
+    cfg.steward.conversation.recent_turns = 1
+    cfg.steward.conversation.older_turn_chars = 20
+    first = say(env, "Who should get the proof copies, and by which date?")
+    _answer(store, first, "I can answer part of that.", asks="Which printer is it?")
+    second = say(env, "The one on the second floor, please.")
+    _answer(store, second, "Then it goes to them.")
+    third = say(env, "Is there anything else open on the same list?")
+    _answer(store, third, "Nothing.")
+    fourth = say(env, "Anything due this week at all?")
+    _answer(store, fourth, "No.")
+    fifth = say(env, "Thanks.")
+    text = packets.build(ws, store, cfg, fifth, NOW.date()).task.request
+    earlier = text.split("# Earlier in this conversation\n", 1)[1].split("<question>", 1)[0]
+    # recent_turns is 1, so the first two exchanges would be cut to a short line; the question back and its reply
+    # stay whole.
+    assert "- Asked: Who should get the proof copies, and by which date?" in earlier
+    assert "  You asked them: Which printer is it?" in earlier
+    assert "- Their reply to your question: The one on the second floor, please." in earlier
+    # Another older exchange is still only its question's short line, and the latest one is whole.
+    assert "- You were asked earlier: Is there anything e…" in earlier and "on the same list" not in earlier
+    assert "- Asked: Anything due this week at all?\n  You answered: No." in earlier
+    # When the message being answered is itself the reply, the packet says so beside the question.
+    fifth_first = say(
+        env, "Another thing?", record=next(a for a in store.read().list("action") if a.id != ACTION["id"]).id
+    )
+    _answer(store, fifth_first, "Part.", asks="Which one?")
+    reply_to = say(env, "That one.", record=next(a for a in store.read().list("action") if a.id != ACTION["id"]).id)
+    said = packets.build(ws, store, cfg, reply_to, NOW.date()).task.request
+    assert "You asked them: Which one?" in said and "their reply to your last question" in said
+
+
+def test_continuing_a_quick_ask_carries_the_question_and_its_permitted_context_and_starts_no_request(env):
+    ws, cfg, store = env
+    words = "Fictional minutes: the printer is booked for the twelfth."
+    other = "Fictional note from elsewhere: nothing to do with this."
+    import hashlib
+
+    from engine.storage import WriteContext
+
+    def saved(text: str) -> str:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        ws.sources_dir.mkdir(parents=True, exist_ok=True)
+        (ws.sources_dir / f"{digest}.txt").write_text(text, encoding="utf-8")
+        with store.transaction() as tx:
+            return tx.create(
+                "source",
+                {
+                    "received_at": "2026-10-01T09:00:00+00:00",
+                    "kind": "watched:mailbox",
+                    "title": text[:30],
+                    "content_hash": digest,
+                    "trust": "untrusted",
+                    "projects": [],
+                    "sensitivity": "internal",
+                },
+                WriteContext("watcher", "untrusted", "test.saved"),
+            ).id
+
+    read, unread = saved(words), saved(other)
+    with store.transaction() as tx:
+        made = tx.create(
+            "request",
+            {
+                "task": "ask",
+                "note": "When is the printer booked?",
+                "origin": "pm",
+                "state": "done",
+                "created_at": NOW.isoformat(),
+                "opened_from": {"kind": "action", "id": ACTION["id"]},
+                "pointed": {"read": [{"source": read}], "unread": []},
+                "dismissed": True,
+            },
+            conversation._ASK,
+        ).id
+    _answer(store, made, "It is booked.", asks="For which team?", cites=[{"quote": words, "source": read}])
+    before = len(store.read().list("request"))
+    placed = conversation.continue_ask(ws, store, cfg, made)
+    assert placed == ("action", ACTION["id"])
+    assert len(store.read().list("request")) == before, "continuing makes no request"
+    assert store.read().list("run") == [], "and prices and runs nothing"
+    first = store.read().get("request", made)
+    assert first.data["about"] == {"kind": "action", "id": ACTION["id"]} and first.data["carries"] == [read]
+    assert conversation.turns(store.read(), "action", ACTION["id"])[0].id == made
+    assert conversation.continue_ask(ws, store, cfg, made) == placed and len(store.read().list("request")) == before
+    # The person's reply is the next message: it holds the question, the answer, what it asked and the saved input.
+    reply_id = say(env, "For the design team.")
+    text = packets.build(ws, store, cfg, reply_id, NOW.date()).task.request
+    assert "You asked them: For which team?" in text and words in text and other not in text
+    assert unread not in (first.data["carries"])
+
+
+def test_without_a_record_a_continued_ask_becomes_a_thread_and_each_reply_names_the_first(app_in_a_workspace):
+    c, ws, cfg, store, here, there = app_in_a_workspace
+    first = c.post("/api/ask", json={"question": "What is booked?", "side": here}).json()["id"]
+    _answer(store, first, "Something is.", asks="Which one?")
+    before = len(store.read().list("request"))
+    got = c.post(f"/api/asks/{first}/continue")
+    assert got.status_code == 200 and got.json() == {"about": None, "thread": first}
+    assert len(store.read().list("request")) == before, "continuing made no request"
+    # The reply is the next ask of the thread, and stays on the first ask's side whatever the screen says.
+    second = c.post("/api/ask", json={"question": "The first one.", "thread": first, "side": there}).json()["id"]
+    assert store.read().get("request", second).data["thread"] == first
+    assert store.read().get("request", second).data["side"] == here
+    rows = c.get("/api/asks").json()
+    assert [r["id"] for r in rows] == [first], "the thread is one row"
+    assert rows[0]["thread"] == first and [f["id"] for f in rows[0]["follow_ups"]] == [second]
+    assert c.post("/api/ask", json={"question": "Nope.", "thread": second}).status_code == 404
+    assert c.post("/api/asks/REQ-none/continue").status_code == 404
+
+
+def test_a_threads_next_packet_holds_the_question_back_and_nothing_from_another_side(app_in_a_workspace):
+    import hashlib
+
+    from engine.storage import WriteContext
+
+    c, ws, cfg, store, here, there = app_in_a_workspace
+
+    def saved(text: str, project: str) -> str:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        ws.sources_dir.mkdir(parents=True, exist_ok=True)
+        (ws.sources_dir / f"{digest}.txt").write_text(text, encoding="utf-8")
+        with store.transaction() as tx:
+            return tx.create(
+                "source",
+                {
+                    "received_at": "2026-10-01T09:00:00+00:00",
+                    "kind": "watched:mailbox",
+                    "title": text[:30],
+                    "content_hash": digest,
+                    "trust": "untrusted",
+                    "projects": [project],
+                    "sensitivity": "internal",
+                },
+                WriteContext("watcher", "untrusted", "test.saved"),
+            ).id
+
+    mine = saved("Fictional words from this side only.", here)
+    theirs = saved("Fictional words from the other side only.", there)
+    first = c.post("/api/ask", json={"question": "What is booked?", "side": here}).json()["id"]
+    with store.transaction() as tx:
+        cur = tx.get("request", first)
+        tx.update(
+            "request",
+            first,
+            {"state": "done", "pointed": {"read": [{"source": mine}, {"source": theirs}], "unread": []}},
+            WriteContext("pm", "trusted", "ui"),
+            read_version=cur.version,
+        )
+    _answer(store, first, "Something is.", asks="Which one?")
+    assert c.post(f"/api/asks/{first}/continue").status_code == 200
+    assert store.read().get("request", first).data["carries"] == [mine], "the other side's input is never carried"
+    second = c.post("/api/ask", json={"question": "The first one.", "thread": first}).json()["id"]
+    text = packets.build(ws, store, cfg, second, NOW.date()).task.request
+    assert "You asked them: Which one?" in text
+    assert "Fictional words from this side only." in text and "from the other side only" not in text

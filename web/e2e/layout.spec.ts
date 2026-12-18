@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { overflow, plantClipped, tooWide } from "./overflow";
 import { openScreen } from "./open-screen";
 
 const strings: Record<string, string> = Object.fromEntries(
@@ -34,7 +35,7 @@ const SCREENS: Array<{ name: string; hash: string; ready: (page: Page) => Promis
     hash: "today",
     ready: async (page) => {
       await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible(LOADED);
-      await expect(page.locator('[data-queue-line="review"]').first()).toBeVisible(LOADED);
+      await expect(page.locator("[data-queue-line]").first()).toBeVisible(LOADED);
       // On the phone the rail's panels are folded to one line; the one holding the failed read says so, and is opened to measure it.
       const folded = page.getByRole("button", { name: /Came in/, expanded: false });
       const problems = page.locator("[data-source-problems]").first();
@@ -90,36 +91,15 @@ const section = (page: Page, name: string) => expect(page.getByRole("heading", {
 const heading = (page: Page, name: string | RegExp) => expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible(LOADED);
 const text = (page: Page, words: string) => expect(page.getByText(words.slice(0, 12)).first()).toBeAttached(LOADED);
 
-/** How wide the page and its body are against the window, and what sticks out past it without making the page scroll
- * (content a parent clips is as bad: it is cut off). Fixed layers and anything inside a box that scrolls itself are the
- * box's own business; so is text a cell ends in an ellipsis with its whole value as the title. */
-const overflow = (page: Page) =>
-  page.evaluate(() => {
-    const limit = window.innerWidth;
-    const scrolls = (el: Element | null): boolean => {
-      for (; el; el = el.parentElement) if (/auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
-      return false;
-    };
-    // Text that a table cell shortens on purpose is not cut off: it ends in an ellipsis and the cell's title holds the whole value.
-    const shortened = (el: Element): boolean => {
-      for (let up: Element | null = el; up; up = up.parentElement) {
-        const style = getComputedStyle(up);
-        if (style.overflowX === "hidden" && style.textOverflow === "ellipsis") return !!el.closest("[title]");
-      }
-      return false;
-    };
-    const cut: string[] = [];
-    for (const el of Array.from(document.querySelectorAll("body *"))) {
-      const box = el.getBoundingClientRect();
-      const parent = el.parentElement!.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0 && box.right > limit + 1 && parent.right <= limit + 1 && getComputedStyle(el).position !== "fixed" && !scrolls(el) && !shortened(el)) {
-        cut.push(`${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} reaches ${Math.round(box.right)}`);
-      }
-    }
-    return { window: limit, page: document.documentElement.scrollWidth, body: document.body.scrollWidth, cut: cut.slice(0, 5) };
-  });
-
-const tooWide = (found: Awaited<ReturnType<typeof overflow>>) => found.page > found.window || found.body > found.window || found.cut.length > 0;
+test("the width check refuses an element inside the window that is wider than the box clipping it", async ({ page }) => {
+  await page.goto("?token=e2e-token");
+  await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible(LOADED);
+  expect(tooWide(await overflow(page))).toBe(false);
+  await plantClipped(page);
+  const found = await overflow(page);
+  expect(found.cut.join()).toContain("300.0 wide in a clipping box of 200.0");
+  expect(tooWide(found)).toBe(true);
+});
 
 test.describe("no screen is wider than the window", () => {
   test.beforeEach(async ({ page }) => {
@@ -128,9 +108,9 @@ test.describe("no screen is wider than the window", () => {
     // The assistant's work on a note: a Today line to review, whose items the details pane shows.
     const handed = await page.request.post("api/handin", { data: { note: strings["web-02"] } });
     expect(handed.ok()).toBe(true);
-    // Today holds a new line back behind "new · Show" until a page load, so wait for it by what the server says.
+    // A batch that needs no decision is Handled's (design 7.7), so wait for it by what the server says there.
     await expect
-      .poll(async () => ((await (await page.request.get("api/today/queue")).json()) as Array<{ kind: string }>).some((line) => line.kind === "review"), {
+      .poll(async () => ((await (await page.request.get("api/handled/batches")).json()) as Array<{ kind: string }>).some((line) => line.kind === "review"), {
         timeout: 30_000,
       })
       .toBe(true);
@@ -160,17 +140,25 @@ test.describe("no screen is wider than the window", () => {
           await page.evaluate(() => document.querySelectorAll<HTMLElement>("body *").forEach((e) => (e.style.letterSpacing = "")));
         }
       }
-      // The details pane: the review line looked over, beside the queue or in place of its row.
+      // The batch looked over, under its row on Handled.
       await page.evaluate(() => {
-        window.location.hash = "today";
+        window.location.hash = "work/handled";
       });
-      const review = page.locator('[data-queue-line="review"]').first();
+      // A batch that needs no decision is Handled's (design 7.7): its items open under its row there.
+      const review = page.locator("[data-handled-batches] li[data-row]").first();
       await expect(review).toBeVisible(LOADED);
       await review.getByRole("button", { name: "Look over", exact: true }).click();
       await expect(page.locator("[data-batch-detail]").first()).toBeVisible(LOADED);
-      await expect(page.locator("[data-batch-detail]").first().getByRole("button", { name: /^Not right/ }).first()).toBeVisible(LOADED);
+      await expect(page.locator("[data-batch-detail]").first().getByRole("button", { name: /^Correct: / }).first()).toBeVisible(LOADED);
       const found = await overflow(page);
       if (tooWide(found)) wide.push(`Details at ${size.width}: ${JSON.stringify(found)}`);
+      // Left before the next width: below 1280px the review is a sheet with a history entry of its own, which it takes
+      // back off when a wider window turns it into the panel; a page load started while that step is under way would be
+      // cut short. Going to another screen closes it without that step.
+      await page.evaluate(() => {
+        window.location.hash = "work/open";
+      });
+      await expect(page.locator("[data-batch-detail]")).toHaveCount(0);
     }
     expect(wide).toEqual([]);
   });
@@ -287,7 +275,7 @@ test.describe("no screen is wider than the window", () => {
       // Open every line under Something else, so the longest cards show.
       const more = panel.getByRole("radio", { name: /Something else/ });
       if (await more.count()) await more.first().click();
-      for (const line of await panel.getByRole("button", { name: /^(Another service|An app you're signed in to|One on this computer)/ }).all()) {
+      for (const line of await panel.getByRole("button", { name: /^(Another service|An app or program|One on this computer)/ }).all()) {
         if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
       }
       await check(`${width}px, every kind shown`);

@@ -3,9 +3,11 @@ Practice for sorting mail from its headers (core playbook):
 - Judge only from the sender, the subject line and the service's categories. Never guess at what the message says.
 - Sales: a newsletter or a sender that is a shop or a service writing to sell; subjects with offers, discounts,
   "newsletter" or "digest".
-- Notice: an automatic message with nothing to do or track: a one-time or verification code, a sign-in alert, a
-  security notice, or a message that only says a statement or a document is available to view, with no amount or
-  date in its header.
+- Notice: an automatic message with nothing to do or track: a routine one-time or verification code on its own, or a
+  message that only says a statement or a document is available to view, with no amount or date in its header.
+- Security and account notices are cautious: one that asks for an action, reports a consequential change to the
+  account (a recovery address or password changed, a new sign-in or device) or is unclear from its header is work. Only
+  a clearly routine standalone code is a notice.
 - Bills, orders and deliveries are work, never sales and never notices: a statement with an amount or a date, an invoice or a bill that is due,
   an order confirmation or a receipt for something bought, and "has shipped", "out for delivery" or "delivered" notices
   are all tracked for the user, even from a "do not reply" address.

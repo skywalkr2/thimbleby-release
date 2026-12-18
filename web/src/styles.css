@@ -337,7 +337,14 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .asks { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 .asks .what { margin: 0; }
 .ask-answer, .ask-item { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
-.ask-item { border-left: 3px solid var(--border); padding-left: var(--space-3); }
+.ask-item, .ask-back { border-left: 3px solid var(--border); padding-left: var(--space-3); }
+/* What the assistant asks the person, apart from its answer; the thread of replies and the line that says where Ask was opened from. */
+.ask-back { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; border-left-color: var(--accent); }
+.ask-thread { display: grid; gap: var(--space-2); min-width: 0; }
+.ask-from { display: grid; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-2); }
+.ask-from-line { margin: 0; overflow-wrap: anywhere; }
+/* The line before something is sent: what it covers, what goes, who answers and what it may cost. */
+.disclosure { margin: var(--space-2) 0; min-width: 0; color: var(--text-muted); }
 .source-step { display: grid; gap: var(--space-1); }
 .source-step h4 { margin: 0; font-size: var(--text-md); }
 .list-accordion-item { border-bottom: 1px solid var(--border); }
@@ -487,11 +494,13 @@ input[data-key-field-state="works"] { border-color: var(--ok); }
 .meeting-line [data-field] { min-width: 0; margin-bottom: 0; }
 /* The day and the two times are one row; on a narrow window the day has a row of its own and the two times share the next. */
 .meeting-times { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-3); min-width: 0; }
+.meeting-times [data-field] { min-width: 0; margin-bottom: 0; }
+.meeting-times > .hint { grid-column: 2 / -1; margin: 0; }
 @media (max-width: 639.98px) {
   .meeting-times { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .meeting-times > [data-field]:first-child { grid-column: 1 / -1; }
+  .meeting-times > .hint { grid-column: 1 / -1; }
 }
-.meeting-times [data-field] { min-width: 0; margin-bottom: 0; }
 .meeting-line > .problem-note { display: flex; align-items: flex-start; gap: var(--space-2); }
 .meeting-line > .problem-note svg { flex: none; margin-top: calc(var(--space-1) / 2); }
 textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: none; overflow: hidden; overflow-wrap: anywhere; }
@@ -640,6 +649,8 @@ pre.file-preview { margin: 0; max-height: 18rem; overflow: auto; white-space: pr
 /* The person's own to-dos on Follow-ups: one plain line that opens them, never a card of its own. */
 .own-todos-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); min-width: 0; }
 .own-todos-line a { display: inline-flex; align-items: center; min-height: 24px; font-weight: var(--weight-semibold); color: var(--text); }
+.wait-facts { margin: var(--space-1) 0 0; padding: 0; }
+.wait-facts a { display: inline-flex; align-items: center; min-height: 24px; }
 .own-todos-line .muted { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 
 /* "Send one at a time" on a phone: a row of the list of its own, never a pill laid on the card's edge. */
@@ -698,3 +709,17 @@ pre.file-preview { margin: 0; max-height: 18rem; overflow: auto; white-space: pr
 
 /* The AI step's question starts its own section: clear space above it, set off from the account's result by a hairline. */
 fieldset.allow-question[data-ui="group"] { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+/* Before and Now: two labelled blocks side by side where they fit, stacked below; long values scroll inside, never widen the page. */
+.before-now { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: var(--space-3); min-width: 0; font-size: var(--text-sm); }
+.bn-side { min-width: 0; background: var(--surface-sunk); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); }
+.bn-label { margin: 0 0 var(--space-1); font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); font-weight: var(--weight-semibold); }
+.bn-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+.bn-line del { text-decoration: line-through; }
+.bn-line ins { text-decoration: underline; text-underline-offset: 2px; }
+.bn-fold { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font-size: var(--text-meta); text-decoration: underline; text-underline-offset: 2px; }
+span.bn-fold { color: var(--text-muted); text-decoration: none; display: block; }
+/* Correct beside the record and its evidence: the context and the note side by side where they fit, stacked below. */
+.correct-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: var(--space-3); min-width: 0; }
+.correct-context, .correct-fields { min-width: 0; display: grid; gap: var(--space-2); align-content: start; }
+.correct-context .because { font-size: var(--text-sm); }
+.matter { font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); }

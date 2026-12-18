@@ -31,6 +31,8 @@ const state = (over: Partial<S["BackupStatus"]> = {}): S["BackupStatus"] => ({
   newest_hours: 1,
   newest_at: "2026-10-28T09:00:00+00:00",
   problem: null,
+  key_pending: false,
+  place_asked: false,
   ...over,
 });
 
@@ -38,7 +40,7 @@ const view = (over: Partial<S["BackupsView"]> = {}): S["BackupsView"] => ({
   state: state(),
   message: "Backed up 1 h ago.",
   targets: [{ path: "/mnt/drive", label: "Drive", reachable: true, last_success: "2026-10-28T09:00:00+00:00", last_error: null }],
-  copies: [{ target: "Drive", path: "/mnt/drive/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: false, local: false }],
+  copies: [{ target: "Drive", path: "/mnt/drive/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: false, local: false, owner_unchecked: false }],
   schedule: true,
   switch: true,
   local_path: "/home/person/ws-backups",
@@ -88,7 +90,7 @@ test("it shows where backups go, the last backup and the copies, each with Resto
 test("Restore this copy asks first, in plain words, and a plain copy has no key field", async () => {
   const user = userEvent.setup();
   const calls = api(() => view(), [{ path: "/mnt/drive", label: "Drive" }], {
-    "POST backups/restore": () => ({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3 }, can_restart: true }),
+    "POST backups/restore": () => ({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3, note: "" }, can_restart: true }),
   });
   open();
   await user.click(await screen.findByRole("button", { name: /^Restore the copy from / }));
@@ -110,13 +112,13 @@ test("Restore this copy asks first, in plain words, and a plain copy has no key 
 
 test("an encrypted copy asks for its key in the same dialog, with the cursor in that field, and a refused key is said there", async () => {
   const user = userEvent.setup();
-  const copy = { target: "Drive", path: "/mnt/drive/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: true, local: false };
+  const copy = { target: "Drive", path: "/mnt/drive/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: true, local: false, owner_unchecked: false };
   let refuse = true;
   const calls = api(() => view({ copies: [copy] }), [{ path: "/mnt/drive", label: "Drive" }], {
     "POST backups/restore": () =>
       refuse
         ? new Refuse(409, "That key doesn't open this backup. Use the key the backup was made with; nothing was restored.")
-        : { pending: { made_at: copy.made_at, kind: "backup", records: 3 }, can_restart: true },
+        : { pending: { made_at: copy.made_at, kind: "backup", records: 3, note: "" }, can_restart: true },
   });
   open();
   await user.click(await screen.findByRole("button", { name: /^Restore the copy from / }));
@@ -140,7 +142,7 @@ test("an encrypted copy asks for its key in the same dialog, with the cursor in 
 
 test("a restore waiting for the restart shows on the page with Restart now and Cancel, which cancels it", async () => {
   const user = userEvent.setup();
-  let pending: S["BackupsView"]["pending"] = { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3 };
+  let pending: S["BackupsView"]["pending"] = { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3, note: "" };
   const calls = fakeApi({
     "GET backups": () => view({ pending }),
     "GET settings": () => ({ fingerprint: "fp-1", items: [TARGETS([{ path: "/mnt/drive", label: "Drive" }])] }),
@@ -159,6 +161,31 @@ test("a restore waiting for the restart shows on the page with Restart now and C
   await waitFor(() => expect(calls.some((c) => c.route === "POST backups/restore/cancel")).toBe(true));
   expect(await screen.findByText("Okay. Nothing will be restored.")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByText(/at the next restart$/)).toBeNull());
+});
+
+const UNCHECKED = "This copy was made before copies listed their files, so it can't be checked that every file is there.";
+
+test("a waiting restore of an older copy shows the note that it can't be checked for every file", async () => {
+  api(() => view({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3, note: UNCHECKED } }));
+  open();
+  const line = await screen.findByText(/^Restores .+ at the next restart$/);
+  const box = line.closest("[data-restore-pending]") as HTMLElement;
+  expect(within(box).getByText(UNCHECKED)).toBeInTheDocument();
+});
+
+test("choosing an older copy says, beside the restore that is waiting, that it can't be checked for every file", async () => {
+  const user = userEvent.setup();
+  let pending: S["BackupsView"]["pending"] = null;
+  const staged = { made_at: "2026-10-28T09:00:00+00:00", kind: "backup" as const, records: 3, note: UNCHECKED };
+  api(() => view({ pending }), [{ path: "/mnt/drive", label: "Drive" }], {
+    "POST backups/restore": () => ((pending = staged), { pending: staged, can_restart: true }),
+  });
+  open();
+  await user.click(await screen.findByRole("button", { name: /^Restore the copy from / }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "Restore this copy" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await screen.findByText(UNCHECKED)).toBeInTheDocument();
 });
 
 test("a copy can't be restored while something stops it, and the page says why", async () => {
@@ -208,11 +235,11 @@ test("with no folder chosen it says backups are local only, lists the copy kept 
       view({
         state: state({ configured: false, last_success: null, age_hours: null, needs_attention: true }),
         targets: [],
-        copies: [{ target: "", path: "/data/ws-backups/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: false, local: true }],
+        copies: [{ target: "", path: "/data/ws-backups/ws-20261028-090000", name: "ws-20261028-090000", made_at: "2026-10-28T09:00:00+00:00", encrypted: false, local: true, owner_unchecked: false }],
         local_last_success: "2026-10-28T09:00:00+00:00",
       }),
     [],
-    { "POST backups/restore": () => ({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3 }, can_restart: true }) },
+    { "POST backups/restore": () => ({ pending: { made_at: "2026-10-28T09:00:00+00:00", kind: "backup", records: 3, note: "" }, can_restart: true }) },
   );
   open();
   const where = await screen.findByRole("region", { name: "Where backups go" });

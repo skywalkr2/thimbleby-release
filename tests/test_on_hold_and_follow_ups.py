@@ -325,3 +325,60 @@ def test_the_to_do_list_view_says_what_a_held_action_waits_for(api):
     client.post(f"{base}/actions/{mine.id}/hold", json={"waiting_for": "a reply"})
     row = next(t for t in client.get(f"{base}/today/todo").json() if t["action"] == mine.id)
     assert not row["overdue"] and row["on_hold"] == "a reply" and row["due"]
+
+
+# ---- a hold that ends on a day (S-1047) ------------------------------------------------------------------------------
+
+
+def test_a_hold_until_a_day_keeps_the_to_do_off_until_that_day_and_brings_it_back_then_without_moving_its_date(env):
+    """S-1047: on hold until a day, a to-do past its date is neither overdue nor in Today's overdue line; from the start
+    of that day in the person's time zone it is overdue again by its own date, and nothing about it moved."""
+    ws, cfg, store = env
+    me = cfg.workspace.user.person
+    mine = next(
+        a
+        for a in store.read().list("action")
+        if a.data["status"] == "open" and any(o["person"] == me for o in a.data["owners"])
+    )
+    due = (TODAY - timedelta(days=4)).isoformat()
+    _set(store, mine.id, due=due)
+    back = TODAY + timedelta(days=3)
+    put_on_hold(store, mine.id, "the holiday", until=back, now=NOW, here=zone(cfg))
+    hold = store.read().get("action", mine.id).data["on_hold"]
+    starts = datetime.fromisoformat(hold["until"])
+    assert (
+        starts.date() == back
+        and starts.utcoffset() == datetime.combine(back, datetime.min.time(), zone(cfg)).utcoffset()
+    )
+
+    def overdue(now):
+        item = next(t for t in todo(store, cfg, now) if t.action == mine.id)
+        lines = [line for line in queue(ws, store, cfg, now) if line.kind == "overdue"]
+        return item.overdue, any(mine.id in line.actions for line in lines)
+
+    assert overdue(NOW) == (False, False), "on hold: not overdue anywhere"
+    the_day_before = datetime.combine(back - timedelta(days=1), datetime.min.time().replace(hour=23), zone(cfg))
+    assert overdue(the_day_before) == (False, False)
+    that_morning = datetime.combine(back, datetime.min.time().replace(hour=8), zone(cfg))
+    assert overdue(that_morning) == (True, True), "back that day, in the person's time zone"
+    assert store.read().get("action", mine.id).data["due"] == due, "its date never moved"
+
+
+def test_a_hold_needs_its_day_after_today(env):
+    _, cfg, store = env
+    action_id, _ = _told(env, told_days_ago=1, due_in_days=3)
+    with pytest.raises(FollowUpError):
+        put_on_hold(store, action_id, "the holiday", until=TODAY, now=NOW, here=zone(cfg))
+    assert store.read().get("action", action_id).data["on_hold"] is None
+
+
+def test_undoing_a_hold_with_a_day_puts_back_what_was_there(env):
+    _, cfg, store = env
+    action_id, _ = _told(env, told_days_ago=1, due_in_days=3)
+    first = put_on_hold(store, action_id, "the quote", now=NOW, here=zone(cfg))
+    previous = put_on_hold(store, action_id, "the holiday", until=TODAY + timedelta(days=5), now=NOW, here=zone(cfg))
+    assert previous["waiting_for"] == "the quote" and "until" not in previous
+    restore_hold(store, action_id, previous)
+    assert store.read().get("action", action_id).data["on_hold"] == previous
+    restore_hold(store, action_id, first)
+    assert store.read().get("action", action_id).data["on_hold"] is None

@@ -27,6 +27,7 @@ from engine.config import Config
 from engine.names import People
 from engine.publisher import Publisher
 from engine.storage import Store, StoreError
+from engine.storage.store import id_number
 
 log = logging.getLogger(__name__)
 
@@ -76,13 +77,14 @@ class ReminderActs:
         hold."""
         changed = False
         view = self.store.read()
+        now = self.now()
         for found in self._reminder_acts():
             data = found.data
             if data["status"] not in _WITHDRAWABLE:
                 continue
             action = view.get("action", data["reminder"])
             why: str | None = None
-            if action is None or action.data.get("status") != "open" or standing_hold(view, action.data):
+            if action is None or action.data.get("status") != "open" or standing_hold(view, action.data, now=now):
                 why = "ended"
             elif not action.data.get("remind_at") or reminder_content.instant(
                 action.data["remind_at"]
@@ -110,13 +112,20 @@ class ReminderActs:
         view = self.store.read()
         now = self.now()
         wanted = self.cfg.steward.reminders.where == "app"
-        for action in view.list("action"):
-            have = reminder_entries.entries_of(view, action.id)
+        entries: dict[str, list[Any]] = {}
+        for entry in view.list("event"):
+            if entry.data.get("reminder"):
+                entries.setdefault(entry.data["reminder"], []).append(entry)
+        # Only a to-do with a reminder time, or one that has an entry, can need its entry made, moved or removed.
+        with_time = {a.id: a for a in view.shared_having("action", ("remind_at",))}
+        with_entry = {a.id: a for a in view.shared_among("action", entries)}
+        for action in sorted({**with_time, **with_entry}.values(), key=lambda a: (id_number(a.id) or 0, a.id)):
+            have = entries.get(action.id, [])
             at = reminder_entries.due_entry(view, action, now)
             if at is None:
                 cleared = bool(have) and (
                     action.data.get("status") != "open"
-                    or standing_hold(view, action.data)
+                    or standing_hold(view, action.data, now=now)
                     or not action.data.get("remind_at")
                 )
                 at_op = None if cleared else False
@@ -158,7 +167,7 @@ class ReminderActs:
             return False
         for action in view.list("action"):
             d = action.data
-            if d.get("status") != "open" or standing_hold(view, d) or not d.get("remind_at"):
+            if d.get("status") != "open" or standing_hold(view, d, now=now) or not d.get("remind_at"):
                 continue
             at = reminder_content.instant(d["remind_at"])
             key = (action.id, at)

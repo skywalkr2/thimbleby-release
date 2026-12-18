@@ -204,6 +204,12 @@ export function writtenDay(iso: string): string {
   return /^\d{4}-\d{2}-\d{2}/.exec(iso)?.[0] ?? iso;
 }
 
+/** The time of day ("HH:MM") a date-time is written with, exactly as written, or "" for a date alone: for the fields where a day
+ * and a time are edited together. */
+export function writtenTime(iso: string): string {
+  return /T(\d{2}:\d{2})/.exec(iso)?.[1] ?? "";
+}
+
 /** The time of day of a date-time the server wrote, on the person's clock (an instant with an offset is moved to their zone;
  * one with none is already theirs, as `wallTime` reads it). */
 export function clockTime(iso: string): string {

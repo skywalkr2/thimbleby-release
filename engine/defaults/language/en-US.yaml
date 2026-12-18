@@ -68,6 +68,9 @@ rule_report_phrases: [from now on, going forward, from here on, in future, shoul
 # Words that show a project's summary holds findings instead of its status.
 findings_words: [found, finding, findings, discovered, discrepancy, discrepancies, inconsistency, inconsistencies,
   mismatch, turns out]
+# The ambiguity filter's words: words that join more than one plan in the words a project's summary rests on. A
+# workspace's own list adds to these.
+plan_joiner_words: [and, both, each, as well as, along with, together with, plus, or, '&']
 # Words with which a run's summary speaks as the assistant instead of in plain past tense with the person as "you".
 first_person_words: [I, I'm, I've, I'll, I'd, me, my, myself, mine]
 # Phrases that say a change made a draft, a write-up or a file.

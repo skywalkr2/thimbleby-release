@@ -133,6 +133,6 @@ def test_an_action_the_assistant_added_shows_to_send_on_its_row_in_what_changed(
     with store.transaction() as tx:
         request = tx.get("request", request_id)
         tx.update("request", request_id, {"changeset": cs_id, "state": "review"}, _PM, read_version=request.version)
-    changes = client.get("/api/changes").json()
+    changes = [client.get(f"/api/changes/{c['id']}").json() for c in client.get("/api/changes").json()]
     ops = [o for c in changes if c["changeset"] for o in c["changeset"]["ops"] if o["op"] == "action.add"]
     assert ops and ops[0]["meta"]["to_send"] is True

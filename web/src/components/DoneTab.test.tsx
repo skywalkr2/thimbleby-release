@@ -1,5 +1,5 @@
 // The Done tab of To-dos (design 7.13, S-0428, answer 2): the last days' finished to-dos, newest first, grouped by day, each saying who
-// closed it, with "Not done after all" to reopen it, and "Older ones are in search" at the end; the tab has no count.
+// closed it, with "Not done after all" to reopen it, and no promise that older ones are in search, which reads open to-dos only; the tab has no count.
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -76,7 +76,8 @@ test("the tab lists what was finished by day, newest first, and each row says wh
   // The assistant's close says its name and the words it quoted; a close credited to somebody else names them.
   expect(rows[1]).toHaveTextContent(/^Send the signed sheetClosed by Helper · Quinn Sample replied on /);
   expect(rows[2]).toHaveTextContent("Done by Robin Sample");
-  expect(screen.getByText("Older ones are in search.")).toBeInTheDocument();
+  // Search reads only open to-dos, so the tab never promises that older ones are there.
+  expect(screen.queryByText(/in search/i)).toBeNull();
   // No row holds a quotation mark or any of the message's words until it is opened.
   expect(list.textContent).not.toMatch(/[“”"]/);
   expect(list.textContent).not.toContain("I sent it back on Tuesday");

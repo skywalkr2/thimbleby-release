@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from engine import knowledge, learning_effects
+from engine import knowledge, learning_effects, provenance
 from engine.cleaning import normalize
 from engine.records import Rule, Scope
 from engine.storage import WriteContext
@@ -135,9 +135,38 @@ def evidence_keys(view: Any, data: dict[str, Any]) -> set[tuple[str, str]]:
     return keys
 
 
-def corroboration(view: Any, data: dict[str, Any]) -> int:
-    """How many different messages agree on an entry: its own evidence and what was merged into it."""
-    return len(evidence_keys(view, data))
+def _reach_of(view: Any, cfg: Any, data: Any) -> frozenset[str] | None:
+    """The sides an entry's data is tied to (None when general), as `provenance.knowledge_sides` reads them."""
+    from types import SimpleNamespace
+
+    return provenance.knowledge_sides(view, cfg, SimpleNamespace(data=data))
+
+
+def same_reach(view: Any, cfg: Any, one: Any, two: Any) -> bool:
+    """Whether two entries reach the same sides: both general, or tied to the same sides. Two entries on different
+    sides never say the same thing, however alike their words: similarity never joins them. With no `cfg`, or fewer
+    than two sides, nothing is kept apart."""
+    if cfg is None or not provenance.has_sides(view, cfg):
+        return True
+    return _reach_of(view, cfg, one) == _reach_of(view, cfg, two)
+
+
+def corroboration(view: Any, data: dict[str, Any], cfg: Any = None) -> int:
+    """How many different messages agree on an entry: its own evidence and what was merged into it. With `cfg` and
+    more than one side, only evidence from the entry's own sides counts: another side's agreement is not agreement
+    (the entry's own sides are those its first evidence, project and scope name)."""
+    if cfg is None or not provenance.has_sides(view, cfg):
+        return len(evidence_keys(view, data))
+    own = _reach_of(view, cfg, {k: v for k, v in data.items() if k != "more_evidence"})
+    kept = {k: v for k, v in data.items() if k not in ("evidence", "more_evidence")}
+    keys: set[tuple[str, str]] = set()
+    for item in (data.get("evidence"), *(data.get("more_evidence") or [])):
+        if not item:
+            continue
+        theirs = _reach_of(view, cfg, {**kept, "applies_to": {}, "project": None, "evidence": item})
+        if theirs == own or (own is not None and theirs is not None and theirs <= own):
+            keys |= evidence_keys(view, {"evidence": item})
+    return len(keys)
 
 
 def scopes_overlap(a: dict[str, Any] | Scope, b: dict[str, Any] | Scope) -> bool:
@@ -163,11 +192,12 @@ def scopes_overlap(a: dict[str, Any] | Scope, b: dict[str, Any] | Scope) -> bool
 
 
 def duplicate_of(
-    view: Any, kind: str, data: dict[str, Any], *, own_id: str | None = None, alike: float = 1.0
+    view: Any, kind: str, data: dict[str, Any], *, own_id: str | None = None, alike: float = 1.0, cfg: Any = None
 ) -> Any | None:
     """The proposed or active entry of this kind that says the same thing over an overlapping target, if any; an
     active one first, then the oldest. `own_id` names an entry that is not its own duplicate (one asking which other
-    entry it would merge with). With `alike` below 1, words that are nearly the same count as the same thing."""
+    entry it would merge with). With `alike` below 1, words that are nearly the same count as the same thing. With
+    `cfg`, the two must also reach the same sides (`same_reach`)."""
     subject = subject_of(kind, data)
     if not subject:
         return None
@@ -178,6 +208,7 @@ def duplicate_of(
         and s.data.get("status") in ("active", "proposed")
         and _same_subject(subject, subject_of(kind, s.data), alike)
         and scopes_overlap(s.data.get("applies_to") or {}, data.get("applies_to") or {})
+        and same_reach(view, cfg, s.data, data)
     ]
     found.sort(key=lambda s: (s.data["status"] != "active", id_number(s.id) or 0))
     return found[0] if found else None
@@ -202,7 +233,9 @@ def _decisions(view: Any) -> dict[str, tuple[str, datetime]]:
     return found
 
 
-def near_discard(view: Any, kind: str, data: dict[str, Any], now: datetime, days: int, alike: float) -> Any | None:
+def near_discard(
+    view: Any, kind: str, data: dict[str, Any], now: datetime, days: int, alike: float, cfg: Any = None
+) -> Any | None:
     """A discarded entry of this kind that the person discarded in the last `days` days, with words alike enough
     (`alike`, 0 to 1) and an overlapping target, if any. An entry set aside with "just this time" is not one: the
     person said it was right, only not a pattern yet."""
@@ -216,8 +249,10 @@ def near_discard(view: Any, kind: str, data: dict[str, Any], now: datetime, days
         last = decided.get(stored.id)
         if d.get("status") != "discarded" or last is None or last[0] != "discarded" or last[1] < since:
             continue
-        if similarity(subject_of(kind, d), subject) >= alike and scopes_overlap(
-            d.get("applies_to") or {}, data.get("applies_to") or {}
+        if (
+            similarity(subject_of(kind, d), subject) >= alike
+            and scopes_overlap(d.get("applies_to") or {}, data.get("applies_to") or {})
+            and same_reach(view, cfg, d, data)
         ):
             return stored
     return None
@@ -325,25 +360,29 @@ def needs_answer(found: Proposal) -> bool:
     return found.came_from == FROM_CORRECTION or learning_effects.grants_power(found.kind, found.stored.data)
 
 
-def proposals(view: Any, *, alike: float = 1.0) -> list[Proposal]:
+def proposals(view: Any, *, alike: float = 1.0, cfg: Any = None) -> list[Proposal]:
     """Every entry waiting for the person's answer, oldest first, each with where it came from: those that grant
     power, which no input makes active. Tentative entries (describing, from inputs, waiting for more messages to agree)
     are `tentative`, never a question."""
-    return [p for p in every_waiting(view, alike=alike) if needs_answer(p)]
+    return [p for p in every_waiting(view, alike=alike, cfg=cfg) if needs_answer(p)]
 
 
-def tentative(view: Any, *, alike: float = 1.0) -> list[Proposal]:
+def tentative(view: Any, *, alike: float = 1.0, cfg: Any = None) -> list[Proposal]:
     """The describing entries from inputs that too few messages agree on yet: kept, unused, never asked about."""
-    return [p for p in every_waiting(view, alike=alike) if not needs_answer(p)]
+    return [p for p in every_waiting(view, alike=alike, cfg=cfg) if not needs_answer(p)]
 
 
-def every_waiting(view: Any, *, alike: float = 1.0) -> list[Proposal]:
+def every_waiting(view: Any, *, alike: float = 1.0, cfg: Any = None) -> list[Proposal]:
     """Every entry in the status `proposed`, oldest first, each with where it came from. A lesson that is only a value
     from one item is left out, and proposals of one kind that say nearly the same thing over the same work (at least
-    `alike` of their words shared) are one: the oldest."""
+    `alike` of their words shared, and, with `cfg`, reaching the same sides) are one: the oldest."""
     found: list[Proposal] = []
     for kind in KINDS:
-        waiting = [s for s in view.list(kind) if s.data.get("status") == "proposed" and _offered(kind, s)]
+        waiting = [
+            s
+            for s in view.shared_valued(kind, "status", ("proposed",))
+            if s.data.get("status") == "proposed" and _offered(kind, s)
+        ]
         if not waiting:
             continue
         creations = view.creations(kind) if hasattr(view, "creations") else None
@@ -353,6 +392,7 @@ def every_waiting(view: Any, *, alike: float = 1.0) -> list[Proposal]:
             if not any(
                 _same_subject(subject, subject_of(kind, k.data), alike)
                 and scopes_overlap(k.data.get("applies_to") or {}, s.data.get("applies_to") or {})
+                and same_reach(view, cfg, k.data, s.data)
                 for k in kept
             ):
                 kept.append(s)
@@ -364,13 +404,13 @@ def every_waiting(view: Any, *, alike: float = 1.0) -> list[Proposal]:
 # ---- expiry and the last review --------------------------------------------------------------------------------------
 
 
-def expire_due(store: Any, now: datetime, days: int) -> list[str]:
+def expire_due(store: Any, now: datetime, days: int, cfg: Any = None) -> list[str]:
     """Set the proposals from inputs that have waited more than `days` days to `expired`. Proposals from the person's
     own corrections never expire. Running it again changes nothing. Returns the ids expired."""
     view = store.read()
     due = [
         p
-        for p in every_waiting(view)
+        for p in every_waiting(view, cfg=cfg)
         if p.came_from == FROM_INPUT
         and (learned := _at(p.stored.data.get("learned_at"))) is not None
         and now - learned > timedelta(days=days)

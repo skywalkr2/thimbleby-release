@@ -172,7 +172,7 @@ const handledView = (side: string | null): S["HandledView"] => ({
   item: null,
   kept_days: 30,
   page_rows: 25,
-  counts: { set_aside: side ? 0 : 1, read: 0 },
+  counts: { set_aside: side ? 0 : 1, read: 0, work: 0 },
   kinds: [],
   groups: [],
 });
@@ -185,7 +185,7 @@ test("Handled for you has the filter, and a side is asked of the server so its c
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     ...withSide,
   });
-  renderApp(<Handled />);
+  renderApp(<Handled start="set_aside" />);
   await choose(SHOP_NAME);
   await waitFor(() => expect(calls.some((c) => c.route === `GET handled?tab=set_aside&q=&side=${SHOP}`)).toBe(true));
   expect(await screen.findByText(`Nothing handled on the ${SHOP_NAME} side.`)).toBeInTheDocument();
@@ -198,7 +198,7 @@ test("Handled for you with nothing beside Personal has no filter", async () => {
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     ...justMe,
   });
-  renderApp(<Handled />);
+  renderApp(<Handled start="set_aside" />);
   await screen.findByRole("heading", { name: "Handled for you" });
   await waitFor(() => expect(group()).toBeNull());
 });

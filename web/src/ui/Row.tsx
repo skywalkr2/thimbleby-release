@@ -6,6 +6,8 @@
 // row's top right. The row the cursor is on has a soft fill and a bar at its left edge. `clamp` keeps a title to
 // two lines for a compact list; `oneLine` keeps the meta to one line, cut with an ellipsis. `data-row` puts it in the keyboard
 // loop. Rows are separated by hairlines, never cards.
+// A row that opens its own page puts `data-row-link` on its title's link: the link is stretched over the whole row, so a click anywhere on
+// the row opens it and the keyboard reaches one link; the row's own buttons and menu stay above it and keep their action.
 // A row that opens something under it is an ExpandableRow: its title is a button (`expand`) that says whether the body is open
 // (`aria-expanded`) and what it controls, and it covers the whole text of the row, so the meta opens it too; the body is the
 // row's `children`, in a RowBody. `meta` is one line, `metaLines` several, each drawn as a

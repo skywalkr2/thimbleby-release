@@ -178,19 +178,20 @@ async function showToday(lines: Line[], wide: boolean) {
   return view;
 }
 
-test("Today, with the inspector open on each line and with its rail, says names, dates and words", async () => {
-  const view = await showToday(todayLines, true);
-  const pane = await screen.findByRole("complementary", { name: "Details" });
-  // The inspector follows the line that has the cursor: it is swept on each line in turn.
-  const user = userEvent.setup();
-  const rows = Array.from(view.container.querySelectorAll<HTMLElement>("[data-queue-line]"));
-  expect(rows.length).toBeGreaterThan(5);
-  for (const row of rows) {
-    await user.click(row);
+// One case per line: the inspector follows the line that has the cursor, and each line is swept on its own, so a busy machine
+// slows a case that does one line's work and never one that does all of them.
+for (const [index, one] of todayLines.entries()) {
+  test(`Today, with the inspector open on each line and with its rail, says names, dates and words (${one.kind} line)`, async () => {
+    const view = await showToday(todayLines, true);
+    const pane = await screen.findByRole("complementary", { name: "Details" });
+    const user = userEvent.setup();
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>("[data-queue-line]"));
+    expect(rows.length).toBe(todayLines.length);
+    await user.click(rows[index]);
     await waitFor(() => expect(within(pane).queryByText(/Loading/)).toBeNull());
     sweep(view.container);
-  }
-});
+  });
+}
 
 test("Today below the inspector's width, with each line's items open under it, says names, dates and words", async () => {
   const view = await showToday(todayLines, false);
@@ -245,7 +246,7 @@ test("What changed, with its first change chosen and the others one line, says n
     }),
     op(10, "action.close", "held", "Book the printer", {}, {
       reason: "The message says it is done",
-      held: { ask: "close", item: "ACT-3", reporter: "Robin Sample", told_on: "2026-10-12", delivered: "2026-10-12", due_words: "Mon, Oct 12", to_name: "Pat Example" },
+      held: { ask: "close", item: "Book the printer", reporter: "Robin Sample", told_on: "2026-10-12", delivered: "2026-10-12", due_words: "Mon, Oct 12", to_name: "Pat Example" },
     }),
   ];
   const first = change("REQ-1", { estimate_usd: 0.02, spent_usd: 0.01, follows: "REQ-0", follows_summary: "Two spine options", title: { kind: "email", person_name: "Robin Sample", topic: "spine options" } }, ops);
@@ -275,7 +276,7 @@ test("What changed, with its first change chosen and the others one line, says n
   sweep(view.container);
   // Each filter shows more rows (the done and stopped ones), swept as well.
   const user = userEvent.setup();
-  for (const name of ["Done", "All"]) {
+  for (const name of ["Needs a decision", "Unchecked", "Checked", "All outcomes"]) {
     await user.click(screen.getByRole("button", { name }));
     sweep(view.container);
   }
@@ -447,7 +448,7 @@ const settingItems: S["SettingItem"][] = [
 ];
 
 const aiAccount = (name: string, over: Partial<S["AiAccountView"]> = {}): S["AiAccountView"] => ({
-  name, label: "", kind: "service-a", adapter: "adapter-one", base_url: null, models: { everyday: "model-a" }, used_for: [], backup_for: [], has_key: true, key_state: "saved", key_where: null, key_ending: false, answered_at: null, spent_today_usd: 0, checked_for: [], check_failed_for: [], checked_at: null, paused_until: null, check_usd: null, accepted_unchecked: false, ...over,
+  name, label: "", kind: "service-a", adapter: "adapter-one", base_url: null, models: { everyday: "model-a" }, used_for: [], backup_for: [], has_key: true, key_state: "saved", key_where: null, key_ending: false, answered_at: null, spent_today_usd: 0, equivalent_today_usd: 0, checked_for: [], check_failed_for: [], checked_at: null, paused_until: null, check_usd: null, accepted_unchecked: false, ...over,
 });
 const aiAccounts = [
   aiAccount("main", { label: "Main account", used_for: ["routine", "deep"], answered_at: at("2026-10-10", 12), spent_today_usd: 1.2, paused_until: at("2026-10-11", 15) }),
@@ -598,7 +599,7 @@ test("Handled for you, with every kind of group, chip and filter, says names, da
       groups: rows.map((row) => ({ key: row.reason ?? "", label: row.reason ?? null, count: 1, items: [row] })),
     }),
   });
-  const view = renderApp(<Handled />);
+  const view = renderApp(<Handled start="set_aside" />);
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   for (const header of await screen.findAllByRole("button", { name: /· 1$/, expanded: false })) await user.click(header);
   expect(screen.getAllByRole("listitem")).toHaveLength(rows.length);
@@ -646,7 +647,7 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
       measure: { days: 28, since: at("2026-09-13", 9), until: at("2026-10-11", 9), total: 12, silent: 3, by_person: 6, approved: 3, rate: 0.25, kinds: [{ kind: "rule", silent: 1, total: 4 }] },
     }),
   });
-  const view = renderApp(<Handled />);
+  const view = renderApp(<Handled start="set_aside" />);
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   // The only group there is opens by itself.
   await screen.findByRole("button", { name: "only spacing changed · 1", expanded: true });
@@ -832,7 +833,7 @@ test("Add-ons, available and installed, says names, dates and words", async () =
   const none: S["PackSummary"] = { adds: { item_types: [], screens: 0, today: 0, ai_work: 0, actions: 0, setup_steps: 0, sources: 0 }, reaches: { sign_ins: [], hosts: [], programs: [], keys: 0 }, keeps: "open" };
   const pack = (id: string, over: Partial<S["PackView"]> = {}): S["PackView"] => ({
     id, name: `Name of ${id}`, summary: `What ${id} does`, publisher: `Publisher of ${id}`, maintainers: false, updated: "2026-09-01", version: "1.0.0", price: { model: "free", amount: null, currency: "USD", period: null, note: "" },
-    homepage: null, homepage_domain: null, install: `install ${id}`, demo: false, compatible: null, installed_version: null, removable: false, enabled: false, feed: "packs.example.com", what: none, costs: [], ...over,
+    homepage: null, homepage_domain: null, install: `install ${id}`, compatible: null, installed_version: null, removable: false, enabled: false, feed: "packs.example.com", what: none, costs: [], ...over,
   });
   fakeApi({
     "GET packs": () => ({

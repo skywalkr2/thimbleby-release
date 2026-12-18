@@ -2,14 +2,19 @@
 .batches { display: grid; gap: var(--space-5); min-width: 0; }
 .batch { display: grid; gap: var(--space-3); min-width: 0; }
 .heading { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
-.items { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; min-width: 0; }
+.items { display: grid; gap: var(--row-item-gap); margin: 0; padding: 0; list-style: none; min-width: 0; }
 .item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
-/* "Not right" reads as a link, at the end of the item's row. */
-.notRight { color: var(--accent); font-weight: var(--weight-medium); }
-.notRight:hover { color: var(--accent-hover); }
+/* "Correct" reads as a link, at the end of the item's row. */
+.correct { color: var(--accent); font-weight: var(--weight-medium); }
+.correct:hover { color: var(--accent-hover); }
+/* An item the person is taken to ("Go to item") has the cursor, shown as the row's own edge. */
+.item:focus { outline: none; }
+:global(:root[data-input="keyboard"]) .item:focus-visible { box-shadow: -2px 0 0 0 var(--focus-ring); }
 .what { font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-muted); }
 .text { min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
 .form { grid-column: 1 / -1; min-width: 0; }
+.conflict { display: grid; gap: var(--space-2); min-width: 0; margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.conflict textarea { width: 100%; min-width: 0; min-height: 4rem; resize: vertical; }
 .held { grid-column: 1 / -1; min-width: 0; padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-strong); }
 /* The foot of the card: a hairline, then the one filled button at the end. */
 .end { display: flex; justify-content: flex-end; padding-top: var(--space-3); border-top: 1px solid var(--border); }
@@ -18,10 +23,28 @@
   .item, :global([data-narrow]) .item { grid-template-columns: minmax(0, 1fr); }
   .item > button, :global([data-narrow]) .item > button { width: 100%; }
   /* One column: the source line is in it, not in a second column that squeezes the words and draws over them. */
-  .item > .meta, :global([data-narrow]) .item > .meta { grid-column: 1 / -1; }
+  .item > .meta, :global([data-narrow]) .item > .meta, .item > .evidence, :global([data-narrow]) .item > .evidence { grid-column: 1 / -1; }
 }
 .meta { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-width: 0; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .tag { font-size: var(--text-xs); }
 .draft { grid-column: 1 / -1; margin: 0; padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--border); min-width: 0; }
 .draft figcaption { font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-muted); }
 .draft p { margin: var(--space-1) 0 0; font-size: var(--text-sm); line-height: var(--lh-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* An item's evidence opens under it, in place: its toggle is on the row's own edge, the exact words and the source under it. */
+.evidence { grid-column: 2 / -1; display: flex; min-width: 0; }
+.evidenceBody { grid-column: 1 / -1; display: grid; gap: var(--space-2); min-width: 0; padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--border-strong); }
+.quote { margin: 0; min-width: 0; }
+.quote figcaption { font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-muted); }
+.quote blockquote { margin: var(--space-1) 0 0; font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+
+/* In a pane of its own (the sheet, the rail's panel, the inspector's column) the bar with the range and "Go to item" stays at the top
+   of the one scroll area and the foot at the bottom, so the person always sees where they are in the list and the one filled
+   button. The 44px targets are the sheet's. */
+.bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
+.range { margin: 0; flex: 1 1 auto; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
+.go { flex: none; max-width: 100%; }
+:global([data-queue-inspector]) .bar { position: sticky; top: 0; z-index: 1; margin-inline: calc(-1 * var(--panel-pad)); padding: var(--space-2) var(--panel-pad); background: var(--surface); border-bottom: 1px solid var(--border); }
+:global([data-queue-inspector]) .end { position: sticky; bottom: 0; z-index: 1; margin: 0 calc(-1 * var(--panel-pad)); padding: var(--space-3) var(--panel-pad) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); background: var(--surface); }
+:global([data-review-sheet]) .bar, :global([data-review-sheet]) .end { background: var(--surface-raised); }
+:global([data-review-sheet]) .end button, :global([data-review-sheet]) .item > button, :global([data-review-sheet]) .evidence button { min-height: 44px; min-width: 44px; }

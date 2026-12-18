@@ -82,6 +82,11 @@ describe("the Add form", () => {
     expect(within(drawer).getByLabelText("Ends at")).toBeDisabled();
     expect(within(drawer).getByLabelText("Ends at")).toHaveAttribute("placeholder", "All day");
     expect(within(drawer).queryByText("Give a start time first.")).toBeNull();
+    const allDay = "Leave both times blank for an all-day event.";
+    const times = drawer.querySelector(".meeting-times") as HTMLElement;
+    expect(within(times).getByText(allDay)).toBeInTheDocument();
+    expect(within(drawer).getByLabelText("Starts at")).toHaveAccessibleDescription(allDay);
+    expect(within(drawer).getByLabelText("Ends at")).toHaveAccessibleDescription(allDay);
     // Nothing is said yet: Add is held, with its reason.
     expect(within(drawer).getByRole("button", { name: /^Add$/ })).toBeDisabled();
     await user.type(within(drawer).getByRole("textbox", { name: "What" }), "Site walk");

@@ -111,7 +111,7 @@ def test_entries_say_where_they_come_from_and_a_called_off_one_says_so(tmp_path)
 
 
 def test_a_booking_already_on_a_calendar_is_one_entry_on_its_day(tmp_path):
-    ws, cfg, store = make(tmp_path, [calendar("table", DINNER, "Table")])
+    ws, cfg, store = make(tmp_path, [calendar("table", DINNER, "Table", where="ref R-0042")])
     try:
         refresh(ws, store, cfg, "s", NOW)
         empty = CHANGESET.validate_python({"ops": []}, context={"op_models": store.plugins.ops})

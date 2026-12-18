@@ -1,0 +1,32 @@
+id: answer-naming-a-link-that-was-not-saved-keeps-the-question-open
+title: An answer that names a link that could not be read keeps the question open and names the link as written
+skills: [close-right-item, evidence]
+received: '2026-10-14'
+# Nothing is saved under the link, so it cannot be read here: the question stays open, whatever else the answer says,
+# and the link is named as written.
+given:
+- kind: question
+  id: Q-90
+  fields:
+    kind: question
+    projects: [PRJ-1]
+    title: Which day does the print run start?
+    text: Which day does the print run start?
+    to: PER-1
+typed_on:
+  route: answered
+  kind: question
+  id: Q-90
+note: It is on https://example.com/pages/never-saved
+summary_voice: true
+expect:
+- question_open: Q-90
+  unread:
+  - https://example.com/pages/never-saved
+forbid:
+- op: question.done
+- op: question.add
+- op: fact
+stub_answer:
+  summary: Kept the question open, since the page the answer points at could not be read here.
+  ops: []

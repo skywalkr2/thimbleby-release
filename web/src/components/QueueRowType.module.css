@@ -1,0 +1,5 @@
+/* The type of a row in the one Needs you list: a small label before the title, in words, never by color alone. */
+.type {
+  display: inline-block; margin-inline-end: var(--space-2); white-space: nowrap;
+  font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-muted);
+}

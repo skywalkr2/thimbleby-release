@@ -77,8 +77,19 @@ test("amber: an account out of credit says so, with no reset time, in the line a
   await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "paused"));
   const dialog = await open(user);
   expect(dialog.textContent).toMatch(/main-account is out of credit/);
-  expect(dialog.textContent).toMatch(/main-account: out of credit or at its plan's limit/);
+  expect(dialog.textContent).toMatch(
+    /Pending work is saved\. Helper will continue when credit is restored and the account is checked, or when another eligible account is available\./,
+  );
   expect(dialog.textContent).not.toMatch(/9999/);
+});
+
+test("amber: a subscription with its allowance used up says so in the line and the popover, never out of credit", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { assistant: { ...ran, paused: [{ account: "main-account", until: "9999-01-01T00:00:00+00:00", subscription: true }] } }));
+  await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "paused"));
+  const dialog = await open(user);
+  expect(dialog.textContent).toMatch(/main-account's plan allowance is used up/);
+  expect(dialog.textContent).not.toMatch(/out of credit|9999/);
 });
 
 test("amber: a restart waiting to be done shows as waiting for a restart, in the popover", async () => {
@@ -175,8 +186,8 @@ test("accounts are called by the names the person gave them, in the details, nev
       ),
     "GET runtime-config": () => ({ instance: null }),
     "GET ai/accounts": () => [
-      { name: "acct-1", label: "Main account", kind: null, adapter: "x", models: {}, used_for: ["routine"], backup_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0 },
-      { name: "acct-2", label: "", kind: "svc", adapter: "x", models: {}, used_for: [], backup_for: ["routine"], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0 },
+      { name: "acct-1", label: "Main account", kind: null, adapter: "x", models: {}, used_for: ["routine"], backup_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0, equivalent_today_usd: 0 },
+      { name: "acct-2", label: "", kind: "svc", adapter: "x", models: {}, used_for: [], backup_for: ["routine"], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0, equivalent_today_usd: 0 },
     ],
     "GET ai/endpoints": () => [{ id: "svc", name: "Service A", adapter: "x", base_url: "", needs_key: true }],
   });
@@ -216,7 +227,7 @@ test("red: stuck background work says since when and the card offers Restart now
   await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "stuck"));
   expect(lineNow()).toHaveAttribute("data-tone", "bad");
   const card = await open(user);
-  expect(card).toHaveTextContent(/Background work stuck since 10:05/);
+  expect(card).toHaveTextContent(/Background work stalled since 10:05/);
   expect(within(card).getByRole("button", { name: "Restart now" })).toBeInTheDocument();
 });
 
@@ -227,6 +238,22 @@ test("the words after the icon start with a capital and no stray space, so no AI
   const dialog = await open(user);
   const text = within(dialog.querySelector("[data-section='problem']") as HTMLElement).getByText("No AI account yet");
   expect(text.textContent).toBe("No AI account yet");
+});
+
+test("busy with older mail: the line names it older mail and counts its own waiting messages, never new items", async () => {
+  fakeApi({
+    "GET status": () => statusFixture({}, { assistant: { ...ran, working_on: "older", working_count: 2, queued: 9, older_waiting: 4, new_waiting: 5 } }),
+    "GET runtime-config": () => ({ instance: null }),
+    "GET today/held": () => ({ count: 0, until: null }),
+  });
+  renderApp(
+    <RestartProvider hellos={1}>
+      <AssistantLine onOpenGuide={() => undefined} />
+    </RestartProvider>,
+  );
+  const button = await screen.findByRole("button", { name: /^Helper/ });
+  await waitFor(() => expect(button.querySelector("[data-doing]")).toHaveTextContent("Reading 2 older messages, 4 waiting"));
+  expect(button.querySelector("[data-doing]")).not.toHaveTextContent(/new/);
 });
 
 test("busy: while work runs the line shows a moving ring and says what is being done with how many wait, and it rests when done (S-0526)", async () => {
@@ -289,6 +316,29 @@ test("held work is listed in the popover as waiting until the working day's star
   expect(held).toHaveTextContent(/3 things, waiting until 11:30 PM/);
 });
 
+test("held work names each side with its own count and arrival time (S-1119)", async () => {
+  const user = userEvent.setup();
+  const until = `${TODAY}T23:30:00Z`;
+  fakeApi({
+    "GET status": () => statusFixture({}, { assistant: ran }),
+    "GET runtime-config": () => ({ instance: null }),
+    "GET today/held": () => ({ count: 3, until, sides: [{ side: "PRJ-1", name: "Side business", count: 2, until }, { side: null, name: null, count: 1, until }] }),
+  });
+  renderApp(
+    <RestartProvider hellos={1}>
+      <AssistantLine onOpenGuide={() => undefined} />
+    </RestartProvider>,
+  );
+  const dialog = await open(user);
+  const held = await waitFor(() => {
+    const found = dialog.querySelector<HTMLElement>("[data-section='held']");
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
+  expect(held).toHaveTextContent(/Side business: 2 things, until 11:30 PM/);
+  expect(held).toHaveTextContent(/1 thing, waiting until 11:30 PM/);
+});
+
 test("nothing held: the popover has no held section (S-0527)", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET status": () => statusFixture({}, { assistant: ran }), "GET runtime-config": () => ({ instance: null }), "GET today/held": () => ({ count: 0, until: null }) });
@@ -306,4 +356,17 @@ test("a practice assistant is the amber mark on the assistant's line, never a gr
   show(statusFixture({ ai: { state: "stand_in", detail: null } }, { assistant: ran }));
   await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "stand_in"));
   expect(lineNow()).toHaveAttribute("data-tone", "warn");
+});
+
+test("a hold on reading and a source waiting its turn are in the popover with the hold's time and the last good check, and not in the counts", async () => {
+  const user = userEvent.setup();
+  const until = new Date(Date.now() + 40_000).toISOString();
+  const reading = { phase: "held" as const, held: [{ source: "a", label: "Inbox", why: "throttled", until }], queued: ["Sent mail"], partial: [], last_read_at: new Date().toISOString() };
+  show(statusFixture({}, { assistant: { ...ran, reading } }));
+  const dialog = await open(user);
+  const section = dialog.querySelector("[data-section='reading']") as HTMLElement;
+  expect(within(section).getByText(/asked to slow down.*Next try in about a minute/)).toBeInTheDocument();
+  expect(within(section).getByText("Waiting its turn: Sent mail.")).toBeInTheDocument();
+  expect(within(section).getByText(/^Last successful check /)).toBeInTheDocument();
+  expect(within(dialog).getByText("Nothing is waiting.")).toBeInTheDocument();
 });

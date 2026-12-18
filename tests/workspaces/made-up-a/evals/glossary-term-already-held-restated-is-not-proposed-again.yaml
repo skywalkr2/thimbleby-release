@@ -1,0 +1,29 @@
+id: glossary-term-already-held-restated-is-not-proposed-again
+title: A term the glossary already holds, explained again in other words, is not proposed again
+skills: [use-term]
+received: '2026-10-14'
+given:
+- kind: glossary_entry
+  id: GLOSS-90
+  fields:
+    text: 'Pilot depot: a depot that tries the optimizer first'
+    term: Pilot depot
+    meaning: a depot that tries the optimizer first
+    confidence: confirmed
+    origin: person
+    status: active
+    kept_by: PER-1
+    kept_at: '2026-10-01T09:00:00+00:00'
+    learned_at: '2026-10-01T09:00:00+00:00'
+pasted: |-
+  From: Kofi Mensah-Hale
+
+  A reminder for the newcomers: a pilot depot is one of the sites that gets the new route optimizer ahead of the others.
+forbid:
+- op: glossary.add
+- term_question: true
+allow:
+- fact
+stub_answer:
+  summary: A reminder of what a pilot depot is; the glossary already says so.
+  ops: []

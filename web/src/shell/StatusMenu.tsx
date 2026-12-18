@@ -11,10 +11,12 @@ import { useAct } from "../lib/act";
 import { backupState, backupText, backupWord } from "../lib/backup";
 import { time, whenText } from "../lib/dates";
 import type { LiveState } from "../lib/live";
+import type { PageStatus } from "../lib/page-status";
 import { useTotal } from "../lib/money";
 import { useIsNarrow } from "../lib/media";
 import { useWords } from "../lib/wording";
 import { Button, ButtonLink } from "../ui/Button";
+import { HoldAction } from "../components/HoldAction";
 import { Icon } from "../ui/Icon";
 import { Popover } from "../ui/Popover";
 import { Sheet } from "../ui/Sheet";
@@ -27,16 +29,23 @@ import { useCoverage } from "../lib/coverage";
 import { wallWhen } from "../lib/dates";
 import { settingsView, viewHref } from "../lib/views";
 import { afterClose } from "../ui/afterClose";
+import { phaseWords, standingEntries } from "../lib/olderRead";
+import { listOf } from "../lib/packs";
 import { useAlive } from "./AssistantLine";
-import { ASSISTANT_OWN, connectionState, toneOf, worstState, type StatusKind } from "./status";
+import { ASSISTANT_OWN, connectionState, readingState, toneOf, worstState, type StatusKind } from "./status";
 import styles from "./StatusMenu.module.css";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
 /** The assistant's cost so far, with the limit it is near said in words; nothing until a run has cost something. */
 function spendText(sp: S["SpendStatus"], t: T, total: (usd: number) => string): { text: string; near: boolean } | null {
-  if (sp.today_usd <= 0 && sp.month_usd <= 0) return null;
-  const counted = t("spend.line", { today: total(sp.today_usd), month: total(sp.month_usd) });
+  const estimated = (sp.equivalent_today_usd ?? 0) > 0 || (sp.equivalent_month_usd ?? 0) > 0;
+  const estimate = { today: total(sp.equivalent_today_usd ?? 0), month: total(sp.equivalent_month_usd ?? 0) };
+  // Subscription use is an estimate of what it would cost on a key: said as one, and never part of the counted totals.
+  if (sp.today_usd <= 0 && sp.month_usd <= 0) return estimated ? { text: t("spend.equivalent", estimate), near: false } : null;
+  const counted = estimated
+    ? t("spend.equivalent_with_line", { line: t("spend.line", { today: total(sp.today_usd), month: total(sp.month_usd) }), ...estimate })
+    : t("spend.line", { today: total(sp.today_usd), month: total(sp.month_usd) });
   // A call that got no answer counts its estimate: the line says how much of the totals that is.
   const today = (sp.maybe_today_usd ?? 0) > 0;
   const maybe = (today ? sp.maybe_today_usd : sp.maybe_month_usd) ?? 0;
@@ -73,6 +82,10 @@ function leave(close: () => void, run: () => void) {
 
 const CHIP_WORD: Record<StatusKind, string> = {
   connecting: "live.connecting",
+  checking: "status.chip_checking",
+  opening: "status.chip_opening",
+  refreshing: "status.chip_refreshing",
+  refresh_failed: "status.chip_refresh_failed",
   offline: "live.offline",
   network: "status.chip_network",
   restart: "status.chip_restart",
@@ -83,6 +96,10 @@ const CHIP_WORD: Record<StatusKind, string> = {
   connection_failed: "status.chip_connection_failed",
   connection_signed_out: "status.chip_connection_signed_out",
   connection_retrying: "status.chip_connection_retrying",
+  reading_waiting: "status.chip_reading_waiting",
+  reading_choice: "status.chip_reading_choice",
+  reading_behind: "status.chip_reading_behind",
+  reading_older: "status.chip_reading_older",
   backup: "backup.word.failed",
   spend: "status.chip_spend",
   live: "status.chip_live",
@@ -100,7 +117,9 @@ function StateName(props: { name: string; warn?: boolean; /** The name already s
 }
 
 export function StatusMenu(props: {
-  live: { state: LiveState; lastUpdate: Date | null; refresh: () => void };
+  live: { state: LiveState; lastUpdate: Date | null; refresh: () => void; /** The person's own Refresh is out. */ refreshing?: boolean; /** The last refresh left a read failed. */ failed?: boolean };
+  /** What the screen's own reads are doing (`usePageStatus`). */
+  page?: PageStatus;
   demo: boolean;
   /** Opens the setup guide, at a step when one is named. */
   onOpenGuide: (step?: string) => void;
@@ -123,7 +142,7 @@ export function StatusMenu(props: {
   const accounts = accountStates(watch.data ?? []);
   const needing = accountsNeedingYou(accounts);
   const assistant = alive && alive.tone !== "ok" && ASSISTANT_OWN.includes(alive.kind) ? alive.tone : undefined;
-  const kind = worstState({ live: props.live.state, status: status.data, restartPhase: restart.phase, connections: connectionState(found), assistant });
+  const kind = worstState({ live: props.live.state, status: status.data, restartPhase: restart.phase, connections: connectionState(found), assistant, reading: readingState(found, status.data?.assistant.reading), page: props.page?.phase ?? null, refreshing: props.live.refreshing, refreshFailed: props.live.failed });
   const ai = status.data?.ai;
   // The assistant's own section below says an account that is missing or failing; the line above it would say the same twice.
   const accountSaid = !!ai && ai.state !== "ok" && (alive?.kind === "not_set_up" || alive?.kind === "failing" || alive?.kind === "stand_in" || alive?.kind === "untested");
@@ -131,16 +150,22 @@ export function StatusMenu(props: {
   // Where the assistant's own line is not drawn (a narrow window), the chip says what it is doing while all is well, in place of "Live".
   const doing = props.narrow && kind === "live" ? (alive?.doing ?? null) : null;
   const backupWordNow = status.data ? backupWord(backupState(status.data.backup), t) : "";
-  const word = doing ?? (kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(CHIP_WORD[kind]));
+  const word = doing ?? (kind === "opening" && props.page?.today ? t("status.chip_opening_today") : kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(CHIP_WORD[kind]));
   const b = status.data?.backup;
   const spend = status.data ? spendText(status.data.spend, t, total) : null;
   const wait = status.data?.network_wait;
   const restartShown = restart.phase !== "idle" || !!status.data?.restart_needed;
   const backupNow = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }));
-  const updates =
-    props.live.state === "live" && props.live.lastUpdate
-      ? t("live.on", { time: time(props.live.lastUpdate) })
-      : t(`live.${props.live.state}`);
+  const refreshedAt = props.live.lastUpdate ? time(props.live.lastUpdate) : null;
+  const updates = props.live.failed
+    ? refreshedAt
+      ? t("status.refresh_failed", { time: refreshedAt })
+      : t("status.refresh_failed_never")
+    : props.live.refreshing
+      ? t("status.refreshing")
+      : props.live.state === "live" && refreshedAt
+        ? t("live.on", { time: refreshedAt })
+        : t(`live.${props.live.state}`);
   const aiText =
     ai && ai.state !== "ok"
       ? ai.state === "failing"
@@ -149,6 +174,16 @@ export function StatusMenu(props: {
           : t("ai.failing.what_unknown")
         : t(`ai.${ai.state}.what`)
       : "";
+  // What the reading of the person's sources is doing when something is held or partly read: the lines every screen says.
+  const readingLines = standingEntries(status.data?.assistant.reading, t, (names) => listOf(names, t("walkthrough.mail.reads_join").trim()));
+  // A source whose older mail is being read says how far it is; with nothing held the standing has no line of its own for it.
+  const movingLines = (watch.data ?? []).flatMap((source) => {
+    const phase = source.reading?.phase;
+    if (!source.enabled || !source.reading || !["reading", "discovering", "queued"].includes(phase ?? "")) return [];
+    const words = phaseWords(source.label, source.reading, t, tn);
+    return words ? [words] : [];
+  });
+  const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_behind", "reading_older"].includes(kind);
   const body = (close: () => void) => (
           <ul className={styles.states}>
             {restartShown && (
@@ -191,6 +226,25 @@ export function StatusMenu(props: {
                 )}
               </li>
             )}
+            {(readingLines.length > 0 || movingLines.length > 0) && (
+              <li className={styles.state} data-state="reading">
+                <StateName name={t("alive.reading")} warn={kind === "reading_waiting"} />
+                {readingLines.length === 0 &&
+                  movingLines.map((words) => (
+                    <p key={words} className={`${styles.text} ${styles.full}`}>
+                      {words}
+                    </p>
+                  ))}
+                {readingLines.map(({ words, why, sources }) => (
+                  <div key={words}>
+                    <p className={`${styles.text} ${styles.full}`}>{words}</p>
+                    {/* The restart's own state above already offers Restart now. */}
+                    {!(why === "restart" && restartShown) &&
+                      sources.map((source) => <HoldAction key={source.id} why={why} source={source} onAct={close} />)}
+                  </div>
+                ))}
+              </li>
+            )}
             {wait && wait.count > 0 && (
               <li className={[styles.state, styles.warn].join(" ")} data-state="network">
                 <StateName name={t("status.network")} warn />
@@ -227,8 +281,8 @@ export function StatusMenu(props: {
               </li>
             )}
             {found && (
-              <li className={[styles.state, styles.wide, kind === "connection_failed" || kind === "connection_signed_out" || kind === "connection_retrying" ? styles.warn : ""].join(" ")} data-state="connections">
-                <StateName name={t("status.connections")} warn={kind === "connection_failed" || kind === "connection_signed_out" || kind === "connection_retrying"} />
+              <li className={[styles.state, styles.wide, connectionsWarn ? styles.warn : ""].join(" ")} data-state="connections">
+                <StateName name={t("status.connections")} warn={connectionsWarn} />
                 <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} />
                 {accounts.length > 0 && (
                   <RowList className={`${styles.full} ${styles.accounts}`} aria-label={t("account.list")} data-accounts="">
@@ -245,10 +299,10 @@ export function StatusMenu(props: {
               </li>
             )}
             <li className={[styles.state, props.live.state === "offline" ? styles.warn : ""].join(" ")} data-state="updates">
-              <StateName name={t("status.updates")} warn={props.live.state === "offline"} />
+              <StateName name={t("status.updates")} warn={props.live.state === "offline" || !!props.live.failed} />
               <p className={styles.text}>{updates}</p>
-              <Button size="sm" icon="refresh" onClick={props.live.refresh}>
-                {t("status.refresh")}
+              <Button size="sm" icon="refresh" disabled={props.live.refreshing} onClick={props.live.refresh}>
+                {t(props.live.refreshing ? "status.refreshing" : "status.refresh")}
               </Button>
             </li>
             {spend && (
@@ -259,8 +313,8 @@ export function StatusMenu(props: {
             )}
             {props.demo && (
               <li className={styles.state} data-state="demo">
-                <p className={styles.name}>{t("demo.region")}</p>
-                <p className={`${styles.text} ${styles.full}`}>{t("demo.text")}</p>
+                <p className={styles.name}>{t("madeup.region")}</p>
+                <p className={`${styles.text} ${styles.full}`}>{t("madeup.text")}</p>
               </li>
             )}
           </ul>

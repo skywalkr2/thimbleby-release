@@ -106,7 +106,7 @@ test("What changed lists no work in progress: no group for it and no row of it, 
   await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible(LOADED);
   const rows = (await (await listed).json()) as Array<{ state: string; cause: unknown; dismissed: boolean }>;
   for (const row of rows) {
-    expect(row.dismissed || row.cause != null || !["queued", "running"].includes(row.state), "the list holds no work in progress").toBe(true);
+    expect(row.dismissed || !["queued", "running"].includes(row.state), "the list holds no work in progress, whatever it waits for").toBe(true);
   }
   await expect(page.getByRole("heading", { level: 3, name: /^With / })).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText("Learning from a correction");

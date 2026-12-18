@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
     BriefChoiceView,
+    BriefCoverageView,
     BriefGoalsIn,
     BriefGoalsKept,
     BriefGoalsView,
@@ -22,41 +23,49 @@ from api.schemas import (
     BriefMessageForSaved,
     BriefMessageView,
     BriefSectionView,
+    BriefSourceCoverageView,
     BriefView,
     HandedOver,
     Ok,
     OwnerNameView,
     RecordRef,
 )
-from engine import brief, sides, week_goals, week_plan
+from api.scoped import read_scoped
+from engine import brief, person_facts, sides, week_goals, week_plan
 from engine.config import Config
 from engine.names import People
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def line_view(line: brief.Line) -> BriefLineView:
-        values: dict[str, Any] = {k: v for k, v in vars(line).items() if k != "link"}
+        values: dict[str, Any] = {k: v for k, v in vars(line).items() if k not in ("link", "related")}
         return BriefLineView(
             **values,
+            related=[line_view(x) for x in line.related],
             link=RecordRef(kind=line.link[0], id=line.link[1]) if line.link else None,
             side=sides.side_of_record(store.read(), cfg, *line.link) if line.link else None,
         )
 
     @r.get("/brief")
-    def get_brief(form: Literal["morning", "evening", "monday"] | None = None) -> BriefView:
+    def get_brief(form: Literal["morning", "evening", "monday"] | None = None, side: str | None = None) -> BriefView:
         """The form of the brief that is due now, or the one named. `form` is none before the morning time, and when the
-        brief is turned off."""
+        brief is turned off. With `side` (a side's id, or `unassigned`), the brief for that side alone: its lines,
+        related evidence, Today's counts, coverage and readiness come from that side's records and sources."""
         with store.read_scope():
-            return _get_brief(form)
+            if side is not None and side != sides.UNASSIGNED and side not in sides.side_ids(store.read(), cfg):
+                raise HTTPException(status_code=422, detail=said("routes.not_a_side_of_workspace"))
+            return _get_brief(form, side)
 
-    def _get_brief(form: Literal["morning", "evening", "monday"] | None) -> BriefView:
-        found = brief.build(ws, store, cfg, worker.now(), form)
+    def _get_brief(form: Literal["morning", "evening", "monday"] | None, side: str | None = None) -> BriefView:
+        found = brief.build(ws, store, cfg, worker.now(), form, side=side)
         people = People(store, cfg)
+        on_side = side if side in sides.side_ids(store.read(), cfg) else None
         goals = found.goals
         message = found.message
         return BriefView(
@@ -69,6 +78,12 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             quiet=found.quiet,
             afternoon_from_hour=cfg.ui.afternoon_from_hour,
             on_today=found.on_today,
+            coverage=BriefCoverageView(
+                **{k: v for k, v in vars(found.coverage).items() if k != "sources"},
+                sources=[BriefSourceCoverageView(**vars(x)) for x in found.coverage.sources],
+            ),
+            prepared_at=found.prepared_at,  # type: ignore[arg-type]
+            revision=found.revision,
             goals=BriefGoalsView(**vars(goals)) if goals is not None else None,
             message=BriefMessageView(
                 state=message.state,  # type: ignore[arg-type]
@@ -77,12 +92,13 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                     BriefChoiceView(
                         person=p,
                         name=people.name(p),
-                        role=(store.read().get("person", p).data.get("role") or None),
+                        role=(person_facts.value(store.read().get("person", p).data, "role", on_side) or None),
                     )
                     for p in message.choices
                 ],
                 text=message.text,
                 estimate_usd=message.estimate_usd,
+                left_out_goals=message.unplaced_goals or None,
             )
             if message is not None
             else None,
@@ -163,7 +179,7 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def message_copied() -> Ok:
         """The person copied the message: the draft waiting for review is theirs as it is."""
         if not week_plan.copied(store, cfg, worker.now()):
-            raise HTTPException(status_code=409, detail="There is no message waiting to be copied.")
+            raise HTTPException(status_code=409, detail=said("routes.there_is_no_message_waiting_to_be"))
         events.changed()
         return Ok(ok="copied")
 

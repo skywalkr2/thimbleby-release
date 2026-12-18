@@ -1,7 +1,5 @@
-# Workspaces: only the two fictional demo workspaces are committed.
-/workspaces/*
-!/workspaces/demo-a/
-!/workspaces/demo-b/
+# Workspaces made in a checkout are never committed (the tests' made-up ones are in tests/workspaces/).
+/workspaces/
 
 # Python
 __pycache__/
@@ -29,7 +27,7 @@ web/visual/out/
 .idea/
 .vscode/
 
-# Workspace runtime files (also inside the committed demo workspaces)
+# Workspace runtime files (also inside the tests/workspaces/ folders)
 thimbleby.db
 thimbleby.db-*
 .thimbleby/

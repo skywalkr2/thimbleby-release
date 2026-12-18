@@ -6,7 +6,7 @@ import { Refuse, fakeApi, renderApp } from "../test-utils";
 import { PackTiers } from "./PackTiers";
 
 const account = (name: string, label: string, models: Record<string, string>) =>
-  ({ name, label, kind: "service-a", adapter: "a", base_url: null, models, used_for: [], backup_for: [], has_key: true, key_state: "saved", key_where: null, key_ending: false, answered_at: null, spent_today_usd: 0, checked_for: [], check_failed_for: [], checked_at: null, paused_until: null, check_usd: null, accepted_unchecked: false }) as S["AiAccountView"];
+  ({ name, label, kind: "service-a", adapter: "a", base_url: null, models, used_for: [], backup_for: [], has_key: true, key_state: "saved", key_where: null, key_ending: false, answered_at: null, spent_today_usd: 0, equivalent_today_usd: 0, checked_for: [], check_failed_for: [], checked_at: null, paused_until: null, check_usd: null, accepted_unchecked: false }) as S["AiAccountView"];
 
 const ACCOUNTS = [account("main", "Main account", { everyday: "m1" }), account("big", "Strong account", { everyday: "m2", harder: "m3" })];
 

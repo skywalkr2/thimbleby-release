@@ -1,4 +1,4 @@
-import { plainTitle, setTitleWords, shortTitle } from "./title-dates";
+import { plainTitle, setTitleWords, shortTitle, answerTitle } from "./title-dates";
 import { day } from "./dates";
 
 const DUE = "2026-11-02";
@@ -63,4 +63,14 @@ test("a run of letters with no space in it is cut by its length, so no title is 
   expect(out.length).toBeLessThanOrEqual(145);
   expect(out.endsWith("…")).toBe(true);
   expect(shortTitle("Cover finish for the hardcover: matte or soft-touch?")).toBe("Cover finish for the hardcover: matte or soft-touch?");
+});
+
+test("a decision's or a question's own words show whole up to 240 characters by default, and a pasted wall of text is cut", () => {
+  const long = "Reconcile the print-run invoice, the proof approvals and the warehouse delivery schedule for the autumn catalogue, then send the signed-off figures to the whole production group";
+  expect(answerTitle(long)).toBe(long);
+  const wall = "Confirm the venue and the catering ".repeat(40).trim();
+  expect(answerTitle(wall).length).toBeLessThan(260);
+  expect(answerTitle(wall).endsWith("…")).toBe(true);
+  const run = "x".repeat(3000);
+  expect(answerTitle(run).length).toBeLessThan(260);
 });

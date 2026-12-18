@@ -517,7 +517,9 @@ def test_a_mail_attachment_is_kept_as_an_untrusted_file_at_the_sources_level_rec
 
     sender = fixture_records(DEMO_B, "person")[1]
     source = mail_source([attached("plan.docx", DOCUMENT, fixtures.document())])
-    source["settings"]["items"][0]["message"]["sender"] = f"{sender['full_name']} <sender@example.com>"
+    # From the sender's own known address: a name alone, from an address they don't use, is asked about instead.
+    address = sender["how_to_reach"]["email"]
+    source["settings"]["items"][0]["message"]["sender"] = f"{sender['full_name']} <{address}>"
     ws, cfg, store = make(tmp_path, [source])
     try:
         refresh(ws, store, cfg, "mail", NOW)

@@ -14,11 +14,13 @@ from api.schemas import (
     ReportFacts,
     ReportSend,
     ReportSent,
-    SlowScreenReport,
+    SlowIncident,
 )
+from api.scoped import read_scoped
 from engine import __version__, alpha_measures, app_log, content_log, problems, report_send, slow_screens
 from engine.config import Config, ConfigError, load_config
 from engine.reminder_content import own_address
+from engine.route_words import said
 from engine.sides import word
 from engine.storage import Store
 from engine.today import zone
@@ -27,7 +29,7 @@ from engine.workspace import Workspace
 
 
 def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def _scrubbed_details(shown: str, room: int = 0) -> str:
         """The details the person was shown, passed through the same scrub and limit again before they leave."""
@@ -121,6 +123,18 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
             kept = problems.last_stopped_answer(store, current(), worker.now())
             details = report_send.details_for(ws, store, cfg, answer_offered=kept is not None)
         details, removed_lines = _without_private()(details)
+        with store.read_scope():
+            slow = [
+                SlowIncident(
+                    fingerprint=o.fingerprint,
+                    screen=o.screen,
+                    name=o.name,
+                    seconds=o.seconds,
+                    title=o.title,
+                    text=o.text,
+                )
+                for o in slow_screens.offers(ws, cfg, store)
+            ]
         answer = report_send.answer_block(kept[1], kept[0].date().isoformat()) if kept is not None else ""
         return ReportFacts(
             enabled=report_send.address(cfg.ui.report_to) is not None,
@@ -130,6 +144,7 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
             details=details,
             answer=answer,
             removed_lines=removed_lines,
+            slow_screens=slow,
         )
 
     @r.post("/report/send")
@@ -139,16 +154,14 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
         answer says why, and the screen offers Try again and Copy the report."""
         to = report_send.address(cfg.ui.report_to)
         if to is None:
-            raise HTTPException(status_code=404, detail="Report a problem isn't set up here.")
+            raise HTTPException(status_code=404, detail=said("routes.report_a_problem_isnt_set_up_here"))
         answer = ""
         if body.include_answer:
             # Only the preview this server made goes: a block it didn't make, or one older than the newest, is refused.
             kept = problems.last_stopped_answer(store, current(), worker.now())
             shown = report_send.answer_block(kept[1], kept[0].date().isoformat()) if kept is not None else ""
             if not shown or body.answer_block != shown:
-                raise HTTPException(
-                    status_code=409, detail="The answer shown is no longer the one kept. Open the report again."
-                )
+                raise HTTPException(status_code=409, detail=said("routes.the_answer_shown_is_no_longer_the"))
             answer = shown
         # Nothing of the assistant's or a service's words leaves in the problem lines or the details, whatever the
         # screen sent: a line that may hold it goes as "removed", and the rest is sent, so a report is never lost.
@@ -156,6 +169,12 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
         problems_out, from_problems = cut(body.problems)
         details_out, from_details = cut(body.details if body.include_details else "")
         room = report_send.ANSWER_MAX + report_send.ANSWER_HEADING_ROOM if body.answer_block else 0
+        # A slow-screen incident the person left in is worded here, once, from the incidents still unsent; a name the
+        # app doesn't know, or one already sent, adds nothing.
+        with store.read_scope():
+            chosen = {o.fingerprint: o for o in slow_screens.offers(ws, cfg, store)}
+        taken = [chosen[f] for f in dict.fromkeys(body.slow) if f in chosen]
+        problems_out = "\n\n".join(part for part in (problems_out, *(o.text for o in taken)) if part)
         done = report_send.send(
             to,
             words=body.words.strip(),
@@ -166,18 +185,8 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
                 _scrubbed_details(details_out, room=room) if body.include_details else "", answer
             ),
         )
+        if done.ok and taken:
+            slow_screens.mark_reported(ws, [o.fingerprint for o in taken])
         return ReportSent(ok=done.ok, why=done.why, removed_lines=from_problems + from_details)
-
-    @r.get("/slow-screens/{screen}/report")
-    def slow_screen_report(screen: str) -> SlowScreenReport:
-        """The report for a main screen that is slow now (design 6.13): its name, how long it took, the limit, and how
-        many records of each kind the workspace holds. The app sends nothing: the person reads it and sends it."""
-        found = slow_screens.for_workspace(ws.root, cfg.server.slow_screen_ms)
-        seconds = found.slow().get(screen)
-        if seconds is None:
-            raise HTTPException(status_code=404, detail="That screen isn't slow now.")
-        with store.read_scope():
-            title, text = slow_screens.report_text(cfg, store, screen, seconds, found.limit_ms)
-        return SlowScreenReport(title=title, text=text)
 
     return r

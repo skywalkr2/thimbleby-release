@@ -28,7 +28,7 @@ function show(lines: Line[], extra: Routes = {}) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   const calls = fakeApi({
     "GET today/queue": () => lines,
-    "GET changes": () => [{ id: "REQ-9", version: 4 } as S["ChangeItem"]],
+    "GET changes/REQ-9": () => ({ id: "REQ-9", version: 4 }) as S["ChangeItem"],
     "GET followups": () => [],
     "GET plugin-today": () => [],
     "GET stages/records": () => [],
@@ -105,9 +105,9 @@ test("Leave it reads again Today and what shows requests, and not a screen of ot
   await screen.findByText("Check what your answer changed: Which day suits the handover?");
   await waitFor(() => expect(other).toEqual({ people: 1, settings: 1 }));
   const reads = (route: string) => calls.filter((c) => c.route === route).length;
-  const before = { queue: reads("GET today/queue"), changes: reads("GET changes") };
+  const before = { queue: reads("GET today/queue"), changes: reads("GET changes/REQ-9") };
   await user.click(await within(row("no_effect")).findByRole("button", { name: "Leave it" }));
   await waitFor(() => expect(reads("GET today/queue")).toBeGreaterThan(before.queue));
-  expect(reads("GET changes")).toBeGreaterThan(before.changes);
+  expect(reads("GET changes/REQ-9")).toBeGreaterThan(before.changes);
   expect(other).toEqual({ people: 1, settings: 1 });
 });

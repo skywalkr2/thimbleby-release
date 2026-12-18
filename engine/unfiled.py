@@ -47,11 +47,12 @@ def unfiled(view: Any) -> list[Unfiled]:
     """Every open item the assistant filed that names no project that still exists, newest first. A note kept from a
     watched input is left out: it needs no project."""
     live = {p.id for p in view.list("project")}
-    replaced = {f.data["supersedes"] for f in view.list("fact") if f.data.get("supersedes")}
+    replaced = {f.data["supersedes"] for f in view.shared_having("fact", ("supersedes",)) if f.data.get("supersedes")}
     found: list[Unfiled] = []
     for kind, (text_field, _, open_statuses) in KINDS.items():
         made = view.creators(kind)
-        for record in view.list(kind):
+        # What the person made themselves is never filing work, so only the records someone else made are read.
+        for record in view.shared_among(kind, [rid for rid, (who, _) in made.items() if who != PERSON]):
             data = record.data
             who, at = made.get(record.id, (PERSON, ""))
             if who == PERSON or (open_statuses and data.get("status") not in open_statuses):

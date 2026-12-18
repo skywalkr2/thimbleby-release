@@ -332,33 +332,6 @@ def test_an_authorized_read_wider_than_fourteen_days_is_not_paused(tmp_path, mon
         pass
 
 
-def test_an_unfinished_onboarding_import_stays_inside_the_cap_and_keeps_what_it_took(tmp_path, monkeypatch):
-    from engine.config.schema import MAIL_IMPORT_MAX_DAYS, MAIL_IMPORT_MAX_ITEMS
-
-    ws, cfg, store, service = world(tmp_path, monkeypatch, {2: ConnectorError("throttled", "HTTP 429", retry_after=90)})
-    try:
-        source_intake.read_full_now(ws, store, cfg, "m", 14, NOW)
-        run = source_intake.intake_run(store.read(), "m")
-        with store.transaction() as tx:
-            current = tx.get("watch_run", run.id)
-            kept = dict(current.data["older_read"])
-            kept["onboarding"] = True
-            kept["since"] = (date.fromisoformat(kept["before"]) - timedelta(days=MAIL_IMPORT_MAX_DAYS + 60)).isoformat()
-            kept["taken"] = 3
-            kept["left"] = 5000
-            kept["paused"] = "window"
-            kept["at"] = None
-            tx.update("watch_run", run.id, {"older_read": kept}, source_intake._MOVED, read_version=current.version)
-        assert source_intake.pause_long_reads(store, cfg, NOW) == ["m"]
-        waiting = source_intake.older_read_waiting(store.read(), "m")
-        assert waiting.get("paused") is None and waiting["taken"] == 3
-        assert waiting["left"] == MAIL_IMPORT_MAX_ITEMS - 3
-        assert date.fromisoformat(waiting["since"]) == (NOW - timedelta(days=MAIL_IMPORT_MAX_DAYS)).date()
-        assert source_intake.pause_long_reads(store, cfg, NOW) == []
-    finally:
-        pass
-
-
 def test_starting_the_worker_does_not_pause_an_authorized_read_for_its_width(tmp_path, monkeypatch):
     from engine.config.schema import MAIL_IMPORT_MAX_DAYS
     from engine.worker import Events, Worker

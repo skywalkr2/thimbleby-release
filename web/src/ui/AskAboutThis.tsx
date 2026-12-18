@@ -34,9 +34,13 @@ export function AskAboutThis(props: {
   onChange: (value: string) => void;
   onSend: () => void;
   busy?: boolean;
+  /** True until the line saying where the message goes is shown: nothing is sent before it. */
+  blocked?: boolean;
   /** The send button's name. */
   sendLabel: string;
   inputRef?: Ref<HTMLTextAreaElement>;
+  /** Files pasted (a picture with no words) or dropped on the box: the screen stages them; nothing is posted here. */
+  onFiles?: (files: File[]) => void;
 }) {
   const id = useId();
   const { t } = useWords();
@@ -74,7 +78,7 @@ export function AskAboutThis(props: {
       data-composer=""
       onSubmit={(e) => {
         e.preventDefault();
-        props.onSend();
+        if (!props.blocked) props.onSend();
       }}
     >
       <label htmlFor={id} className="sr">
@@ -90,15 +94,29 @@ export function AskAboutThis(props: {
           aria-describedby={props.hint ? `${id}-hint` : undefined}
           placeholder={props.placeholder}
           onChange={(e) => props.onChange(e.target.value)}
+          onPaste={(e) => {
+            // A paste that carries words as well as a picture stays an ordinary paste of text.
+            const files = Array.from(e.clipboardData?.files ?? []);
+            if (!props.onFiles || files.length === 0 || e.clipboardData.getData("text")) return;
+            e.preventDefault();
+            props.onFiles(files);
+          }}
+          onDragOver={props.onFiles ? (e) => e.preventDefault() : undefined}
+          onDrop={(e) => {
+            const files = Array.from(e.dataTransfer?.files ?? []);
+            if (!props.onFiles || files.length === 0) return;
+            e.preventDefault();
+            props.onFiles(files);
+          }}
           onKeyDown={(e) => {
             // Enter sends; Shift+Enter starts a new line.
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              props.onSend();
+              if (!props.blocked) props.onSend();
             }
           }}
         />
-        <IconButton icon="send" label={props.busy ? t("conversation.sending") : props.sendLabel} type="submit" isDisabled={props.busy || empty} variant="secondary" size="sm" tooltip={false} />
+        <IconButton icon="send" label={props.busy ? t("conversation.sending") : props.sendLabel} type="submit" isDisabled={props.busy || empty || props.blocked} variant="secondary" size="sm" tooltip={false} />
       </div>
       {props.hint && (
         <p id={`${id}-hint`} className={styles.hint}>

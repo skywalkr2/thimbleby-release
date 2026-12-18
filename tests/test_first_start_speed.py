@@ -5,6 +5,7 @@ setup step's save tells the screens which of them to read again instead of all o
 import yaml
 
 from engine import setup as setup_steps
+from engine.ai.adapters import cli_agent
 from engine.config import loader
 from engine.config.current import load_config_now
 from engine.worker import Events
@@ -52,6 +53,70 @@ def test_a_changed_settings_file_is_read_again_at_once(tmp_path, monkeypatch):
     assert over.workspace.name == "From the environment"
 
 
+def test_reads_that_arrive_together_after_the_settings_changed_read_the_files_once_between_them(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from engine.config import current
+
+    ws, cfg, store = make(tmp_path)
+    load_config_now(ws.config_dir, env={})
+    calls = counted_loads(monkeypatch)  # what was kept no longer matches the environment every caller has
+    real = current.load_config
+
+    def slow(*args, **kwargs):
+        time.sleep(0.05)  # long enough for the others to arrive while it is read
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(current, "load_config", slow)
+    env = {"THIMBLEBY__WORKSPACE__NAME": "Changed"}
+    seen = []
+    start = threading.Barrier(5)
+
+    def read():
+        start.wait()
+        seen.append(load_config_now(ws.config_dir, env=env))
+
+    threads = [threading.Thread(target=read) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(seen) == 5 and all(c is seen[0] for c in seen)
+    assert len(calls) == 1
+
+
+def test_after_the_keep_time_the_files_are_read_again_only_if_the_installed_add_ons_changed(tmp_path, monkeypatch):
+    import time
+
+    from engine.config import current
+
+    ws, cfg, store = make(tmp_path)
+    monkeypatch.setattr(current, "KEEP_SECONDS", 0.1)
+    first = load_config_now(ws.config_dir, env={})
+    calls = counted_loads(monkeypatch)
+    time.sleep(0.15)
+    assert load_config_now(ws.config_dir, env={}) is first  # expired, but nothing it depends on is different
+    assert load_config_now(ws.config_dir, env={}) is first and not calls
+    time.sleep(0.15)
+    monkeypatch.setattr(current, "_installed", lambda: ("a-new-add-on=x:y@1",))
+    assert load_config_now(ws.config_dir, env={}) is not first and len(calls) == 1  # an add-on was installed
+
+
+def test_a_start_reads_the_settings_so_the_first_screen_does_not(tmp_path, monkeypatch):
+    import os
+
+    from engine.config import current
+
+    ws, cfg, store = make(tmp_path)
+    monkeypatch.setattr(current, "_kept", {})
+    calls = counted_loads(monkeypatch)
+    current.warm(ws.config_dir)
+    assert len(calls) == 1
+    load_config_now(ws.config_dir, env=os.environ)
+    assert len(calls) == 1  # the read after it finds them kept
+
+
 def test_settings_that_cannot_be_read_are_never_held(tmp_path):
     import pytest
 
@@ -74,7 +139,8 @@ def test_settings_that_cannot_be_read_are_never_held(tmp_path):
 def test_the_look_for_installed_programs_runs_once_and_not_inside_each_request(tmp_path, monkeypatch):
     ws, cfg, store = make(tmp_path)
     looked = []
-    monkeypatch.setattr(setup_steps.shutil, "which", lambda name: looked.append(name) or None)
+    # The setup's list finds programs as a run does, through the one shared look-up.
+    monkeypatch.setattr(cli_agent, "resolve_program", lambda name, env=None: looked.append(name) or None)
     setup_steps.forget_programs()
     c, api = client(ws, cfg, store)
     setup_steps.wait_for_programs()  # the one look-up, started by the app when it was made
@@ -88,7 +154,7 @@ def test_the_look_for_installed_programs_runs_once_and_not_inside_each_request(t
 def test_check_looks_again_and_a_program_installed_meanwhile_is_found(tmp_path, monkeypatch):
     ws, cfg, store = make(tmp_path)
     found: dict[str, str] = {}
-    monkeypatch.setattr(setup_steps.shutil, "which", lambda name: found.get(name))
+    monkeypatch.setattr(cli_agent, "resolve_program", lambda name, env=None: found.get(name))
     setup_steps.forget_programs()
     c, api = client(ws, cfg, store)
     setup_steps.wait_for_programs()

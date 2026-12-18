@@ -90,7 +90,7 @@ test("on a phone the week is a list by day: each day a heading, a day with nothi
 test("meetings that overlap are one row naming them, with how long they overlap, and one card in the grid", async () => {
   window_({ phone: true });
   await open("work_week");
-  const group = await screen.findByRole("group", { name: /^Clash: 3 meetings overlap, .+ to .+$/ });
+  const group = await screen.findByRole("group", { name: /^Clash: 3 things overlap, .+ to .+$/ });
   expect(within(group).getByText("Clash · 3 at once, they overlap by 30 min")).toBeInTheDocument();
   expect(within(group).getAllByRole("button")).toHaveLength(3);
   document.body.innerHTML = "";

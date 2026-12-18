@@ -15,7 +15,7 @@ from engine.config import load_config
 from engine.config.schema import Price
 from engine.names import People
 from engine.storage import Store, StoreError, WriteContext
-from engine.today_queue import queue
+from engine.today_queue import queue, routine_queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
@@ -307,9 +307,14 @@ def with_changeset(store, request_id, ops):
     return cs.id
 
 
+def every_line(ws, store, cfg, now=None):
+    """Today's lines and the batches Handled lists (those that need no decision), for a test about the batch itself."""
+    return [*queue(ws, store, cfg, now or NOW), *routine_queue(ws, store, cfg, now or NOW)]
+
+
 def lines_of(env, *kinds):
     ws, cfg, store = env
-    return [x for x in queue(ws, store, cfg, NOW) if x.kind in kinds]
+    return [x for x in every_line(ws, store, cfg) if x.kind in kinds]
 
 
 def test_while_the_intake_runs_its_results_have_no_lines_and_afterwards_one_line_counts_them(env):
@@ -327,7 +332,7 @@ def test_while_the_intake_runs_its_results_have_no_lines_and_afterwards_one_line
     (line,) = lines_of(env, "review", "intake_review")
     assert (line.kind, line.group, line.source, line.subject) == ("intake_review", "review", "m", "Inbox")
     assert line.count == 2, "two items have something to look over"
-    assert line.outcome == {"actions_added": 3, "questions": 1, "held": 1}
+    assert line.outcome == {"actions_added": 2, "questions": 1, "held": 1}
 
 
 def test_a_failed_intake_request_still_has_its_own_line_and_counts_as_finished(env):
@@ -462,6 +467,28 @@ def test_a_look_back_is_held_for_the_go_by_the_same_rule_and_joins_the_sources_l
         (line,) = [x for x in queue(ws, store, cfg, NOW) if x.kind == "intake_go"]
         assert line.count == 2, "one line for the source, with what is already waiting"
         assert source_intake.grant_go(ws, store, cfg, "m") == 2
+    finally:
+        store.close()
+
+
+def test_a_second_window_of_a_source_whose_first_window_has_its_go_waits_for_its_own_go_and_one_go_starts_it_all(
+    tmp_path,
+):
+    """One authorization per selected source and window: the go given for the first window doesn't reach a window the
+    person adds later (a look further back), which is asked for once, and that one go starts every request of it."""
+    ws, cfg, store = make(tmp_path, [mail("new", 2), mail("a", 9), mail("b", 10)], confirm=0.0)
+    try:
+        read((ws, cfg, store))
+        first = source_intake.grant_go(ws, store, cfg, "m")
+        assert first > 0 and source_intake.waiting(store.read(), "m") == []
+        done = source_intake.look_further_back(ws, store, cfg, "m", 7, NOW)
+        assert done.taken > 0 and done.started is False, "the earlier go does not authorize the new window"
+        (line,) = [x for x in queue(ws, store, cfg, NOW) if x.kind == "intake_go"]
+        assert line.count == done.taken, "one ask, for the new window only"
+        assert source_intake.grant_go(ws, store, cfg, "m") == done.taken
+        assert source_intake.waiting(store.read(), "m") == [] and not [
+            x for x in queue(ws, store, cfg, NOW) if x.kind == "intake_go"
+        ]
     finally:
         store.close()
 

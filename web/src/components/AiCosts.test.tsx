@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { Refuse, fakeApi, renderApp } from "../test-utils";
+import en from "../wording/en.json";
 import { AccountCosts, AiCostsSpending } from "./AiCosts";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -22,7 +23,7 @@ const account = (extra: Partial<S["AiAccountView"]> = {}): S["AiAccountView"] =>
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -130,8 +131,14 @@ test("a report that is off offers to be set up and shows no table", async () => 
   renderApp(<AccountCosts account={account({ cost_report_hours: 0, billing_key_state: "none", billing_key_id: null })} local />);
   expect(await screen.findByRole("button", { name: "Read what Main account charged" })).toBeInTheDocument();
   expect(screen.queryByRole("table")).toBeNull();
+  // The whole sentence, with the app's own name in both places: an empty or missing name fails, not only a literal
+  // placeholder left in the text.
+  const appName = en["app.name"];
+  expect(appName.length).toBeGreaterThan(0);
+  const sentence = en["ai_costs.off"].replaceAll("{app}", appName);
+  expect(sentence).not.toBe(en["ai_costs.off"].replaceAll("{app}", ""));
+  expect(screen.getByText(sentence)).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("{app}");
-  expect(screen.getByText(/doesn't ask this service what it charged/)).toBeInTheDocument();
 });
 
 test("setting it up: the cursor is in the key field, the keys are picked from a list, and what is saved is the key, the pick and the hours", async () => {

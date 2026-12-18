@@ -1,4 +1,5 @@
 // Today's stage rows (design 6.26, 7.3): stage tasks waiting for the person's go, and items ready to move on.
+import { RowType } from "./RowType";
 import {
   sameItem,
   useGo,
@@ -58,9 +59,12 @@ function GoRow(props: { request: StageRequest; item: StageView | null }) {
       aria-labelledby={titleId}
       pill={<Pill tone="warn">{t("changes.state.needs_you")}</Pill>}
       title={
-        <span id={titleId}>
-          <SafeText text={t("stages.go_waiting", { title, task: task(props.request.task) })} />
-        </span>
+        <>
+          <RowType group="decide" />
+          <span id={titleId}>
+            <SafeText text={t("stages.go_waiting", { title, task: task(props.request.task) })} />
+          </span>
+        </>
       }
       meta={estimate || undefined}
       oneLine
@@ -91,9 +95,12 @@ function ReadyRow(props: { view: StageView }) {
       aria-labelledby={titleId}
       pill={<Pill tone="need">{t("stages.pill_ready")}</Pill>}
       title={
-        <span id={titleId}>
-          <SafeText text={t("stages.ready_for", { title: titleOfView(view, t), stage: next.label })} />
-        </span>
+        <>
+          <RowType group="decide" />
+          <span id={titleId}>
+            <SafeText text={t("stages.ready_for", { title: titleOfView(view, t), stage: next.label })} />
+          </span>
+        </>
       }
       primary={
         <Button size="sm" variant="primary" data-key="primary" disabled={busy} onClick={run}>

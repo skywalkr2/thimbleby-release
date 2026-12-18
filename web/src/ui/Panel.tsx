@@ -21,6 +21,8 @@ export function Panel(props: {
   small?: boolean;
   /** No padding in the body, for rows that run edge to edge. */
   flush?: boolean;
+  /** The body is the pane's one scroll area, between its heading and the footer of what it holds (a review opened in a pane). */
+  scrollArea?: boolean;
   id?: string;
   className?: string;
   children?: ReactNode;
@@ -47,7 +49,7 @@ export function Panel(props: {
           {props.actions && <div className={styles.actions}>{props.actions}</div>}
         </div>
       )}
-      {props.children !== undefined && <div className={props.flush ? styles.flush : styles.body}><PartBoundary>{props.children}</PartBoundary></div>}
+      {props.children !== undefined && <div className={props.flush ? styles.flush : styles.body} data-review-scroll={props.scrollArea ? "" : undefined}><PartBoundary>{props.children}</PartBoundary></div>}
     </section>
   );
 }

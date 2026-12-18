@@ -10,7 +10,7 @@ import { expect, type Locator } from "@playwright/test";
 import { test } from "./test";
 import { screenReady } from "./open-screen";
 import { choose } from "./choose";
-import { collectProblems, connectedAgain, dismissToasts, fakeAddress, openView, pressStart, visit, type Info, type Requests, FIRST_SCREEN, pickFolder, leaveOut } from "./journey-helpers";
+import { collectProblems, connectedAgain, dismissToasts, fakeAddress, openView, openBatches, pressStart, visit, type Info, type Requests, FIRST_SCREEN, pickFolder, leaveOut, continueBackups } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_FAKE_PORT", 8790);
 
@@ -87,7 +87,7 @@ test.describe.serial("journeys", () => {
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
     // The check runs by itself, for every kind of work, before anything is saved.
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible();
+    await expect(main.getByText("Works. The check passed.")).toBeVisible();
     // One explicit yes lets this account read my mail and notes (the usual hand-in is internal material).
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
@@ -97,7 +97,9 @@ test.describe.serial("journeys", () => {
     await expect(main.getByRole("button", { name: "Continue" })).toBeDisabled();
     expect((await requests()).work).toBe(0); // nothing is read by the AI before it is turned on
     await main.getByRole("button", { name: "Turn on" }).click();
-    await expect(main.getByText(/ is on\.$/)).toBeVisible();
+    await expect(main.getByText(/ is on\.$/)).toBeVisible(FIRST_SCREEN);
+    // The Continue that saved the account may still be reading the screen again (its button is busy and ignores a press).
+    await expect(main.getByRole("button", { name: "Continue" })).not.toHaveAttribute("aria-busy", "true", FIRST_SCREEN);
     await main.getByRole("button", { name: "Continue" }).click();
     await expect(main.getByRole("heading", { level: 2, name: "Mail and calendar" })).toBeVisible({ timeout: 30_000 });
     // Changing an account needs no restart, and nothing on the page is waiting for one.
@@ -113,7 +115,7 @@ test.describe.serial("journeys", () => {
     await visit(page);
     await leaveOut(page, main);
 
-    // With mail left out there is no wait for a first reading, and People offers adding by hand only. Leaving it out asks first.
+    // With mail left out there is no wait for a first reading, and People offers adding by hand only. Leaving it out is one press.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible();
     await expect(main.locator("[data-people-by-hand]")).toBeVisible();
     await expect(main.locator("[data-people-suggestions]")).toHaveCount(0);
@@ -123,7 +125,7 @@ test.describe.serial("journeys", () => {
     // Backups: a folder outside the workspace, which is checked before it is saved.
     await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible();
     await pickFolder(page, main, ["offsite"]);
-    await main.getByRole("button", { name: "Continue" }).click();
+    await continueBackups(main);
     await expect(page.locator('[data-screen="backup"][data-state]')).toContainText("Done", { timeout: 30_000 });
     await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible();
     await visit(page);
@@ -169,26 +171,21 @@ test.describe.serial("journeys", () => {
     await visit(page);
 
     // The assistant's work waits behind "N new · Show" while the cursor is in the queue, so the list doesn't move under it.
-    const review = page.locator('[data-queue-line="review"]');
-    const showNew = page.getByRole("button", { name: /^Show \d+ new items?$/ });
-    // The waiting lines may come in by themselves between seeing "Show" and pressing it, so it is pressed only while it is
-    // there, until the review line shows.
-    await expect(async () => {
-      if (await showNew.isVisible()) await showNew.click({ timeout: 2_000 }).catch(() => undefined);
-      await expect(review).toHaveCount(1, { timeout: 2_000 });
-    }).toPass({ timeout: 20_000 });
+    // The batch needs no decision, so it is not a line of Today: Handled for you lists it (design 7.7, 7.20).
+    await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
+    const review = await openBatches(page);
+    await expect(review).toHaveCount(1, { timeout: 20_000 });
     await expect(review.getByRole("button", { name: "Look over", exact: true })).toBeVisible();
     expect((await requests()).work).toBe(1);
     await visit(page);
 
-    // Look over opens what needs a look in the details, on Today: the address stays, nothing is marked seen, and each thing
-    // the assistant did is one line with Not right. My own words filed the action, and nothing asks who owns it.
+    // Look over opens what needs a look under its row on Handled: nothing is marked seen, and each thing
+    // the assistant did is one line with Correct. My own words filed the action, and nothing asks who owns it.
     await review.getByRole("button", { name: "Look over", exact: true }).click();
-    await expect(page).toHaveURL(/#today$/);
-    // The details open under the line, or in the rail's column from 1280px: where they are is the window's, what they say is the same.
-    const opened = review.or(page.locator("[data-queue-inspector]"));
+    await expect(page).toHaveURL(/#work\/handled$/);
+    const opened = review;
     await expect(opened.getByText(/Send the venue list/).first()).toBeVisible();
-    await expect(opened.getByRole("button", { name: /^Not right/ }).first()).toBeVisible();
+    await expect(opened.getByRole("button", { name: /^Correct: / }).first()).toBeVisible();
     await expect(opened.getByRole("button", { name: /^Keep (it|all \d+)$/ })).toBeVisible();
     await expect(page.getByText("Who owns this?")).toHaveCount(0);
     await visit(page);
@@ -307,21 +304,18 @@ test.describe.serial("journeys", () => {
       // Read from the server, not the page: the page's list may not yet show a change made a moment ago, which would then be taken for the new one.
       const known = (await json<{ id: string }[]>("api/changes")).map((c) => c.id);
       await page.getByRole("link", { name: /^Today/ }).first().click();
-      // A hand-in shows as a review line, or, when all of it waits for the person, as its decisions alone.
-      const lines = page.locator('[data-queue-line="review"], [data-queue-line="who_is"], [data-queue-line="held"]');
-      // A new line, not a higher count: a line whose work was all undone leaves Today at the same time.
-      const before = await lines.allInnerTexts();
       await page.getByRole("button", { name: "Hand something in" }).first().click();
       await page.getByLabel("Paste or type it here").fill(text);
       await page.getByRole("button", { name: "Hand in", exact: true }).click();
+      // The change is Handled's when it needs no decision (design 7.7), so it is waited for by what the server lists.
       await expect
-        .poll(async () => (await lines.allInnerTexts()).some((line) => !before.includes(line)), { timeout: 30_000 })
+        .poll(async () => (await json<{ id: string }[]>("api/changes")).some((c) => !known.includes(c.id)), { timeout: 30_000 })
         .toBe(true);
       await page.getByRole("link", { name: /^What changed/ }).first().click();
       // The change just handed in is the one that was not listed before.
       // Choosing the line shows the whole change in the detail pane beside the list, which is what the steps read.
       const fresh = known.filter(Boolean).map((id) => `:not([data-choice="${id}"])`).join("");
-      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ hasText: /not yet checked|filed/i }).first();
+      const line = page.getByRole("main").locator(`[data-row-list] > li[data-row]${fresh}`).filter({ hasText: /unchecked|filed/i }).first();
       await expect(line).toBeVisible({ timeout: 30_000 });
       const expander = line.locator("[data-expander]").first();
       if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();
@@ -338,16 +332,24 @@ test.describe.serial("journeys", () => {
     };
     // The change's detail on What changed again (a line that comes back after Undo is a new line, so the newest changes are
     // looked at until one has the item).
-    const backToToday = async (hasText?: string) => {
+    // The change that holds it is found from what the server lists (its held op naming `hasText`), then its own row is opened
+    // and its detail waited for, since a detail read just before the Undo is redrawn a moment later.
+    const backToToday = async (hasText: string) => {
       await openView(page, "What changed");
       const detail = page.locator("aside[data-detail-pane] [data-detail-item]");
       await expect(detail).toBeVisible();
-      const holder = hasText ? detail.locator("li[data-item]", { hasText }) : detail;
-      const rows = page.getByRole("main").locator("[data-row-list] > li[data-row]");
-      for (let i = 0; i < Math.min(await rows.count(), 15); i++) {
-        await rows.nth(i).locator("[data-expander]").first().click();
-        if (await holder.first().isVisible({ timeout: 3000 }).catch(() => false)) break;
-      }
+      type Change = { id: string; changeset: { ops: { status: string; title?: string | null; label?: string | null }[] } | null };
+      let holding: string | undefined;
+      await expect
+        .poll(async () => {
+          const changes = await json<Change[]>("api/changes");
+          holding = changes.find((c) => (c.changeset?.ops ?? []).some((o) => o.status === "held" && JSON.stringify(o).includes(hasText)))?.id;
+          return holding;
+        }, { timeout: 30_000, message: `a change holds an item naming ${hasText}` })
+        .toBeTruthy();
+      await page.getByRole("main").locator(`[data-row-list] > li[data-row][data-choice="${holding}"] [data-expander]`).first().click();
+      const holder = detail.locator("li[data-item]", { hasText });
+      await expect(holder.first()).toBeVisible({ timeout: 30_000 });
       return onToday(detail, hasText);
     };
     type Person = { id: string; name: string };
@@ -402,8 +404,12 @@ test.describe.serial("journeys", () => {
     row = await onToday(row);
     const reached = async () => JSON.stringify((await json<{ details: object }>(`api/record-pages/${added.id}?kind=person`)).details);
     expect(await reached()).not.toContain(reach);
-    await row.getByRole("button", { name: "Do it anyway" }).click();
-    await expect(toasts).toContainText("Done.");
+    // A detail for someone saved is its own question, with the value and the person (S-1008).
+    await expect(row).toContainText(newcomer);
+    await expect(row).toContainText(reach);
+    await row.getByRole("button", { name: "Add it", exact: true }).click();
+    // The toast names what was done (who the detail was added to).
+    await expect(toasts).toContainText(`Done: '${newcomer}'`);
     expect(await reached()).toContain(reach);
     await undo();
     await expect.poll(reached).not.toContain(reach);
@@ -511,8 +517,12 @@ test.describe.serial("journeys", () => {
 
     // 7. Add to the nearest action: a new action with no owner that nearly repeats one I have is added to that one, and Undo
     // gives it back as a question about who owns it.
+    // A copy of an open to-do goes back to the assistant naming that one (S-1040); this assistant keeps it each time, so
+    // its answer is scripted for every round: the first, the two returns and the stronger model's (four in all).
     const again = "Somebody should print the agenda.";
-    await script("Somebody should print", [{ op: "action.add", text: "Print the agenda.", owners: [], evidence: { quote: again } }]);
+    for (let round = 0; round < 4; round++) {
+      await script("Somebody should print", [{ op: "action.add", text: "Print the agenda.", owners: [], evidence: { quote: again } }]);
+    }
     row = await handIn(again);
     row = await onToday(row);
     await expect(row.getByText("Who owns this?")).toBeVisible();
@@ -549,7 +559,9 @@ test.describe.serial("journeys", () => {
 
     // Install puts it in place and the app takes it in by itself (the person's install is their word for it): the waiting
     // notice names the add-on, nothing asks for a restart, and it is not turned on.
+    // Install first shows what the add-on will ask for; its own Install goes on.
     await row.getByRole("button", { name: "Install Example panel" }).click();
+    await page.getByRole("dialog", { name: "Before you install Example panel" }).getByRole("button", { name: "Install" }).click();
     const notices = page.getByRole("region", { name: "Notifications" });
     await expect(notices.getByText("Example panel is ready.")).toBeVisible({ timeout: 90_000 });
     expect(existsSync(join(String(info.install_target), "journey_panel"))).toBe(true);

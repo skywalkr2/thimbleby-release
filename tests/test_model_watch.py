@@ -69,7 +69,9 @@ def start(tmp_path, monkeypatch, follow=True, confirm=None):
     }
     raw["tiers"]["routine"] = {"use": "acct/default", "fallback": [], "escalate_to": "deep"}
     raw["tiers"]["deep"] = {"use": "acct/harder"}
-    raw["models"] = {"follow_newest": follow, "check_every_days": 7, "use_days": 7}
+    raw["models"] = {"check_every_days": 7, "use_days": 7}
+    if follow is not None:  # None leaves the setting out, so its shipped default is what the workspace has
+        raw["models"]["follow_newest"] = follow
     if confirm is not None:
         raw.setdefault("budgets", {})["confirm_above_usd"] = confirm
     path.write_text(yaml.safe_dump(raw, sort_keys=False))
@@ -190,6 +192,19 @@ def test_a_newer_model_of_the_same_family_gives_one_line_with_the_cost_change_an
     # 3 runs over 7 days: (3M * 3.0 + 0.6M * 9.0) / 7 against (3M * 1.0 + 0.6M * 5.0) / 7, per day
     assert line["usd_per_day"] == pytest.approx(((3 * 3.0 + 0.6 * 9.0) - (3 * 1.0 + 0.6 * 5.0)) / 7, abs=1e-3)
     assert used(ws)["routine"] == "acct/default", "nothing switches without the person"
+
+
+def test_a_workspace_that_never_chose_is_asked_with_the_price_difference_and_nothing_is_switched_or_checked(
+    tmp_path, monkeypatch
+):
+    ws, client = start(tmp_path, monkeypatch, follow=None)
+    assert load_config(ws.config_dir, env={}).ai.models.follow_newest is False
+    runs(ws)
+    watch = Watch(ws, listing({NEWER: CHEAP}, extra=[NEWER]))
+    assert watch.run() == []
+    (line,) = today(client, ws)
+    assert line["candidates"] == {"routine": NEWER} and line["reason"] == "asks" and line["usd_per_day"] < 0
+    assert used(ws)["routine"] == "acct/default" and watch.checked == [] and watch.estimated == []
 
 
 def test_nothing_changed_gives_no_line_and_another_family_is_never_offered(tmp_path, monkeypatch):
@@ -458,3 +473,44 @@ def test_a_price_rise_on_the_current_model_is_reported_and_a_fall_is_not(tmp_pat
     assert today(client, ws) == []
     Watch(ws, listing({CURRENT: (0.5, 2.0)})).run(NOW + timedelta(days=14))  # a fall
     assert today(client, ws) == []
+
+
+def test_a_look_or_a_move_that_raises_saves_a_retry_instead_of_starting_again_every_pass(lower, monkeypatch):
+    ws, client = lower
+    cfg = load_config(ws.config_dir, env={})
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+
+        def boom(*args, **more):
+            raise RuntimeError("nothing expected this")
+
+        with monkeypatch.context() as m:
+            m.setattr(model_watch, "try_move", boom)
+            Watch(ws, listing({NEWER: CHEAP}, extra=[NEWER])).run()
+        assert not model_watch.due(store, cfg, NOW + timedelta(minutes=model_watch.RETRY_MINUTES - 1))
+        assert model_watch.due(store, cfg, NOW + timedelta(minutes=model_watch.RETRY_MINUTES))
+        with monkeypatch.context() as m:
+            m.setattr(model_watch, "look", boom)
+            Watch(ws, listing()).run(NOW + timedelta(days=9))
+        assert not model_watch.due(store, cfg, NOW + timedelta(days=9, minutes=model_watch.RETRY_MINUTES - 1))
+        assert model_watch.due(store, cfg, NOW + timedelta(days=9, minutes=model_watch.RETRY_MINUTES))
+    finally:
+        store.close()
+
+
+def test_a_check_left_unfinished_is_tried_again_at_the_next_look_not_refused_for_good(lower):
+    ws, client = lower
+    watch = Watch(ws, listing({NEWER: CHEAP}, extra=[NEWER]))
+
+    def broken(*args, **more):
+        raise RuntimeError("no way to run it")
+
+    cfg = load_config(ws.config_dir, env={})
+    store = Store(ws.db_path, cfg=cfg)
+    model_watch.run(
+        ws, store, cfg, {}, now=NOW, factory=lambda *a: Lister(watch.models), estimator=watch.price, evaluator=broken
+    )
+    store.close()
+    assert used(ws)["routine"] == "acct/default"
+    again = Watch(ws, listing({NEWER: CHEAP}, extra=[NEWER]))
+    assert again.run(NOW + timedelta(days=7)) == ["routine"] and again.checked == [f"acct/{NEWER}"]

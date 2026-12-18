@@ -6,20 +6,31 @@ admitted with, plus its own estimate, stays within each limit; the estimate is t
 its run is recorded and the amount is given back in one step, so the totals never miss it and never count it twice.
 A call with no known price holds nothing, and starts only while each limit still has room.
 
-What is held lives in this process only: one ledger and one lock for every thread and every router, by workspace. A
+What is held lives in this process: one ledger and one lock for every thread and every router, by workspace. A
 total is the recorded runs' costs (a real cost, an estimated one, or the estimate of a call that may have been
 charged) plus what is held.
+
+Every admitted call is also noted in the workspace's private folder until it ends, so a call the app's stop cut off
+is not forgotten: at the next start it is recorded as a run that did no work and may have been charged, with its
+estimate counted (`recover_interrupted`). Whether the service charged it can't be known from here; nothing claims it
+was charged exactly once.
 """
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import json
 import threading
-from dataclasses import dataclass
-from datetime import datetime
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+from engine.legacy_names import private_dir
 from engine.money import usd
+from engine.state_file import write_whole
 
 #: How a run's cost is known, when it is not the service's own figure or worked out from the tokens it reported.
 #: `ESTIMATED`: the call was answered and gave no figure, so the cost is the estimate. `MAYBE_CHARGED`: the call may
@@ -30,6 +41,10 @@ ESTIMATED, MAYBE_CHARGED = "estimated", "maybe_charged"
 MAY_HAVE_REACHED = frozenset({"timeout", "provider_down"})
 #: The kind of work an account check's own model calls are recorded as.
 ACCOUNT_CHECK = "account_check"
+#: Where the calls running now are noted, in the workspace's private folder.
+IN_FLIGHT_FILE = "ai-in-flight.json"
+#: How a call the app's stop cut off is recorded.
+INTERRUPTED = "interrupted"
 
 
 class BudgetReached(Exception):
@@ -41,6 +56,18 @@ class BudgetReached(Exception):
         self.period = period
 
 
+class NotNoted(BudgetReached):
+    """A call's durable note couldn't be written (the private folder is full, read-only or gone), so the call doesn't
+    start. It is no failure of the account and no try: the work waits and is tried again by itself. It is a kind of
+    `BudgetReached`, so every caller that holds work for a refused call holds this one too, with no call made."""
+
+    def __init__(self, path: str):
+        super().__init__(
+            "No AI call started: the app couldn't write to its own folder to keep track of what the call might cost."
+        )
+        self.path = path
+
+
 @dataclass
 class Hold:
     """What one running call was admitted with."""
@@ -50,6 +77,9 @@ class Hold:
     kind: str | None
     usd: float
     at: datetime
+    #: Its durable note's id, and which account, model, tier and request it was for (for the record of a cut-off call).
+    ref: str = ""
+    about: dict[str, Any] = field(default_factory=dict)
 
 
 _LOCK = threading.RLock()
@@ -59,6 +89,85 @@ _TOKENS = itertools.count(1)
 
 def _key(store: Any) -> str:
     return str(store.path)
+
+
+def _in_flight(key: str) -> Path:
+    return private_dir(Path(key).parent) / IN_FLIGHT_FILE
+
+
+def _noted(key: str) -> dict[str, Any]:
+    try:
+        found = json.loads(_in_flight(key).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _note(hold: Hold, gone: bool = False) -> bool:
+    """Note a running call in the private folder, or (`gone`) take its note away. Called under the lock. Returns
+    whether the note was written: a call whose note can't be written never starts (`admit`). A note that can't be
+    taken away stays, and the next start finds the call's run by its id and records nothing more, or records it as
+    maybe charged."""
+    notes = _noted(hold.key)
+    if gone:
+        if notes.pop(hold.ref, None) is None:
+            return True
+    else:
+        notes[hold.ref] = {"kind": hold.kind, "usd": hold.usd, "at": hold.at.isoformat(), **hold.about}
+    try:
+        write_whole(_in_flight(hold.key), json.dumps(notes, sort_keys=True))
+    except OSError:
+        return False
+    return True
+
+
+def _recorded_calls(store: Any, notes: dict[str, Any]) -> set[str]:
+    """Of the noted calls, those a committed run already carries (settled, or recovered before a stop cut the recovery
+    short), read from the runs since the oldest note began: never the whole history."""
+    if not notes:
+        return set()
+    starts = [datetime.fromisoformat(str(n["at"])) for n in notes.values() if n.get("at")]
+    # A day before the oldest note's UTC day, so a time written with an offset is never missed at the edge.
+    oldest = (min(starts).astimezone(UTC) - timedelta(days=1)).date().isoformat() if starts else "0000-01-01"
+    return {r.data.get("call") for r in store.read().since("run", "started_at", oldest) if r.data.get("call") in notes}
+
+
+def recover_interrupted(store: Any, context: Any) -> list[str]:
+    """At start: record each call the last stop cut off (still noted, with nothing running now) as a run that did no
+    work and may have been charged, its estimate counted toward the limits until the service's own figures say. It is
+    not counted against the account, and no try is taken from its request. Returns the runs' ids."""
+    key = _key(store)
+    with _LOCK:
+        if _HELD.get(key):
+            return []  # calls are running in this process: what is noted is theirs
+        notes = _noted(key)
+        made = []
+        recorded_calls = _recorded_calls(store, notes)
+        for ref, note in notes.items():
+            if ref in recorded_calls:
+                continue  # its run was committed before the stop took its note away: it is not counted again
+            data = {
+                "call": ref,
+                "request": note.get("request"),
+                "task": note.get("kind") or "unknown",
+                "provider": note.get("provider") or "unknown",
+                "model": note.get("model") or "unknown",
+                "tier": note.get("tier") or "unknown",
+                "settings": note.get("settings"),
+                "outcome": "error",
+                "error_kind": INTERRUPTED,
+                "no_work": True,
+                "cost_usd": note.get("usd") or None,
+                "cost_basis": MAYBE_CHARGED,
+                "error_detail": "The app stopped while this call was running; it may have reached the service.",
+                "started_at": note.get("at"),
+            }
+            with store.transaction() as tx:
+                made.append(tx.create("run", data, context).id)
+        if notes:
+            with contextlib.suppress(OSError):
+                _in_flight(key).unlink()
+    return made
 
 
 def held(store: Any) -> list[Hold]:
@@ -71,10 +180,17 @@ def _same_month(at: datetime, now: datetime) -> bool:
     return (at.year, at.month) == (now.year, now.month)
 
 
+def _this_month(store: Any, now: datetime) -> list[Any]:
+    """The runs that started in this month (UTC), and a day either side of its first: only those can count, so the
+    totals never read the whole history. Each caller checks the exact month."""
+    first = now.astimezone(UTC).date().replace(day=1) - timedelta(days=1)
+    return store.read().shared_since("run", "started_at", first.isoformat())
+
+
 def recorded(store: Any, now: datetime, kind: str | None = None) -> tuple[float, float]:
     """USD the recorded runs cost today and this month (UTC), for one kind of work when `kind` is given."""
     day = month = 0.0
-    for run in store.read().list("run"):
+    for run in _this_month(store, now):
         if kind is not None and run.data.get("task") != kind:
             continue
         cost = run.data.get("cost_usd") or 0.0
@@ -86,10 +202,39 @@ def recorded(store: Any, now: datetime, kind: str | None = None) -> tuple[float,
     return day, month
 
 
+def flat_apart(cfg: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """A run's record with money charged and the estimated equivalent kept apart. On a flat-plan account (a
+    subscription, or a model on this computer) the figure a call is worked out at is what it would have cost on a
+    pay-per-use key, so it moves to `equivalent_usd` and `cost_usd` stays empty: only money actually charged counts
+    toward a spending limit.
+    Any other account's record is returned unchanged."""
+    from engine.ai.pricing import is_flat
+
+    if data.get("cost_usd") is None or not is_flat(cfg, data.get("provider") or ""):
+        return data
+    return {**data, "cost_usd": None, "cost_basis": None, "equivalent_usd": data["cost_usd"]}
+
+
+def equivalent(store: Any, now: datetime, provider: str | None = None) -> tuple[float, float]:
+    """The estimated equivalent USD of the runs on flat-plan accounts today and this month (UTC), for one account when
+    `provider` is given. Shown, labelled as an estimate; never part of `totals`."""
+    day = month = 0.0
+    for run in _this_month(store, now):
+        if provider is not None and run.data.get("provider") != provider:
+            continue
+        cost = run.data.get("equivalent_usd") or 0.0
+        at = datetime.fromisoformat(run.data["started_at"])
+        if _same_month(at, now):
+            month += cost
+            if at.date() == now.date():
+                day += cost
+    return day, month
+
+
 def may_have_been_charged(store: Any, now: datetime) -> tuple[float, float]:
     """Of the recorded costs, how much today and this month (UTC) is the estimate of a call that got no answer."""
     day = month = 0.0
-    for run in store.read().list("run"):
+    for run in _this_month(store, now):
         if run.data.get("cost_basis") != MAYBE_CHARGED:
             continue
         cost = run.data.get("cost_usd") or 0.0
@@ -146,13 +291,28 @@ def check(store: Any, budgets: Any, kind: str | None, now: datetime, amount: flo
         _refuse(budgets, kind, amount, *totals(store, now), by_kind=False)
 
 
-def admit(store: Any, budgets: Any, kind: str | None, amount: float | None, now: datetime) -> Hold:
+def admit(
+    store: Any,
+    budgets: Any,
+    kind: str | None,
+    amount: float | None,
+    now: datetime,
+    about: dict[str, Any] | None = None,
+    flat: bool = False,
+) -> Hold:
     """Admit one call and hold its estimate (`amount`; None when its price isn't known, which holds nothing). Raises
-    `BudgetReached` when it doesn't fit. Every admitted call ends in `release`, or `settle` with its run."""
+    `BudgetReached` when it doesn't fit. Every admitted call ends in `release`, or `settle` with its run. `about`
+    names its account (`provider`), `model`, `tier` and `request`, kept with its durable note. `flat`: the call is
+    on a flat plan and charges nothing, so no limit stops it; it is still noted until it ends."""
     amount = max(0.0, amount or 0.0)
     with _LOCK:
-        check(store, budgets, kind, now, amount)
-        hold = Hold(_key(store), next(_TOKENS), kind, amount, now)
+        if not flat:
+            check(store, budgets, kind, now, amount)
+        hold = Hold(_key(store), next(_TOKENS), kind, amount, now, uuid.uuid4().hex, dict(about or {}))
+        if not _note(hold):
+            # A call the app can't keep a durable note of could be charged and then forgotten by a stop: it never
+            # starts, and nothing is held for it.
+            raise NotNoted(str(_in_flight(hold.key)))
         _HELD.setdefault(hold.key, {})[hold.token] = hold
     return hold
 
@@ -172,6 +332,8 @@ def release(hold: Hold | None) -> None:
             calls.pop(hold.token, None)
             if not calls:
                 _HELD.pop(hold.key, None)
+        if hold.ref:
+            _note(hold, gone=True)
 
 
 def reduce(hold: Hold | None, part: float) -> None:
@@ -186,6 +348,8 @@ def settle(store: Any, hold: Hold | None, data: dict[str, Any], context: Any, *,
     only that much of the hold is given back and the rest stays held (a hold that covers several calls). Returns the
     run's id."""
     with _LOCK:
+        if hold is not None and hold.ref:
+            data = {**data, "call": hold.ref}  # so a call recorded here is never recorded again from its note
         with store.transaction() as tx:
             run_id = tx.create("run", data, context).id
         if hold is not None and part is not None:

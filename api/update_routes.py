@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.schemas import Ok
 from engine import app_update, update_offer
+from engine.route_words import said
 from engine.sides import word
 from engine.worker import Events
 from engine.workspace import Workspace
@@ -23,7 +24,7 @@ def build_update_router(
     def known(version: str) -> None:
         found = update_offer.offer_for(ws, cfg)
         if found is None or found.version != version:
-            raise HTTPException(status_code=404, detail="That version isn't on offer any more.")
+            raise HTTPException(status_code=404, detail=said("routes.that_version_isnt_on_offer_any_more"))
 
     @r.post("/{version}/later")
     def put_off(version: str) -> Ok:

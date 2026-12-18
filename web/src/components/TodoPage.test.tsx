@@ -106,7 +106,9 @@ test("each fact is said once: one Owner and one Due, none of the internal fields
   }
   expect(terms.filter((x) => x === "Owner")).toHaveLength(1);
   expect(terms.filter((x) => x === "Due")).toHaveLength(1);
-  expect(within(details).getByText("Robin Example")).toBeInTheDocument();
+  // The owner is named in its own row; the speaker is another fact, said once in its own row.
+  expect(within(details).getByText("Owner").closest("div")).toHaveTextContent("Robin Example");
+  expect(terms.filter((x) => x === "Said by")).toHaveLength(1);
   // The same facts are not said again by the why block or a text section.
   expect(screen.queryByText("Who owes it")).toBeNull();
   expect(screen.queryByText(/stands for/)).toBeNull();

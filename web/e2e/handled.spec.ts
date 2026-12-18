@@ -4,8 +4,9 @@
 // mail), so the measure is of the screen, not of the data. It runs with the layout project's server.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { expect, type Page } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { test } from "./test";
+import { overflow, plantClipped, tooWide } from "./overflow";
 
 const strings: Record<string, string> = Object.fromEntries(
   (JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/layout-strings.json", import.meta.url)), "utf8")) as Array<{ id: string; text: string }>).map(
@@ -69,7 +70,7 @@ const view = (tab: Tab, group: Grouping) => {
     g.count += 1;
     found.set(key, g);
   }
-  const counts = { set_aside: rowsIn("set_aside").length, read: rowsIn("read").length };
+  const counts = { work: 0, set_aside: rowsIn("set_aside").length, read: rowsIn("read").length };
   return {
     tab,
     group,
@@ -83,28 +84,15 @@ const view = (tab: Tab, group: Grouping) => {
   };
 };
 
-/** What sticks out past the window, or makes the page scroll sideways, in the state shown now. */
-const overflow = (page: Page) =>
-  page.evaluate(() => {
-    const limit = window.innerWidth;
-    const cut: string[] = [];
-    // What sits inside a box that scrolls sideways within the window (a phone's one row of tabs) does not widen the page.
-    const inScroller = (el: Element, limit: number): boolean => {
-      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
-        const ox = getComputedStyle(p).overflowX;
-        if ((ox === "auto" || ox === "scroll") && p.getBoundingClientRect().right <= limit + 1) return true;
-      }
-      return false;
-    };
-    for (const el of Array.from(document.querySelectorAll("main *"))) {
-      const box = el.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0 && box.right > limit + 1 && getComputedStyle(el).position !== "fixed" && !inScroller(el, limit)) {
-        cut.push(`${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} reaches ${Math.round(box.right)}`);
-      }
-    }
-    return { window: limit, page: document.documentElement.scrollWidth, body: document.body.scrollWidth, cut: cut.slice(0, 5) };
-  });
-const tooWide = (found: Awaited<ReturnType<typeof overflow>>) => found.page > found.window || found.body > found.window || found.cut.length > 0;
+test("the width check refuses an element inside the window that is wider than the box clipping it", async ({ page }) => {
+  await page.goto("?token=e2e-token");
+  await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible(LOADED);
+  expect(tooWide(await overflow(page))).toBe(false);
+  await plantClipped(page);
+  const found = await overflow(page);
+  expect(found.cut.join()).toContain("300.0 wide in a clipping box of 200.0");
+  expect(tooWide(found)).toBe(true);
+});
 
 test("Handled for you stays inside the window at every width, on both tabs and all three groupings, with every group open", async ({ page }) => {
   test.setTimeout(180_000);

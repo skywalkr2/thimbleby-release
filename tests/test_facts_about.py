@@ -110,6 +110,30 @@ def test_a_newer_fact_replaces_an_older_one_on_the_page_and_the_key_fact_comes_f
     assert [f["id"] for f in shown] == [key, new]
 
 
+def test_a_to_dos_page_parses_no_other_to_do_and_no_fact_about_anything_else(env, monkeypatch):
+    import engine.storage.store as store_mod
+
+    _, cfg, store = env
+    todo = a_todo(store, cfg)
+    old = make(store, "fact", text="Old words", about=todo, as_of="2026-10-01")
+    new = make(store, "fact", text="Newer words", about=todo, as_of="2026-10-10", supersedes=old)
+    others = [a_todo(store, cfg) for _ in range(5)]
+    for other in others:
+        make(store, "fact", text="Another to-do's words", about=other)
+    parsed = []
+    real = store_mod._stored
+
+    def counted(row):
+        record = real(row)
+        if (record.kind == "action" and record.id != todo) or (record.kind == "fact" and record.id not in (old, new)):
+            parsed.append(record.id)
+        return record
+
+    monkeypatch.setattr(store_mod, "_stored", counted)
+    assert [f["id"] for f in page_of(store, cfg, "action", todo)["facts"]] == [new]
+    assert parsed == []  # no other to-do and no fact about anything else was read
+
+
 def test_the_page_route_lists_the_facts(env, tmp_path):
     ws, cfg, store = env
     todo = a_todo(store, cfg)

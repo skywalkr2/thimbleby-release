@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { clockTime, setTimePrefs } from "./dates";
 import { inHours } from "../test-utils";
-import { stopWords, waitWhen } from "./olderRead";
+import { holdWords, phaseWords, standingLines, stopWords, waitWhen } from "./olderRead";
 
 const say = (key: string, vars?: Record<string, string | number>) => `${key}${vars?.time ? ` @${vars.time}` : ""}${vars?.when ? ` @${vars.when}` : ""}`;
 const at = inHours(2);
@@ -87,4 +87,37 @@ test("a reach chosen before the first read says once that the older mail follows
   expect(firstReadLines([first({ full_read_chosen: 0 })], say)).toEqual(["read.first_look.taking"]);
   expect(firstReadLines([first({ full_read_chosen: 30, read_at: at })], say)).toEqual([]);
   expect(stopWords({ stopped: "first_look", taken: 0 }, say)).toBe("read.first_look.then_older");
+});
+
+test("a source waiting its turn beside a held one follows it, and a hold says why and when from the one sentence everywhere", () => {
+  const tn = (key: string, n: number) => `${key}#${n}`;
+  expect(phaseWords("Sent mail", { phase: "queued" }, say, tn, true)).toBe("read.queued.beside");
+  expect(phaseWords("Sent mail", { phase: "queued" }, say, tn, false)).toBe("read.stopped.queued");
+  expect(phaseWords("Inbox", { phase: "held", why: "throttled", until: at, taken: 40 }, say, tn)).toMatch(/^coverage\.look_back\.done#40 read\.hold\.throttled @read\.wait\.around/);
+  expect(holdWords("limit", null, say)).toBe("read.hold.limit");
+  expect(holdWords("outage", null, say)).toBe("read.hold.outage.untimed");
+});
+
+test("the lines for all the reading say nothing until something is held or partial, and then hold, queue, partial and last check", () => {
+  const join = (names: string[]) => names.join("+");
+  expect(standingLines({ phase: "reading", held: [], queued: ["B"], partial: [] }, say, join)).toEqual([]);
+  const lines = standingLines({ phase: "held", held: [{ source: "a", label: "A", why: "throttled", until: at }], queued: ["B"], partial: ["C"], last_read_at: at }, say, join);
+  expect(lines.length).toBe(4);
+  expect(lines[1]).toBe("read.standing.queued");
+});
+
+import { standingEntries } from "./olderRead";
+
+test("two sources held for the same reason are one line with both sources under it, so each gets its action", () => {
+  const held = [
+    { source: "a", label: "Inbox", why: "go" },
+    { source: "b", label: "Sent mail", why: "go" },
+    { source: "c", label: "Other", why: "blocked", item: "REQ-1" },
+  ];
+  const entries = standingEntries({ phase: "held", held }, say, (names) => names.join(", "));
+  expect(entries.map((e) => [e.why, e.sources.map((s) => s.id)])).toEqual([
+    ["go", ["a", "b"]],
+    ["blocked", ["c"]],
+  ]);
+  expect(entries[1].sources[0].item).toBe("REQ-1");
 });

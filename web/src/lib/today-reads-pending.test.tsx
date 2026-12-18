@@ -29,3 +29,19 @@ test("a read still loading never counts as zero, and the count shows once every 
   answer([]);
   await waitFor(() => expect(screen.getByText("count 0")).toBeInTheDocument());
 });
+
+test("Today's count and read checks ask for the compact account-health read, never the full source list (S-1132)", async () => {
+  const calls = fakeApi({
+    "GET today/queue": () => [],
+    "GET plugin-today": () => [],
+    "GET watch/account-health": () => [],
+    "GET stages/requests": () => [],
+    "GET stages/records": () => [],
+    "GET stages/ready": () => [],
+    "GET acts": () => ({ acts: [] }),
+  });
+  renderApp(<Count />);
+  await waitFor(() => expect(screen.getByText("count 0")).toBeInTheDocument());
+  expect(calls.some((c) => c.route === "GET watch/account-health")).toBe(true);
+  expect(calls.filter((c) => c.route === "GET watch")).toHaveLength(0);
+});

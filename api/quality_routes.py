@@ -48,6 +48,7 @@ from api.schemas import (
     ReviewTimeIn,
     ReviewTimeSaved,
 )
+from api.scoped import read_scoped
 from engine import gate_measures, gate_sample, outcome, quality
 from engine.config import Config
 from engine.names import People
@@ -112,7 +113,7 @@ def _sample(found: gate_sample.SampleMeasure) -> QualitySample | None:
 
 
 def build_quality_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.get("/quality")
     def quality_view() -> QualityView:

@@ -463,9 +463,32 @@ def test_work_on_an_account_out_of_credit_waits_with_a_today_line_and_goes_on_wh
     worker_of(env).run_pending()
     waiting = data(env, request)
     assert waiting["state"] == "queued" and waiting["retries"] == 0 and waiting["cause"]["kind"] == "paused"
-    assert "out of credit" in waiting["waiting"]
+    # The stand-in account is flat-rate (`pricing.FLAT_ADAPTERS`), so its used-up limit is its plan's allowance.
+    assert "plan's allowance is used up" in waiting["waiting"]
+    assert "Pending work is saved" in waiting["waiting"]
+    assert "Pending work is saved" in waiting["waiting"] and "checked again" in waiting["waiting"]
+    assert "after the allowance renews" in waiting["waiting"]
     assert release_paused(store) == 1
     assert data(env, request)["cause"] is None
+
+
+def test_a_used_up_account_with_no_reset_says_credit_for_pay_per_use_and_plan_allowance_for_a_subscription(env):
+    """The owner's Batch 1A decision on S-0879: a pay-per-use account with nothing left is out of credit, a
+    subscription's is its plan's allowance, and neither invents a reset or promises recovery beyond a new check."""
+    from engine.ai.pauses import NO_RESET, waiting_text
+
+    _, cfg, _, clock = env
+    name = next(iter(cfg.ai.providers))
+    cfg.ai.providers[name].flat_rate = False
+    metered = waiting_text(cfg, name, NO_RESET, clock())
+    assert f"{name}: it is out of credit" in metered and "Pending work is saved" in metered
+    assert "checked again" in metered and "plan" not in metered
+    cfg.ai.providers[name].flat_rate = True
+    plan = waiting_text(cfg, name, NO_RESET, clock())
+    assert "plan's allowance is used up" in plan and "no time it renews" in plan
+    assert "out of credit" not in plan and "checked again" in plan
+    for text in (metered, plan):
+        assert "9999" not in text and "Dec" not in text
 
 
 def test_no_retries_configured_means_the_first_failure_goes_to_the_person(env):
@@ -1217,6 +1240,19 @@ def test_queued_work_a_spending_limit_has_no_room_for_is_a_today_line_with_when_
     assert all(x.kind != "limit" for x in queue(ws, store, cfg, clock()))
 
 
+def charging(cfg):
+    """The test's accounts as accounts that charge. The stand-in AI is flat-rate, and a spent limit stops only
+    further charges, never work on a flat plan (S-1134), so a test of a limit holding work says its account charges."""
+    from engine.config.schema import Price
+
+    for account in cfg.ai.providers.values():
+        account.flat_rate = False
+    for tier in cfg.ai.tiers.values():
+        for ref in (tier.use, *tier.fallback):
+            if ref:
+                cfg.ai.prices.setdefault(ref, Price(input_per_million=1.0, output_per_million=1.0))
+
+
 def test_a_daily_limit_holds_work_as_a_wait_not_a_failure_and_raising_it_lets_it_go(env):
     """A refused day's limit used to end a request as a stopped failure with a try counted; it waits instead, with why
     and until when, and a change of the limits lets it go at once."""
@@ -1225,6 +1261,7 @@ def test_a_daily_limit_holds_work_as_a_wait_not_a_failure_and_raising_it_lets_it
     _, cfg, store, clock = env
     set_responder(Scripted(AiError("quota", "unused")))
     request = hand(env)
+    charging(cfg)
     cfg.ai.budgets.per_day_usd = 0.0
     worker_of(env).run_pending()
     held = data(env, request)
@@ -1237,6 +1274,7 @@ def test_work_waiting_for_the_budget_is_one_grouped_today_line_with_when_it_goes
     ws, cfg, store, clock = env
     set_responder(Scripted(AiError("quota", "unused")))
     first, second = hand(env), hand(env, NOTE + " Also the second.")
+    charging(cfg)
     cfg.ai.budgets.per_day_usd = 0.0
     worker_of(env).run_pending()
     assert data(env, first)["cause"]["kind"] == "budget" and data(env, second)["cause"]["kind"] == "budget"
@@ -1251,6 +1289,7 @@ def test_a_monthly_limit_holds_work_as_a_wait_until_the_month_ends(env):
     _, cfg, store, clock = env
     set_responder(Scripted(AiError("quota", "unused")))
     request = hand(env)
+    charging(cfg)
     cfg.ai.budgets.per_month_usd = 0.0
     worker_of(env).run_pending()
     held = data(env, request)
@@ -1271,16 +1310,26 @@ def test_the_jobs_loop_beats_between_jobs_so_a_long_pass_is_not_taken_for_a_stuc
 
 
 def test_a_pass_over_its_deadline_is_reported_apart_from_a_loop_that_is_stuck(env):
+    """A pass past its deadline that keeps moving is noted as long, never as stuck (G-01: build 79 said "nothing is
+    running" while notes completed); a step that stops moving past the check-in limit is the stall."""
+    import threading
     import time
 
     _, cfg, store, clock = env
     worker = worker_of(env)
+    worker._loop_threads["jobs"] = threading.current_thread()  # a live loop
     now = time.monotonic()
     worker._pass_started["jobs"] = now - (cfg.steward.job_deadline_minutes * 60 + 1)
     worker._beats["jobs"] = now
     assert worker.passes_over_deadline(now) == ["jobs"]
+    assert worker.stuck_since(now) is None
+    state = next(s for s in worker.loop_states(now) if s["loop"] == "jobs")
+    assert state["over_deadline"] and not state["stalled"] and state["alive"]
+    worker._beats["jobs"] = now - (cfg.steward.background_stuck_after_minutes * 60 + 1)
     assert worker.stuck_since(now) is not None
+    assert next(s for s in worker.loop_states(now) if s["loop"] == "jobs")["stalled"]
     worker._pass_started["jobs"] = now - 60
+    worker._beats["jobs"] = now
     assert worker.stuck_since(now) is None
     assert worker.passes_over_deadline(now) == []
 
@@ -1294,3 +1343,239 @@ def test_a_budget_wait_ends_by_itself_when_its_period_rolls_over():
     held = {"state": "queued", "cause": {"kind": "budget", "until": (now + timedelta(hours=1)).isoformat()}}
     assert waits_for_its_time(held, now)
     assert not waits_for_its_time(held, now + timedelta(hours=2))
+
+
+def test_a_check_at_a_used_up_limit_says_credit_or_plan_allowance_by_kind_and_a_disconnect_says_neither():
+    """The account check's own sentence follows the same split, and a dropped connection is never read as billing."""
+    from engine.ai.smoke import _problem
+    from engine.ai.task import AiError
+
+    assert _problem(AiError("quota", "HTTP 402: no credit"), "hosted").startswith("The account is out of credit")
+    planned = _problem(AiError("quota", "usage limit reached"), "hosted", flat=True)
+    assert planned.startswith("The account's plan allowance is used up") and "credit" not in planned
+    dropped = _problem(AiError("provider_down", "Server disconnected without sending a response."), "hosted")
+    assert "credit" not in dropped and "allowance" not in dropped
+
+
+def test_raising_the_apps_own_limit_lets_budget_held_work_go_and_leaves_an_accounts_credit_pause(env):
+    """A change to the app's spending limits lets the work a limit held try again, and keeps an account paused for its
+    service's credit or plan allowance: a raised limit here gives the account nothing more there. A change to who takes
+    the work still lifts the pauses, as before."""
+    from engine.config.yaml_edit import set_key
+
+    ws, cfg, store, clock = env
+    set_responder(Scripted(AiError("quota", "unused")))
+    request = hand(env)
+    charging(cfg)
+    cfg.ai.budgets.per_day_usd = 0.0
+    path = ws.config_dir / "ai.yaml"
+    for key, value in (  # the same, in the file the live change reloads
+        (["providers", account_of(cfg), "flat_rate"], False),
+        (["prices", cfg.ai.tiers["routine"].use, "input_per_million"], 1.0),
+        (["prices", cfg.ai.tiers["routine"].use, "output_per_million"], 1.0),
+    ):
+        path.write_text(set_key(path.read_text(encoding="utf-8"), key, value), encoding="utf-8")
+    worker = worker_of(env)
+    worker.run_pending()
+    assert data(env, request)["cause"]["kind"] == "budget"
+    account = account_of(cfg)
+    pauses = Pauses(pauses_path(store), now=clock)
+    pauses.pause(account, clock() + timedelta(days=3))  # out of credit at its service
+    path.write_text(set_key(path.read_text(encoding="utf-8"), ["budgets", "per_day_usd"], 9.0), encoding="utf-8")
+    assert worker.apply_live() is True
+    assert data(env, request)["cause"] is None  # let go: it is admitted again as it starts
+    assert account in pauses.active()  # the account's own pause stays
+
+
+# ---- waiting work is not a row of What changed, so each cause is told somewhere else --------------------------------
+
+#: How each cause a request is stored with is made visible once the work is out of What changed's history: the Today
+#: line that asks the person (with the action that unblocks it), or only the queued count of the status, for a wait that
+#: ends by itself. The stopped causes (the request is `needs_you`) stay rows and have their own Today lines.
+QUEUED_CAUSES = {"paused", "budget", "offline", "identity", "no_account", "retry"}
+STOPPED_CAUSES = {"data_level", "no_person", "no_fit"}
+
+
+def test_every_cause_a_request_is_stored_with_is_walked_below():
+    from typing import get_args
+
+    from engine.records import StopCause
+
+    assert set(get_args(StopCause.model_fields["kind"].annotation)) == QUEUED_CAUSES | STOPPED_CAUSES
+
+
+def _queued(env, cause: dict) -> str:
+    _, _, store, clock = env
+    with store.transaction() as tx:
+        return tx.create(
+            "request",
+            {
+                "task": "notes",
+                "origin": "input",
+                "state": "queued",
+                "cause": cause,
+                "waiting": "Waiting",
+                "created_at": clock().isoformat(),
+            },
+            WriteContext("engine", "trusted", "t"),
+        ).id
+
+
+def _lines(env, kind: str):
+    ws, cfg, store, clock = env
+    return [x for x in queue(ws, store, cfg, clock()) if x.kind == kind]
+
+
+def _in_status(env) -> int:
+    from engine.assistant_status import assistant_state
+
+    _, cfg, store, clock = env
+    return assistant_state(store, cfg, clock()).queued
+
+
+def test_a_paused_cause_is_a_today_line_and_a_queued_count(env):
+    ws, cfg, store, clock = env
+    until = START + timedelta(hours=2)
+    account = account_of(cfg)
+    Pauses(pauses_path(store), clock).pause(account, until)
+    _queued(env, {"kind": "paused", "account": account, "until": until.isoformat(), "tier": "routine"})
+    [line] = _lines(env, "paused")
+    assert line.count == 1 and line.account == account and line.until == until.isoformat()
+    assert _in_status(env) == 1
+
+
+def test_a_budget_cause_is_a_today_line_with_when_it_lifts_and_a_queued_count(env):
+    until = datetime(2026, 10, 14, tzinfo=UTC)
+    _queued(env, {"kind": "budget", "period": "day", "until": until.isoformat()})
+    [line] = _lines(env, "limit")
+    assert (line.count, line.text) == (1, "day") and datetime.fromisoformat(line.until) == until
+    assert _in_status(env) == 1
+
+
+def test_an_offline_cause_is_a_queued_count_then_a_today_line_after_the_configured_minutes(env):
+    ws, cfg, store, clock = env
+    since = clock() - timedelta(minutes=cfg.dispatch.offline_line_after_minutes - 1)
+    _queued(env, {"kind": "offline", "since": since.isoformat(), "until": clock().isoformat()})
+    assert _lines(env, "offline") == [] and _in_status(env) == 1, "a short wait is only counted: it ends by itself"
+    clock.move(minutes=2)
+    [line] = _lines(env, "offline")
+    assert line.count == 1 and line.group == "risk"
+
+
+def test_a_retry_cause_ends_by_itself_so_it_is_only_a_queued_count(env):
+    _queued(env, {"kind": "retry", "until": (START + timedelta(minutes=5)).isoformat(), "idle": False})
+    assert _in_status(env) == 1
+
+
+def test_an_identity_cause_is_a_today_line_that_asks_the_person(env):
+    ws, cfg, store, clock = env
+    account = account_of(cfg)
+    _queued(env, {"kind": "identity", "account": account, "why": "level", "level": "internal"})
+    [line] = _lines(env, "identity")
+    assert line.group == "decide" and line.state == "level" and line.account == account and line.count == 1
+    assert _in_status(env) == 1
+
+
+def test_an_identity_change_waiting_for_the_person_is_a_today_line(env):
+    from engine.ai import identity
+    from engine.ai.task import AgentIdentity
+    from engine.legacy_names import private_dir
+
+    ws, cfg, store, clock = env
+    account = account_of(cfg)
+    where = type("Where", (), {"private_dir": private_dir(store.path.parent)})()
+    identity.observe(where, account, AgentIdentity("first@example.com", "read"), clock())
+    assert identity.observe(where, account, AgentIdentity("second@example.com", "read"), clock()) == "changed"
+    _queued(env, {"kind": "identity", "account": account, "why": "changed", "level": None})
+    [line] = _lines(env, "identity")
+    assert line.group == "decide" and line.state == "changed" and line.account == account
+    assert _in_status(env) == 1
+
+
+def test_a_no_account_cause_is_the_no_account_line_and_a_queued_count(env):
+    ws, cfg, store, clock = env
+    cfg.ai.tiers["routine"].use = None
+    _queued(env, {"kind": "no_account"})
+    [line] = _lines(env, "no_account")
+    assert line.count >= 1 and "routine" in line.names
+    assert _in_status(env) == 1
+
+
+# ---- a queued retry of a request that settled by another path never repeats its write ---------------------------
+
+
+def _settled_elsewhere(env, earlier: str) -> str:
+    """A later attempt at the same request applied: the attempts before it are retired (as the dispatcher does when a
+    redo applies). Returns the later request."""
+    from engine.dispatcher import retire_earlier_attempts
+
+    _, _, store, clock = env
+    with store.transaction() as tx:
+        later = tx.create(
+            "request",
+            {
+                "task": "notes",
+                "origin": "input",
+                "state": "done",
+                "previous": earlier,
+                "created_at": clock().isoformat(),
+            },
+            WriteContext("engine", "trusted", "t"),
+        ).id
+    assert retire_earlier_attempts(store, later) == [earlier]
+    return later
+
+
+def test_a_retry_queued_for_a_change_that_settled_by_another_path_makes_no_call_and_no_second_write(env):
+    from engine import change_rows
+
+    ws, cfg, store, clock = env
+    provider = Scripted("")
+    set_responder(provider)
+    request = hand(env)
+    worker = worker_of(env)
+    worker.run_pending()
+    assert data(env, request)["state"] == "queued" and data(env, request)["cause"]["kind"] == "retry"
+    calls, runs = provider.calls, len(store.read().list("run"))
+    changesets = len(store.read().list("changeset"))
+    _settled_elsewhere(env, request)
+    clock.move(seconds=cfg.dispatch.retry_wait_seconds * 4)  # the retry's time has come
+    set_responder(Scripted(ANSWER))  # a call now would apply an answer: the write must not repeat
+    assert worker.run_pending() == 0
+    kept = data(env, request)
+    assert kept["state"] == "done" and kept["superseded_by"] and kept["cause"] is None
+    assert provider.calls == calls and len(store.read().list("run")) == runs
+    assert len(store.read().list("changeset")) == changesets, "no second write"
+    assert change_rows.hidden(kept, None, cfg, None), "and the retired attempt is no row of What changed"
+
+
+def test_an_attempt_retired_while_its_call_is_out_writes_nothing_of_that_run(env):
+    from engine.dispatcher import retire_earlier_attempts
+
+    ws, cfg, store, clock = env
+    request = hand(env)
+    with store.transaction() as tx:
+        later = tx.create(
+            "request",
+            {
+                "task": "notes",
+                "origin": "input",
+                "state": "done",
+                "previous": request,
+                "created_at": clock().isoformat(),
+            },
+            WriteContext("engine", "trusted", "t"),
+        ).id
+    calls: list[int] = []
+
+    def answer(task):
+        calls.append(1)
+        retire_earlier_attempts(store, later)  # a later attempt applies while this call is out
+        return ANSWER
+
+    set_responder(answer)
+    changesets = len(store.read().list("changeset"))
+    worker_of(env).run_pending()
+    kept = data(env, request)
+    assert calls == [1] and kept["state"] == "done" and kept["superseded_by"] == later
+    assert len(store.read().list("changeset")) == changesets and not kept.get("changeset")

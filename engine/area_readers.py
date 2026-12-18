@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from engine import areas
+from engine.ai.data_path import UNKNOWN, of_account
 from engine.ai.router import LEVELS, takes
-from engine.ai.smoke import where_of
 
 #: What an area's own level is named after: the prefix and the area's name, folded to letters, digits and hyphens.
 LEVEL_PREFIX = "area-"
@@ -36,6 +36,8 @@ class Choice:
     reads: bool
     leaves: bool
     locked: str | None = None
+    #: Where its model runs isn't known: it still counts as leaving; the words say it "may send" it away.
+    unknown: bool = False
 
 
 @dataclass
@@ -94,7 +96,8 @@ def choices(view: Any, cfg: Any, project_id: str) -> list[Choice]:
                 account=name,
                 name=provider.label or name,
                 reads=takes(provider, levels),
-                leaves=where_of(provider) != "local",
+                leaves=of_account(provider).leaves,
+                unknown=of_account(provider).path == UNKNOWN,
                 locked=None if takes(provider, inherited) else "parent",
             )
         )

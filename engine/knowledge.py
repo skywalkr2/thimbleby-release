@@ -143,6 +143,8 @@ class Standing:
     source: str | None
     request: str | None
     now: str
+    #: The watched source the message it was learned from was read from, when that message is not a saved input.
+    watch: str | None = None
     #: How long a discard keeps a close proposal from being shown, and how alike its words must be to count.
     hold_days: int = 90
     alike: float = 0.8
@@ -151,6 +153,8 @@ class Standing:
     corrected: bool = False
     #: How many different messages must say the same thing before what mail taught is used (design 6.22).
     corroborate: int = 3
+    #: The settings, so matching two entries can keep to each side (`proposals.same_reach`); None keeps nothing apart.
+    cfg: Any = None
 
 
 def _evidence(tx: Any, op: Any, w: WriteContext, st: Standing) -> dict[str, Any] | None:
@@ -166,6 +170,7 @@ def _evidence(tx: Any, op: Any, w: WriteContext, st: Standing) -> dict[str, Any]
         "request": st.request if st.request and tx.get("request", st.request) is not None else None,
         "signal": signal,
         "changeset": changeset,
+        "watch": st.watch,
     }
     return found if any(found.values()) else None
 
@@ -227,7 +232,7 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
             kept_at=st.now,
             activated="person_note" if st.origin == "person" else "correction",
         )
-        twin = proposals.duplicate_of(tx, kind, data, alike=st.alike)
+        twin = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
         if twin is not None:
             # It says what an entry already says: one stays, with this evidence linked, and a tentative one is now
             # active because the person's own act agrees with it.
@@ -261,7 +266,7 @@ def proposal_rules(
     the evidence linked. Returns the entry it merged into, or None when it is not a duplicate."""
     from engine import proposals
 
-    existing = proposals.duplicate_of(tx, kind, data, alike=st.alike)
+    existing = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
     if existing is None:
         return None
     if kind == "glossary_entry" and _knows_more(data, existing.data):
@@ -295,7 +300,7 @@ def corroborate(tx: Any, kind: str, entry_id: str, w: WriteContext, st: Standing
         return False
     if learning_effects.grants_power(kind, current.data):
         return False
-    if proposals.corroboration(tx, current.data) < st.corroborate:
+    if proposals.corroboration(tx, current.data, st.cfg) < st.corroborate:
         return False
     tx.update(
         kind,
@@ -329,7 +334,7 @@ def close_to_discard(tx: Any, kind: str, data: dict[str, Any], st: Standing) -> 
     from engine import proposals
 
     now = datetime.fromisoformat(st.now)
-    if proposals.near_discard(tx, kind, data, now, st.hold_days, st.alike) is None:
+    if proposals.near_discard(tx, kind, data, now, st.hold_days, st.alike, st.cfg) is None:
         return None
     return proposals.NEAR_DISCARD_REASON
 
@@ -355,6 +360,33 @@ def keep_fields(
     if applies_to is not None:
         fields["applies_to"] = applies_to
     return fields
+
+
+def default_reach(view: Any, cfg: Any, found: Any) -> str | None:
+    """The one side an entry would reach when kept without a choice, or None when it needs none: it has more than one
+    side, or none, or the person narrowed it already (its scope is not the whole workspace). An entry from one side
+    reaches only that side unless the person chooses every side (design 6.22)."""
+    from engine import provenance
+
+    if not provenance.has_sides(view, cfg) or found.data.get("every_side"):
+        return None
+    if ((found.data.get("applies_to") or {}).get("scope") or "workspace") != "workspace":
+        return None
+    tied = provenance.knowledge_sides(view, cfg, found)
+    return next(iter(tied)) if tied and len(tied) == 1 else None
+
+
+def keep_reach(view: Any, cfg: Any, found: Any, *, every_side: bool, scope_given: bool) -> dict[str, Any]:
+    """The fields that settle the reach of an entry kept from one side: "Every side" (the person's own choice) is
+    stored on the entry, which then reads as general; otherwise the entry is narrowed to its side. Nothing when the
+    person gave a scope of their own, or the entry has no single side (`default_reach`)."""
+    side = None if scope_given else default_reach(view, cfg, found)
+    if side is None:
+        return {}
+    if every_side:
+        return {"every_side": True}
+    scope = {k: v for k, v in (found.data.get("applies_to") or {}).items() if k != "except"}
+    return {"applies_to": {**scope, "scope": "projects", "projects": [side]}}
 
 
 def reuse_fields(found: Any, person: str, now: str) -> dict[str, Any]:
@@ -394,7 +426,8 @@ def is_keep(kind: str, current: dict[str, Any], fields: dict[str, Any]) -> bool:
         (kind in KINDS or kind == "rule")
         and current.get("status") in ("proposed", "retired", "discarded")
         and fields.get("status") == "active"
-        and set(fields) <= {"status", "kept_by", "kept_at", "trust", "text", "applies_to", "discard_reason"}
+        and set(fields)
+        <= {"status", "kept_by", "kept_at", "trust", "text", "applies_to", "discard_reason", "every_side"}
         and fields.get("discard_reason") is None
         and fields.get("trust", "trusted") == "trusted"
     )

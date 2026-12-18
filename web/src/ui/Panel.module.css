@@ -7,5 +7,5 @@
 .count { flex: none; white-space: nowrap; padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--surface-sunk); color: var(--text); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .spacer { flex: 1; }
 .actions { display: flex; align-items: center; gap: var(--space-2); }
-.body { padding: var(--space-4); }
+.body { padding: var(--panel-pad); }
 .flush { padding: 0; }

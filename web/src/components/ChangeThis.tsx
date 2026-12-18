@@ -3,10 +3,11 @@
 // already sent), each at once with Undo. Both record the correction the assistant learns from.
 import { useOneEditor } from "../lib/one-editor";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useWords } from "../lib/wording";
+import { clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draft";
 import { useAddOwnRequest } from "./HandIn";
 import { NoteBox } from "./NoteBox";
 import { PersonPicker } from "./PersonPicker";
@@ -16,13 +17,39 @@ import { Actions } from "../ui/Actions";
 /** The kinds of item a change can be asked for: an action, a question, a decision, a calendar entry or a fact. */
 export type ChangeKind = "action" | "question" | "decision" | "event" | "fact";
 
+/** Correcting one item of a change from What changed (design 7.3): the same route as "Change this", in the words "Correct" and
+ * "Send correction". The note box has the record and its evidence beside it (`context`), says that sending asks the assistant
+ * to revisit the item, and keeps what is written in `correction-draft`, so drawing the screen again (work arrived, the item
+ * moved) never loses it; if the item's words changed under the note, the person is asked whether to keep it. */
+export interface Correct {
+  cs: string;
+  op: number;
+  /** The item's words as they are now. */
+  item: string;
+  context?: ReactNode;
+  /** The row's Undo, offered beside the note: correcting asks for new work, taking back is a different act. */
+  undoOptions?: ReactNode;
+}
+
 /** The "Change this" entry for a row's menu, and the note box it opens. `onClosed` runs when the box goes, so the row
- * can take focus back. */
-export function useChangeThis(target: { kind: ChangeKind; id: string }, onClosed?: () => void): { entry: MenuAction; form: ReactNode; open: boolean } {
+ * can take focus back. With `correct`, the entry and the box are What changed's Correct. */
+export function useChangeThis(
+  target: { kind: ChangeKind; id: string },
+  onClosed?: () => void,
+  correct?: Correct,
+): { entry: MenuAction; form: ReactNode; open: boolean } {
   const { t } = useWords();
   const act = useAct();
   const addOwn = useAddOwnRequest();
   const [open, setOpen] = useOneEditor(`${target.id}:change`);
+  const [, redraw] = useState(0);
+  const key = correct ? draftKey(correct.cs, correct.op) : "";
+  // A note kept from before (the screen was left or drawn again) opens again with its words in it.
+  const kept = correct ? getDraft(key) : undefined;
+  useEffect(() => {
+    if (kept && !open) setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const send = (note: string) =>
     act(
       () => api.changeThis(target.kind, target.id, note),
@@ -31,16 +58,54 @@ export function useChangeThis(target: { kind: ChangeKind; id: string }, onClosed
         if (done.request) addOwn(done.request);
         return { message: t("toast.change_asked") };
       },
-    );
-  const entry: MenuAction = { id: "change-this", label: t("change.this"), run: () => setOpen(true) };
+    ).then((done) => {
+      if (done && correct) clearDraft(key);
+      return done;
+    });
+  const entry: MenuAction = { id: "change-this", label: t(correct ? "correct.this" : "change.this"), run: () => setOpen(true) };
+  const close = () => {
+    if (correct) clearDraft(key);
+    setOpen(false);
+    onClosed?.();
+  };
+  const changed = !!correct && !!kept && !kept.kept && !!kept.item && kept.item !== correct.item;
   const form = open ? (
-    <NoteBox
-      sends={[{ label: t("change.send"), run: send }]}
-      onClose={() => {
-        setOpen(false);
-        onClosed?.();
-      }}
-    />
+    correct ? (
+      <>
+        {changed && (
+          <div className="conflict" data-note-conflict="">
+            <p className="hint" role="status">
+              {t("queue.batch.note_changed")}
+            </p>
+            <Actions align="end">
+              <Button variant="quiet" onClick={close}>
+                {t("queue.batch.note_take")}
+              </Button>
+              <Button
+                onClick={() => {
+                  setDraft(key, { ...kept!, item: correct.item, kept: true });
+                  redraw((n) => n + 1);
+                }}
+              >
+                {t("queue.batch.note_keep")}
+              </Button>
+            </Actions>
+          </div>
+        )}
+        <NoteBox
+          sends={[{ label: t("correct.send"), run: send }]}
+          onClose={close}
+          initial={kept?.note ?? ""}
+          onNote={(note) => setDraft(key, { ...(getDraft(key) ?? { cs: correct.cs, op: correct.op, item: correct.item }), note })}
+          label={t("correct.label", { item: correct.item.replace(/[.!?]+$/, "") })}
+          explain={t("correct.explain")}
+          context={correct.context}
+          extra={correct.undoOptions}
+        />
+      </>
+    ) : (
+      <NoteBox sends={[{ label: t("change.send"), run: send }]} onClose={close} />
+    )
   ) : null;
   return { entry, form, open };
 }

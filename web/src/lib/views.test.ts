@@ -2,6 +2,7 @@ import { EVENT_PAGE, canonical, eventPageView, fromHash, movedTo, panelView, par
 
 const routes = [
   "today",
+  "briefing",
   "schedule",
   "work/changed",
   "work/handled",

@@ -14,6 +14,18 @@ export async function serverNow(baseURL: string): Promise<number> {
   return ((await answer.json()) as { now: number }).now;
 }
 
+/** The person's day on the server, in the workspace's time zone: the day Today shows, for data a test serves for "today". The
+ * machine's date, and the server's UTC date, differ from it when a run crosses midnight in either zone. */
+export async function serverDay(baseURL: string | undefined): Promise<string> {
+  if (!baseURL) throw new Error("serverDay needs the project's baseURL");
+  const answer = await fetch(new URL("/__e2e/now", baseURL));
+  return ((await answer.json()) as { day: string }).day;
+}
+
+/** The machine's own moment as a log stamp. For log lines only: never data a page shows or a server reads, which takes its day
+ * from the server (`serverDay`, `momentAt`). */
+export const wallClockStamp = (): string => new Date().toISOString();
+
 /** Sets the context's pages to the moment of the server at `baseURL`, then lets the page's clock run at its own speed. */
 export async function followServer(context: BrowserContext, baseURL: string | undefined): Promise<void> {
   if (!baseURL) return;

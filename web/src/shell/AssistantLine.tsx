@@ -10,9 +10,12 @@ import { Popover } from "../ui/Popover";
 import { useAccountNames } from "../lib/account-names";
 import { api, type S } from "../lib/api";
 import { noReset, wallWhen } from "../lib/dates";
+import { standingEntries } from "../lib/olderRead";
+import { listOf } from "../lib/packs";
 import { useRestart } from "../lib/restart";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
+import { HoldAction } from "../components/HoldAction";
 import { Icon, type IconName } from "../ui/Icon";
 import { afterClose } from "../ui/afterClose";
 import { aliveState, type AliveKind, type AliveTone } from "./status";
@@ -27,7 +30,9 @@ export function workingWords(a: S["AssistantStatus"], t: Words, tn: (key: string
   if (!a.working_on) return null;
   const key = `alive.working.${a.working_on}`;
   const words = has(`${key}.other`) ? tn(key, a.working_count, { n: a.working_count }) : t(key);
-  return a.queued > 0 ? `${words}${t("alive.working_join")}${tn("alive.working_behind", a.queued, { n: a.queued })}` : words;
+  // Older mail counts its own waiting messages; any other work counts the rest, so older mail is never added to "new".
+  const behind = a.working_on === "older" ? a.older_waiting : Math.max(0, a.queued - a.older_waiting);
+  return behind > 0 ? `${words}${t("alive.working_join")}${tn("alive.working_behind", behind, { n: behind })}` : words;
 }
 
 /** Work held until working hours and when it arrives: one line, shown only while something is held. It reads when the
@@ -36,10 +41,43 @@ function HeldWork() {
   const { t, tn } = useWords();
   const held = useQuery({ queryKey: ["today", "held"], queryFn: api.todayHeld });
   if (!held.data || held.data.count === 0 || !held.data.until) return null;
+  // With the lines on a named side, each side says what waits for its own hours.
+  const named = (held.data.sides ?? []).some((group) => group.name);
   return (
     <li className={styles.section} data-section="held">
       <p className={styles.heading}>{t("alive.held")}</p>
-      <p className={styles.text}>{tn("alive.held_some", held.data.count, { time: wallWhen(held.data.until) })}</p>
+      {named ? (
+        (held.data.sides ?? []).map((group) => (
+          <p key={group.side ?? "none"} className={styles.text}>
+            {group.name
+              ? tn("alive.held_side", group.count, { side: group.name, time: wallWhen(group.until) })
+              : tn("alive.held_some", group.count, { time: wallWhen(group.until) })}
+          </p>
+        ))
+      ) : (
+        <p className={styles.text}>{tn("alive.held_some", held.data.count, { time: wallWhen(held.data.until) })}</p>
+      )}
+    </li>
+  );
+}
+
+/** What the reading of the person's sources is doing when something is held or partly read: the same lines Today's notice,
+ * setup and the account card say, from the one snapshot. Shown only then, and it is never counted as work waiting. */
+function ReadingStanding(props: { reading: S["AssistantStatus"]["reading"] }) {
+  const { t } = useWords();
+  const lines = standingEntries(props.reading, t, (names) => listOf(names, t("walkthrough.mail.reads_join").trim()));
+  if (lines.length === 0) return null;
+  return (
+    <li className={styles.section} data-section="reading">
+      <p className={styles.heading}>{t("alive.reading")}</p>
+      {lines.map(({ words, why, sources }) => (
+        <div key={words}>
+          <p className={styles.text}>{words}</p>
+          {sources.map((source) => (
+            <HoldAction key={source.id} why={why} source={source} />
+          ))}
+        </div>
+      ))}
     </li>
   );
 }
@@ -56,7 +94,7 @@ function sayText(kind: AliveKind, a: S["AssistantStatus"], t: (key: string, vars
       return t("alive.say.carrying", { account: nameOf(account ?? "") });
     case "paused": {
       const first = a.paused[0];
-      if (noReset(first.until)) return t("alive.say.paused_credit", { account: nameOf(first.account) });
+      if (noReset(first.until)) return t(first.subscription ? "alive.say.paused_plan" : "alive.say.paused_credit", { account: nameOf(first.account) });
       return t("alive.say.paused", { account: nameOf(first.account), time: wallWhen(first.until) });
     }
     case "stuck":
@@ -177,6 +215,7 @@ export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {
                     : t("alive.queue_none")}
                 </p>
               </li>
+              <ReadingStanding reading={a.reading} />
               <HeldWork />
               <li className={styles.section} data-section="chains">
                 <p className={styles.heading}>{t("alive.chains")}</p>
@@ -193,7 +232,7 @@ export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {
                 )}
                 {a.paused.map((p) => (
                   <p key={p.account} className={styles.note}>
-                    {noReset(p.until) ? t("alive.paused_credit", { account: nameOf(p.account) }) : t("alive.paused_until", { account: nameOf(p.account), time: wallWhen(p.until) })}
+                    {noReset(p.until) ? t(p.subscription ? "alive.paused_plan" : "alive.paused_credit", { account: nameOf(p.account) }) : t("alive.paused_until", { account: nameOf(p.account), time: wallWhen(p.until) })}
                   </p>
                 ))}
               </li>

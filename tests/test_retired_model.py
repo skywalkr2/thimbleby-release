@@ -180,6 +180,26 @@ def test_classify_error_reads_an_account_out_of_credit_in_both_adapters_and_neve
     assert classify_common(response(429, "Slow down.")).kind == "rate_limited"
 
 
+def test_a_credit_sentence_sent_as_the_error_text_is_out_of_credit_and_is_not_retried():
+    """A credit sentence sent as the error text, not under error.message, is still out of credit."""
+    said = "You have run out of credits."
+    for classify in (classify_common, classify_messages):
+        got = classify(httpx.Response(403, json={"error": said, "code": "permission_denied"}))
+        assert got.kind == "quota" and got.retry_after is None
+    refused = classify_common(httpx.Response(403, json={"error": "The key was refused."}))
+    assert refused.kind == "auth"
+    messages = classify_messages(httpx.Response(403, json={"error": "The key was refused."}))
+    assert messages.kind == "auth"
+
+
+def test_a_disconnect_with_no_answer_is_the_service_down_not_out_of_credit():
+    """A call that ends with no response is unreachable. It is not read as an empty balance."""
+    transport_error = sys.modules[adapters.ADAPTERS[COMMON].__module__].transport_error
+
+    err = transport_error(httpx.RemoteProtocolError("Server disconnected without sending a response."))
+    assert err.kind == "provider_down"
+
+
 def test_a_service_whose_privacy_settings_allow_no_model_is_said_in_plain_words_without_its_raw_body():
     """The person's path: an account check showed a whole error body ("0 endpoints out of 8 requested are available
     matching your guardrail restrictions and data policy")."""

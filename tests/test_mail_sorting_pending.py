@@ -142,7 +142,8 @@ def test_mail_waiting_for_the_sort_on_an_account_out_of_credit_is_counted_on_tod
         read(ws, store)
         worker_of(ws, cfg, store).run_pending()
         [line] = [x for x in queue(ws, store, cfg, NOW) if x.kind == "paused"]
-        assert line.count == 2 and "out of credit" in line.waiting
+        # The stand-in account is flat-rate (`pricing.FLAT_ADAPTERS`), so its used-up limit is its plan's allowance.
+        assert line.count == 2 and "plan's allowance is used up" in line.waiting
     finally:
         store.close()
 

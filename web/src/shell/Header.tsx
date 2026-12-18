@@ -29,6 +29,8 @@ import { Pill } from "../ui/Pill";
 import { AssistantLine, useAlive } from "./AssistantLine";
 import { usePagesGroup } from "./HeaderLinks";
 import { StatusMenu } from "./StatusMenu";
+import { RefreshButton } from "./RefreshButton";
+import { usePageStatus } from "../lib/page-status";
 import { initials } from "./status";
 import styles from "./Header.module.css";
 
@@ -160,13 +162,17 @@ export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean
 
 export function Header(props: {
   rc: Pick<S["RuntimeConfig"], "workspace_name" | "assistant_name" | "demo" | "logo" | "api_base" | "version" | "build_number" | "build_commit">;
-  live: { state: LiveState; lastUpdate: Date | null; refresh: () => void };
+  live: { state: LiveState; lastUpdate: Date | null; refresh: () => void; refreshing?: boolean; failed?: boolean };
+  /** The screen showing (the current view), so its opening says "Opening…" afresh. */
+  screen?: string;
   narrow: boolean;
   shortcuts: Record<string, string>;
   onHandIn: () => void;
   onOpenRecord: (kind: string, id: string) => void;
   /** Opens Ask, with the words typed in the search field when there are any. */
-  onAsk: (question: string) => void;
+  onAsk: (question: string, from?: S["RecordRef"] | null) => void;
+  /** The record page showing, which an Ask started from the search field names as where it was opened from. */
+  askFrom?: S["RecordRef"] | null;
   onHelp: () => void;
   onFeedback: () => void;
   /** Opens Report a problem; absent where no report address is set, so the item is not offered. */
@@ -191,6 +197,7 @@ export function Header(props: {
   // the assistant's own line shows only while it is fine, and never as a second chip beside one that says what to do.
   const alive = useAlive();
   const row = useRef<HTMLElement>(null);
+  const page = usePageStatus(props.screen ?? "");
   const roomy = useLineFits(row, !props.narrow, !tight);
   const lineShown = !props.narrow && roomy && !(alive && alive.tone !== "ok");
   // On a phone the search field is behind an icon in the header; it opens in a strip under it.
@@ -212,13 +219,18 @@ export function Header(props: {
       </a>
       {rc.demo && (
         <span className={styles.chip}>
-          <Pill tone="warn">{t("demo.label")}</Pill>
+          <Pill tone="warn">{t("madeup.label")}</Pill>
         </span>
       )}
-      {!props.narrow && <SearchBox className={styles.ask} headerAsk keyHint={props.shortcuts.ask} onOpenRecord={props.onOpenRecord} onAsk={props.onAsk} />}
+      {!props.narrow && <SearchBox className={styles.ask} headerAsk keyHint={props.shortcuts.ask} onOpenRecord={props.onOpenRecord} onAsk={props.onAsk} from={props.askFrom} />}
       <span className={styles.spacer} data-header-spacer="" />
       <div className={styles.status} data-header-status="">
-        <StatusMenu live={props.live} demo={rc.demo} onOpenGuide={props.onOpenGuide} narrow={!lineShown} />
+        <StatusMenu live={props.live} page={page} demo={rc.demo} onOpenGuide={props.onOpenGuide} narrow={!lineShown} />
+        <RefreshButton live={props.live} showTime={!tight} />
+        {/* One polite note, spoken when the screen starts opening and never again for a background refresh. */}
+        <span className={styles.srOnly} role="status" aria-live="polite" data-status-note="">
+          {page.phase === "opening" ? t(page.today ? "status.chip_opening_today" : "status.chip_opening") : ""}
+        </span>
         {lineShown && <AssistantLine onOpenGuide={props.onOpenGuide} />}
       </div>
       {props.narrow && (
@@ -249,9 +261,11 @@ export function Header(props: {
             setSearching(false);
             props.onOpenRecord(kind, id);
           }}
-          onAsk={(question) => {
+          from={props.askFrom}
+          onAsk={(question, from) => {
             setSearching(false);
-            props.onAsk(question);
+            if (from) props.onAsk(question, from);
+            else props.onAsk(question);
           }}
         />
       </div>

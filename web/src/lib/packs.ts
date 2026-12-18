@@ -63,6 +63,35 @@ export function serviceReachLines(reaches: Summary["reaches"], t: T, tn: Tn): st
   return lines.length ? lines : [t("addons.reaches.nothing")];
 }
 
+export interface PermissionGroup {
+  key: "stores" | "reaches" | "later";
+  title: string;
+  /** Said once under the group's title, for the group where installing grants nothing. */
+  note?: string;
+  lines: string[];
+}
+
+/** What an add-on will ask for, before it is installed: each group once, empty groups left out. What it reaches and
+ * keeps comes from its catalog entry; what it will ask for later (a sign-in, a key, acting) is named apart because
+ * installing grants none of it. An entry that reaches and asks for nothing says so in one line instead. */
+export function permissionGroups(what: Summary, t: T, tn: Tn): { groups: PermissionGroup[]; nothingMore: string | null } {
+  const stores = [keepsText(what.keeps, t)];
+  for (const kind of what.reads ?? []) stores.push(t(`addons.perm.reads.${kind}`));
+  for (const kind of what.core_reads ?? []) stores.push(t(`addons.perm.reads.${kind}`));
+  const reaches: string[] = [];
+  if (what.reaches.hosts.length) reaches.push(t("addons.reaches.hosts", { hosts: what.reaches.hosts.join(", ") }));
+  if (what.reaches.programs.length) reaches.push(t("addons.reaches.programs", { programs: what.reaches.programs.join(", ") }));
+  if (what.adds.ai_work) reaches.push(tn("addons.perm.ai_work", what.adds.ai_work));
+  const later: string[] = [];
+  if (what.reaches.sign_ins.length) later.push(signInLine(what.reaches.sign_ins, t));
+  if (what.reaches.keys) later.push(tn("addons.perm.keys", what.reaches.keys));
+  if (what.acts) later.push(tn("addons.perm.acts", what.acts));
+  const groups: PermissionGroup[] = [{ key: "stores", title: t("addons.perm.stores"), lines: stores }];
+  if (reaches.length) groups.push({ key: "reaches", title: t("addons.perm.reaches"), lines: reaches });
+  if (later.length) groups.push({ key: "later", title: t("addons.perm.later"), note: t("addons.perm.later_note"), lines: later });
+  return { groups, nothingMore: reaches.length || later.length ? null : t("addons.perm.nothing_more") };
+}
+
 export function keepsText(keeps: Summary["keeps"], t: T): string {
   return t(`addons.keeps.${keeps}`);
 }
@@ -85,9 +114,6 @@ export function costText(
   if (cost.usd != null) return t("addons.cost.usd", { label: cost.label, amount: money(cost.usd) });
   return t("addons.cost.size", { label: cost.label, size: size(wordsOfWork(cost.tokens)) });
 }
-
-/** A pack id from outside is only put into a copyable command when it is a plain name. */
-export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 /** The newer version a pack offers, when the one installed differs from it. */
 export function updateOffered(pack: S["PackView"]): boolean {

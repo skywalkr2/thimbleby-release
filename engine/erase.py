@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from engine.backup import _is_unfinished_copy_of, is_copy_of, local_folder
+from engine.backup import local_folder, owned_copies, unfinished_copies
 from engine.config import Config
 from engine.storage import StoreError
 from engine.workspace import Workspace
@@ -118,19 +118,15 @@ def plan(ws: Workspace, cfg: Config) -> Plan:
         if real in seen or not base.is_dir() or real.is_relative_to(root):
             continue
         seen.add(real)
-        for folder in sorted(base.iterdir(), key=lambda p: p.name):
-            if folder.is_symlink() or not folder.is_dir():
+        # Only this workspace's own copies, and ones that name no owner but carry its folder's name: never another
+        # workspace's, even when its folder has the same name.
+        mine, unchecked = owned_copies(base, ws)
+        found = [(BACKUP, p) for p in [*mine, *unchecked]] + [(UNFINISHED, p) for p in unfinished_copies(base, ws)]
+        for kind, folder in sorted(found, key=lambda x: x[1].name):
+            if folder.is_symlink():
                 continue
-            kind = (
-                BACKUP
-                if is_copy_of(folder.name, root.name)
-                else UNFINISHED
-                if _is_unfinished_copy_of(folder.name, root.name)
-                else None
-            )
-            if kind is not None:
-                files, size = _size(folder)
-                items.append(Item(kind, str(folder), folder.name, files, size))
+            files, size = _size(folder)
+            items.append(Item(kind, str(folder), folder.name, files, size))
     stays = []
     shared = (cfg.storage.sync.folder or "").strip()
     if shared:

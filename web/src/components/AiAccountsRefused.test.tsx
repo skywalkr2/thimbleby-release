@@ -26,7 +26,7 @@ const MAIN = {
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,

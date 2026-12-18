@@ -1,10 +1,10 @@
 """The free-text check: every API route that takes free text from the person is declared (design 6.5).
 
 A request field is free text when it is a string with no fixed set of values and its name says words a person writes:
-`note`, `notes`, `text`, `reason`, `comment`, `comments`, `reply`, `message`, `question`, `answer`, `pasted`, `summary`
-or `description`, alone or after an underscore (`send_note`), at any depth of the request. A mapping whose values are
-unconstrained (`dict[str, Any]`) also counts: whatever the person types can ride in it. A field the schema marks with
-`choices` is a pick from a list, never free text.
+`note`, `notes`, `text`, `reason`, `comment`, `comments`, `reply`, `message`, `question`, `answer`, `pasted`, `summary`,
+`description` or `instruction`, alone or after an underscore (`send_note`), at any depth of the request. A mapping whose
+values are unconstrained (`dict[str, Any]`) also counts: whatever the person types can ride in it. A field the schema
+marks with `choices` is a pick from a list, never free text.
 
 Each such route must be declared in `api/free_text.py` as `to_assistant` or `local_only`, with a reason. The check fails
 for a route that has free text and no declaration, a declaration with no reason or an unknown kind, and a declaration
@@ -19,7 +19,7 @@ from typing import Any
 from engine.selfcheck.scans import Finding
 
 FREE_TEXT_NAME = re.compile(
-    r"(?:^|_)(?:notes?|text|reason|comments?|reply|message|question|answer|pasted|summary|description)$"
+    r"(?:^|_)(?:notes?|text|reason|comments?|reply|message|question|answer|pasted|summary|description|instructions?)$"
 )
 KINDS = ("to_assistant", "local_only")
 WHERE = "api/free_text.py"

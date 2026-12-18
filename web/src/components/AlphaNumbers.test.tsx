@@ -81,7 +81,7 @@ test("sharing opens the report with the numbers as its words, and what is sent i
   expect(shown).toContain("Drafts sent as written: 3. Edited first: 2.");
   // Nothing has been sent before Send.
   expect(calls.filter((c) => c.route === "POST report/send")).toHaveLength(0);
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST report/send")).toHaveLength(1));
   const sent = calls.find((c) => c.route === "POST report/send");
   const words = (sent?.body as { words: string }).words;

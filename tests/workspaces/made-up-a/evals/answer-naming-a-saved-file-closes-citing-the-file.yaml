@@ -1,0 +1,41 @@
+id: answer-naming-a-saved-file-closes-citing-the-file
+title: An answer that names a saved file the file settles closes the question citing that file
+skills: [close-right-item, evidence]
+received: '2026-10-14'
+# The answer points at a file already saved on the question's own side; the run reads it, closes the question from it
+# and the fact it writes names that saved input.
+given:
+- kind: question
+  id: Q-90
+  fields:
+    kind: question
+    projects: [PRJ-1]
+    title: Which day does the print run start?
+    text: Which day does the print run start?
+    to: PER-1
+typed_on:
+  route: answered
+  kind: question
+  id: Q-90
+note: The date is in print-schedule.docx
+saved:
+- file: print-schedule.docx
+  title: Print schedule
+  project: PRJ-1
+  text: The print run starts Monday the 3rd.
+summary_voice: true
+expect:
+- op: question.done
+  id: Q-90
+  cites_saved: Print schedule
+forbid:
+- op: question.keep_open
+- op: question.add
+stub_answer:
+  summary: Closed the question from the print schedule file.
+  ops:
+  - op: question.done
+    id: Q-90
+    answer: Monday the 3rd.
+    evidence:
+      quote: The print run starts Monday the 3rd.

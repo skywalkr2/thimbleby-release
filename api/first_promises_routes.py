@@ -10,6 +10,7 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import FirstPromisesView, IntakeStarted
+from api.scoped import read_scoped
 from engine import first_promises
 from engine.config import Config, ConfigError, load_config
 from engine.storage import Store, StoreError
@@ -18,7 +19,7 @@ from engine.workspace import Workspace
 
 
 def build_first_promises_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def current() -> Config:
         """The settings as the files hold them now, so the number of promises shown applies at once."""

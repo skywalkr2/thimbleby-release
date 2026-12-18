@@ -4,7 +4,8 @@ When the person answers a question, or asks for a change to one, the words go to
 question. A run that ends with nothing applied (no op applied or held, no setting suggested) is a silent stop: the
 person said something and nothing followed. So the first such run goes back to the assistant once, told so, and a second
 one stops with a Today line that quotes the person's words and asks them to look. Nothing is returned more than once,
-and the return never runs on a stronger tier.
+and the return never runs on a stronger tier. A run on an answer that points at something that wasn't read is no
+silent stop: the question is open again and the references are named where the person sees it (`answer_pointed`).
 """
 
 from __future__ import annotations
@@ -63,7 +64,11 @@ def judging_answer(reader: Any, request_id: str, question_id: str) -> bool:
 def changed(store: Store, request_id: str, changeset_id: str) -> bool:
     """Whether the run changed anything: an op applied or held for the person (a record, a setting or a learning kept),
     or a setting suggested. A changeset with no such op, only words saying what should happen, changed nothing."""
-    reader = store.read()
+    return changed_in(store.read(), request_id, changeset_id)
+
+
+def changed_in(reader: Any, request_id: str, changeset_id: str) -> bool:
+    """`changed`, read from any reader of the records (the transaction that keeps the change, among them)."""
     cs = reader.get("changeset", changeset_id)
     if cs is not None and any(o.get("status") in ("applied", "held") for o in cs.data["ops"]):
         return True
@@ -92,16 +97,32 @@ def _reopen(tx: Any, request: Any, question_id: str, changeset_id: str) -> None:
     tx.update(
         "question",
         question_id,
-        {"status": "sent" if question.data.get("sent_at") else "open", "answer": None},
+        {
+            "status": "sent" if question.data.get("sent_at") else "open",
+            "answer": None,
+            # Which judged answer left it open on references that weren't read, so they are shown beside it.
+            "kept_open_by": request.id if (request.data.get("pointed") or {}).get("unread") else None,
+        },
         _ENGINE,
         read_version=question.version,
     )
 
 
-def reopen_unsettled(store: Store, request: Any, question_id: str, changeset_id: str) -> None:
-    """Called when a run on the person's answer changed something else but did not settle the question itself."""
-    with store.transaction() as tx:
-        _reopen(tx, request, question_id, changeset_id)
+def reopen_with(tx: Any, request_id: str, changeset_id: str) -> None:
+    """Called inside the transaction that keeps a run's change, so no stop can come between the change and this. When
+    the run on the person's answer changed something else without settling the question, or the answer points at
+    something that wasn't read, the question is open again with no answer; in the second case the change is also
+    marked reviewed, since there was nothing to settle. A run that changed nothing at all is left to `after_run`."""
+    request = tx.get("request", request_id)
+    question = judged_question(tx, request.data) if request is not None else None
+    if question is None:
+        return
+    if changed_in(tx, request_id, changeset_id):
+        _reopen(tx, request, question.id, changeset_id)
+    elif (request.data.get("pointed") or {}).get("unread") and judging_answer(tx, request_id, question.id):
+        cs = tx.get("changeset", changeset_id)
+        tx.update("changeset", changeset_id, {"reviewed": True, "reviewed_by": "app"}, _ENGINE, read_version=cs.version)
+        _reopen(tx, request, question.id, changeset_id)
 
 
 def after_run(store: Store, request: Any, changeset_id: str, now: datetime) -> bool:
@@ -112,11 +133,15 @@ def after_run(store: Store, request: Any, changeset_id: str, now: datetime) -> b
     if question is None:
         return False
     if changed(store, request.id, changeset_id):
-        reopen_unsettled(store, request, question.id, changeset_id)
+        return False  # reopened, when it settled nothing, with the change itself (`reopen_with`)
+    if (request.data.get("pointed") or {}).get("unread") and judging_answer(store.read(), request.id, question.id):
+        # The answer points at something that wasn't read, so there was nothing to settle: the question was opened again
+        # with the change itself (`reopen_with`), and the references are named beside it. Nothing is redone and nothing
+        # is called a silent stop.
         return False
     with store.transaction() as tx:
         cs = tx.get("changeset", changeset_id)
-        tx.update("changeset", changeset_id, {"reviewed": True}, _ENGINE, read_version=cs.version)
+        tx.update("changeset", changeset_id, {"reviewed": True, "reviewed_by": "app"}, _ENGINE, read_version=cs.version)
         cur = tx.get("request", request.id)
         if request.data.get("returned_from"):
             _reopen(tx, request, question.id, changeset_id)

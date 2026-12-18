@@ -161,9 +161,9 @@ test.describe("The side filter changes what the screens show", () => {
     await heading(page, "Follow-ups");
     const main = page.locator("main");
     // The person's own questions and to-dos are one row that opens To-dos and questions, never listed here.
-    await expect(main.getByRole("link", { name: "Your own to-dos" })).toBeVisible(LOADED);
     for (const side of SIDES) await expect(main.getByText(seeded.questions[side])).toHaveCount(0);
     await page.getByRole("button", { name: "Waiting on them" }).click();
+    await expect(main.getByRole("link", { name: "Open your own commitments, decisions and questions" })).toBeVisible(LOADED);
     // The list is by person, each with the promises waiting on them: under a side, only the people who owe something on it.
     await expect(main.getByText(seeded.owed_by.personal).first()).toBeVisible(LOADED);
     const owing = bySide({ personal: [seeded.owed_by.personal], job: [seeded.owed_by.job], business: [seeded.owed_by.business] });

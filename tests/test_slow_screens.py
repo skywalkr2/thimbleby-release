@@ -1,6 +1,7 @@
 """The main screens' time budget (design 6.13): a main screen slower than `server.slow_screen_ms` three loads in a
-row is one Today line that offers a report, three fast loads clear it, the report holds counts and names no one, and
-a write finishes while a long read is open."""
+row is one incident that Help, Report a problem offers (never a Today line), three fast loads clear it, the report
+holds counts and names no one, an incident is kept once by its fingerprint, a submitted one is remembered across
+restarts and never offered again, and a write finishes while a long read is open."""
 
 from __future__ import annotations
 
@@ -31,10 +32,11 @@ def env(tmp_path):
 
 
 def lines(client):
-    return [x for x in client.get("/api/today/queue").json() if x["kind"] == "slow_screen"]
+    """What the Report a problem form is offered about slow screens."""
+    return client.get("/api/report/facts").json()["slow_screens"]
 
 
-def test_three_slow_loads_in_a_row_make_one_line_and_three_fast_ones_clear_it(env):
+def test_three_slow_loads_in_a_row_make_one_incident_and_three_fast_ones_clear_it(env):
     client, ws, cfg, _ = env
     found = slow_screens.for_workspace(ws.root)
     found.note("/api/people", 5000)
@@ -42,14 +44,41 @@ def test_three_slow_loads_in_a_row_make_one_line_and_three_fast_ones_clear_it(en
     assert lines(client) == []
     found.note("/api/people", 4200)
     (line,) = lines(client)
-    assert line["subject"] == "people" and line["seconds"] == 4.2
+    assert line["screen"] == "people" and line["seconds"] == 4.2 and line["name"] == "People"
     found.note("/api/people", 5000)
-    assert len(lines(client)) == 1  # still one line, not one per load
+    assert len(lines(client)) == 1  # still one incident, not one per load
     found.note("/api/people", 10)
     found.note("/api/people", 10)
     assert len(lines(client)) == 1  # two fast loads are not yet three
     found.note("/api/people", 10)
     assert lines(client) == []
+
+
+def test_a_slow_screen_is_never_a_line_on_today(env):
+    client, ws, *_ = env
+    found = slow_screens.for_workspace(ws.root)
+    for _ in range(3):
+        found.note("/api/people", 5000)
+    assert lines(client)
+    assert [x for x in client.get("/api/today/queue").json() if x["kind"] == "slow_screen"] == []
+    assert client.get("/api/slow-screens/people/report").status_code in (404, 405)
+
+
+def test_the_same_screen_slow_again_the_same_day_is_the_same_incident(env):
+    client, ws, *_ = env
+    found = slow_screens.for_workspace(ws.root)
+    for _ in range(3):
+        found.note("/api/people", 5000)
+    (first,) = lines(client)
+    for _ in range(3):
+        found.note("/api/people", 10)
+    for _ in range(3):
+        found.note("/api/people", 6000)
+    (again,) = lines(client)
+    assert again["fingerprint"] == first["fingerprint"]
+    for _ in range(3):
+        found.note("/api/changes", 6000)
+    assert len({x["fingerprint"] for x in lines(client)}) == 2
 
 
 def test_one_fast_load_among_slow_ones_breaks_the_run(env):
@@ -78,15 +107,15 @@ def test_a_real_slow_request_is_timed_with_its_route_and_counts_toward_its_scree
     assert "people" in slow_screens.for_workspace(ws.root).slow()
 
 
-def test_the_report_holds_the_screen_the_time_the_limit_and_counts_and_names_no_one(env):
+def test_the_offer_holds_the_screen_the_time_the_limit_and_counts_and_names_no_one(env):
     client, ws, cfg, store = env
-    assert client.get("/api/slow-screens/people/report").status_code == 404  # not slow now
+    assert lines(client) == []  # not slow now
     with store.transaction() as tx:
         tx.create("person", {"full_name": "Zed Quillfeather"}, _TEST)
     found = slow_screens.for_workspace(ws.root)
     for _ in range(3):
         found.note("/api/people", 4000)
-    body = client.get("/api/slow-screens/people/report").json()
+    (body,) = lines(client)
     assert "People" in body["title"]
     assert "4.0 seconds" in body["text"] and "0.1 seconds" in body["text"] and "person" in body["text"]
     assert "Zed" not in body["text"] and "Quillfeather" not in body["text"]
@@ -102,12 +131,11 @@ def test_a_write_finishes_while_a_long_read_is_open(env):
         try:
             with store.read_scope():
                 store.read().list("person")
-                conn = store._conn
-                conn.execute("BEGIN")
-                conn.execute("SELECT count(*) FROM records").fetchall()  # a read transaction held open
+                # The scope's own snapshot is the read transaction held open.
+                assert store._conn.in_transaction
+                store._conn.execute("SELECT count(*) FROM records").fetchall()
                 reading.set()
                 release.wait(10)
-                conn.execute("COMMIT")
         except BaseException as exc:  # noqa: BLE001
             failed.append(exc)
             reading.set()

@@ -72,6 +72,10 @@ What to propose:
 - Read the breadth from the user's words: a person or project they name gives that one; a role or a plural group
   ("reviewers", "the vendors") gives that role; only "always", "every" or "never" gives every project. With none of
   these, it is the narrowest.
+- When the workspace has more than one side (the person's own life, a job, each business), a correction about an item on
+  one side reaches that side only, unless the user said every side ("on every side", "for all of them"). Name that
+  side's project in "applies_to" even when the user said "always" or "never": those words give every project of that
+  side, not every side. The user chooses "every side" themselves when they keep it.
 - "applies_to" is as narrow as the correction supports: the corrected item's project (the project's id from the list,
   "scope": "projects"; "records" such as "action.owners" for the field that was corrected). Name only the project the
   corrected work belongs to, or one the user's words name; when the work belongs to no project, leave "projects" out and

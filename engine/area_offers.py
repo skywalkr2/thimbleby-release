@@ -49,10 +49,15 @@ def _one_line(text: Any) -> str:
 def _asked(view: Any) -> set[str]:
     """The ids of the items any reading has been asked about, whatever became of it."""
     found: set[str] = set()
-    for r in view.list("request"):
-        if r.data["task"] == TASK and not r.data.get("dismissed"):
+    for r in _readings(view):
+        if not r.data.get("dismissed"):
             found.update(r.data.get("asked_about") or [])
     return found
+
+
+def _readings(view: Any) -> list[Any]:
+    """Every request for a reading of areas, matched in the database: the other requests are never parsed."""
+    return view.find("request", {"task": TASK})
 
 
 def candidates(store: Any, cfg: Any) -> list[areas.Candidate]:
@@ -152,9 +157,7 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
 
 def _requests(view: Any, personal: str) -> list[Any]:
     return [
-        r
-        for r in view.list("request")
-        if r.data["task"] == TASK and (r.data.get("about") or {}).get("id") == personal and not r.data.get("dismissed")
+        r for r in _readings(view) if (r.data.get("about") or {}).get("id") == personal and not r.data.get("dismissed")
     ]
 
 
@@ -162,25 +165,36 @@ def due(store: Any, cfg: Any) -> bool:
     """Whether a reading is due: the person is set, there is a personal project, nothing is in hand, and some item the
     rule narrowed to has not been asked about yet (a try that failed or was declined is not asked again by itself, until
     new items arrive)."""
+    return _due_candidates(store, cfg) is not None
+
+
+def _due_candidates(store: Any, cfg: Any) -> list[areas.Candidate] | None:
+    """The items a reading would ask about when one is due (`due`), or None. The items asked about before are read
+    once, and the items narrowed to are worked out once, for the check and for the reading it queues."""
     from engine.dispatcher import person_is_set
 
     view = store.read()
     personal = sides.personal_project(view, cfg)
     if personal is None or not person_is_set(store, cfg):
-        return False
+        return None
     if any(r.data["state"] in IN_HAND for r in _requests(view, personal)):
-        return False
-    return any(c.id not in _asked(view) for c in candidates(store, cfg))
+        return None
+    found = candidates(store, cfg)
+    if not found:
+        return None
+    asked = _asked(view)
+    return found if any(c.id not in asked for c in found) else None
 
 
 def queue(store: Any, cfg: Any, now: datetime) -> str | None:
     """Queue a reading when one is due, as a scheduled request that remembers the items it asks about. It then goes
     through the request path: its estimate, the person's go above the configured amount, its budget. Returns its id, or
     None."""
-    if not due(store, cfg):
+    found = _due_candidates(store, cfg)
+    if found is None:
         return None
     personal = sides.personal_project(store.read(), cfg)
-    ids = [c.id for c in candidates(store, cfg)]
+    ids = [c.id for c in found]
     with store.transaction() as tx:
         if any(r.data["state"] in IN_HAND for r in _requests(tx, personal)):
             return None
@@ -291,7 +305,9 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         key=str.lower,
     )
     people = PacketPeople(store, cfg)
-    learned = _learned(store, cfg, kind, people, projects=[], source=None, text=shown, today=today)
+    learned = _learned(
+        store, cfg, kind, people, projects=[], source=None, text=shown, today=today, sides=frozenset([personal])
+    )
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
     stable = "\n\n".join(
         part

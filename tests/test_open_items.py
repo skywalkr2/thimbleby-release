@@ -252,6 +252,26 @@ def test_how_alike_is_the_same_setting_the_lint_uses(env):
     assert by_id(open_actions(store, loose, TODAY))[a].duplicate.id == b
 
 
+def test_each_to_dos_words_are_found_once_however_many_it_is_compared_with(env, monkeypatch):
+    import engine.applier as applier_mod
+
+    _, cfg, store = env
+    for n in range(30):
+        add_action(store, f"Order the sample copies for reviewer number {n}")
+    rows = {r.id for r in open_actions(store, cfg, TODAY) if r.state not in ("no_owner", "on_hold")}
+    found = []
+    real = applier_mod.compare_words
+
+    def counted(text):
+        found.append(text)
+        return real(text)
+
+    monkeypatch.setattr(applier_mod, "compare_words", counted)
+    monkeypatch.setattr("engine.open_items.compare_words", counted)
+    open_actions(store, cfg, TODAY)
+    assert 30 <= len(found) <= len(rows)  # once each, not once for every pair
+
+
 def test_an_action_says_where_it_came_from(env):
     _, cfg, store = env
     with store.transaction() as tx:

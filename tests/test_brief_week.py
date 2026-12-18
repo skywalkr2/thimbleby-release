@@ -6,7 +6,7 @@ AI is the stub."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -165,12 +165,16 @@ def test_the_kind_is_a_draft_on_the_weeks_message_text_started_by_the_person(env
     assert (kind.output, kind.on, kind.field, kind.ops) == ("draft", "week_plan", "message", ("text.draft",))
 
 
+def plan_week(store):
+    return date.fromisoformat(str(store.read().list("week_plan")[0].data["week"]))
+
+
 def test_the_packet_has_the_weeks_facts_marked_as_data_after_the_stable_parts(env):
     ws, cfg, store = env
     boss(store, "Lena Fictional")
     mine = "Send the proof pages"
     with store.transaction() as tx:
-        tx.create(
+        action = tx.create(
             "action",
             {
                 "text": mine,
@@ -179,14 +183,22 @@ def test_the_packet_has_the_weeks_facts_marked_as_data_after_the_stable_parts(en
                 "project": store.job,
             },
             _PM,
-        )
-    week_plan.set_goals(store, cfg, GOALS, NOW)
+        ).id
+    typed = "Book the dentist"
+    week_plan.set_goals(store, cfg, [*GOALS, typed], NOW)
+    # The goals the assistant offered from the job's to-do are placed on the job side; the one the person typed is not.
+    with store.transaction() as tx:
+        plan = tx.list("week_plan")[0]
+        offer = [{"words": goal, "source": action} for goal in GOALS]
+        tx.update("week_plan", plan.id, {"goals_offer": offer}, _PM, read_version=plan.version)
+    assert week_plan.unplaced_goals(store.read(), cfg, me(cfg), plan_week(store)) == 1
     request = week_plan.ask_for_message(store, cfg, NOW, note="Keep it to three lines.")
     built = packets.build(ws, store, cfg, request, TODAY)
     text = built.task.request
     assert built.task.kind == week_plan.TASK and built.task.output == "text"
     assert built.about[0] == "week_plan" and built.untrusted_material and built.draft_base is None
     assert mine in text and all(goal in text for goal in GOALS) and "Lena Fictional" in text
+    assert typed not in text  # nothing says which side a typed goal is on, so the job's message leaves it out
     assert "Keep it to three lines." in text and text.count("<untrusted") >= 1
     assert "<untrusted" not in built.task.stable and built.task.instructions.startswith("You are")
     assert built.knowledge is not None

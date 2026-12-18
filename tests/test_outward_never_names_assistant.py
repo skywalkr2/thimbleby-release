@@ -458,7 +458,10 @@ def test_a_draft_to_a_colleague_with_the_assistants_name_can_be_approved_and_sho
     assert shown["mention"] == cfg.language.messages.mentioned_name.format(
         where=cfg.language.messages.withheld_where.format(name=shown["name"]), name=name
     )
-    sent = client.post(f"{base}/followups/{owner}/mark-sent", json={"text": f"Hello, can we meet on Monday, {name}?"})
+    sent = client.post(
+        f"{base}/followups/{owner}/mark-sent",
+        json={"text": f"Hello, can we meet on Monday, {name}?", "reconciled": True},
+    )
     assert sent.status_code == 200
     rec = store.read().get("action", OPEN[0]["id"])
     with store.transaction() as tx:

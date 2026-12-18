@@ -6,7 +6,7 @@
 // already on file is said beside the field while it is typed, and any refusal is shown in the form, where the person is looking.
 // `onSaved` hears the new or edited person's id, so a picker can select who was just added without leaving the screen.
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { NotSaved } from "../ui/NotSaved";
@@ -19,6 +19,8 @@ import { Button } from "../ui/Button";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { Drawer } from "../ui/Drawer";
 import { OrgSelect } from "./OrgSelect";
+import { DatesEditor, dateLines, heldDates, readDates, type DateLine } from "./DatesEditor";
+import { FirstNameField, NamesField, RelationField, RoleField, rolesUsed } from "./PersonPickers";
 import { FormField } from "../ui/FormField";
 import { DateField } from "../ui/DateField";
 import styles from "./PersonForm.module.css";
@@ -108,8 +110,12 @@ export function PersonDrawer(props: {
   const [role, setRole] = useState(p?.role ?? "");
   const [org, setOrg] = useState(p?.org ?? "");
   const [relation, setRelation] = useState(p?.relation ?? "");
-  const [aliases, setAliases] = useState(p?.aliases.join(", ") ?? "");
+  const [aliases, setAliases] = useState<string[]>(p?.aliases ?? []);
   const [reach, setReach] = useState<Record<string, string[]>>(() => heldReach(p?.how_to_reach));
+  // The named dates of the person's life, kept on their personal side: nothing is read until the person looks at them, and the
+  // lines are only the person's own once they have changed them.
+  const [dates, setDates] = useState<DateLine[] | null>(null);
+  const [dateProblem, setDateProblem] = useState<number | null>(null);
   // The places a person can belong to: Personal and each side of work. A new person starts on the side the screen is
   // showing, else Personal; an old one on the sides their record names, none being "not known".
   const places = [...(personal ? [{ id: personal, name: t("sides.filter.personal"), work: false }] : []), ...sides.map((s) => ({ id: s.project, name: s.name, work: true }))];
@@ -122,26 +128,44 @@ export function PersonDrawer(props: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const first = useFirstField<HTMLFormElement>();
+  // The person this panel has already made: a retry after the dates failed to save only saves the dates, never a second person.
+  const made = useRef<{ id: string; name: string } | null>(null);
 
   const sided = !justMe && sides.length > 0;
   const onPersonal = !sided || (personal !== null && ticked.includes(personal)) || ticked.length === 0;
   // A person whose record names no side yet (not known) is shown both kinds of detail, so what the record holds is in the form.
   const unplaced = !!p && ticked.length === 0;
+  // On two or more sides, a role and an organization belong to each side (edited in that side's section), never to the person.
+  const perSide = !!p && held.length >= 2;
   const onWork = sided && (sides.some((s) => ticked.includes(s.project)) || unplaced);
+  // Dates belong to the personal side only: the section shows for a person on it (a workspace with no side of work is all Personal).
+  const datesOn = personal !== null && (ticked.includes(personal) || !sided);
+  // The personal side's list is where a person's named dates are read (a person's own memberships list leaves Personal out).
+  const memberships = useQuery({
+    queryKey: ["side-people", personal],
+    queryFn: () => api.sidePeople(personal!),
+    enabled: !!p && datesOn,
+  });
+  const heldOnPersonal = heldDates(memberships.data?.people.find((x) => x.id === p?.id)?.dates ?? []);
+  const shownDates = dates ?? dateLines(heldOnPersonal, t);
+  const datesChanged = datesOn && dates !== null && JSON.stringify(readDates(dates, t).next) !== JSON.stringify(heldOnPersonal);
+  const roleOptions = rolesUsed((people.data ?? []).filter((x) => x.id !== p?.id), sided ? ticked.filter((id) => id !== personal) : []);
   const twin = sameName(people.data ?? [], name, p?.id);
   const sameSides = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
   const reachNow = heldReach(reach); // as it is sent: no blanks, and a kind left with none is left out
-  const dirty =
+  const aliasesNow = aliases.map((a) => a.trim()).filter(Boolean);
+  const personDirty =
     name !== (p?.name ?? "") ||
     firstName !== (p?.first_name ?? "") ||
     role !== (p?.role ?? "") ||
     org !== (p?.org ?? "") ||
     relation !== (p?.relation ?? "") ||
-    aliases !== (p?.aliases.join(", ") ?? "") ||
+    JSON.stringify(aliasesNow) !== JSON.stringify(p?.aliases ?? []) ||
     JSON.stringify(reachNow) !== JSON.stringify(heldReach(p?.how_to_reach)) ||
     (sided && picked !== null && !sameSides(ticked, p ? held : []));
+  const dirty = personDirty || datesChanged;
   const formId = `person-form-${key}`;
-  const moreHeld = !!(p && (p.first_name || p.aliases.length > 0 || p.relation || p.role || p.org));
+  const moreHeld = !!(p && (p.first_name || p.aliases.length > 0 || p.relation || (!perSide && (p.role || p.org))));
   // A new person is placed on a side; one whose record names none is never stopped from saving on that account.
   const needSide = sided && ticked.length === 0 && !(p && held.length === 0);
   const blocked = !name.trim() || !!twin || needSide;
@@ -156,34 +180,54 @@ export function PersonDrawer(props: {
     const body: S["PersonIn"] = {
       full_name: name.trim(),
       first_name: firstName.trim() || null,
-      aliases: list(aliases),
+      aliases: aliasesNow,
       how_to_reach: reachNow,
       ...(onPersonal ? { relation: relation.trim() || null } : {}),
-      ...(!justMe && (!sided || onWork) ? { role: role.trim() || null, org: org || null } : {}),
+      ...(!justMe && !perSide && (!sided || onWork) ? { role: role.trim() || null, org: org || null } : {}),
       ...(sided && (!p || picked !== null) ? { sides: ticked } : {}),
     };
+    // A date left half done is said before anything is saved.
+    const read = datesChanged && dates ? readDates(dates, t) : null;
+    if (read && read.bad >= 0) {
+      setDateProblem(read.bad);
+      setBusy(false);
+      return;
+    }
+    setDateProblem(null);
     try {
       let id: string;
       if (p) {
         id = p.id;
-        await write(() => api.editPerson(p.id, body));
+        if (personDirty) await write(() => api.editPerson(p.id, body));
         const before = {
           full_name: p.name,
           first_name: p.first_name,
           relation: p.relation,
-          role: p.role,
-          org: p.org,
+          ...(perSide ? {} : { role: p.role, org: p.org }),
           aliases: p.aliases,
           how_to_reach: p.how_to_reach,
           ...(sided ? { sides: p.sides } : {}),
         };
-        push({ message: t("toast.saved", { name: body.full_name }), undo: async () => { await write(() => api.editPerson(p.id, before)); } });
+        const datesDone = read && personal ? await write(() => api.editMembership(personal, p.id, { dates: read.next }), { kinds: ["person"] }) : null;
+        push({
+          message: t("toast.saved", { name: body.full_name }),
+          undo: async () => {
+            if (datesDone) await write(() => api.undo(datesDone.changeset), { kinds: ["person"] });
+            if (personDirty) await write(() => api.editPerson(p.id, before));
+          },
+        });
       } else {
-        const created = await write(() => api.addPerson(body));
-        id = created.id;
-        push({ message: t("toast.added", { name: body.full_name }), undo: async () => { await write(() => api.removePerson(created.id)); } });
+        if (!made.current) {
+          const created = await write(() => api.addPerson(body));
+          made.current = { id: created.id, name: body.full_name };
+          // Undo is there as soon as the person exists, so it covers the dates too whichever way they end.
+          push({ message: t("toast.added", { name: body.full_name }), undo: async () => { await write(() => api.removePerson(created.id)); } });
+        }
+        id = made.current.id;
+        // The dates go onto the new person's personal side once they exist.
+        if (read && personal && read.next.length > 0) await write(() => api.editMembership(personal, id, { dates: read.next }), { kinds: ["person"] });
       }
-      props.onSaved?.(id, body.full_name);
+      props.onSaved?.(id, made.current?.name ?? body.full_name);
       props.onClose();
     } catch (err) {
       // The reason stays in the form, beside what was typed, rather than in a message behind it.
@@ -262,15 +306,18 @@ export function PersonDrawer(props: {
             </div>
           );
         })}
+        {datesOn && (!p || memberships.isSuccess) && (
+          <DatesEditor idPrefix={`pd-${key}`} dates={shownDates} onChange={(next) => setDates(next)} problem={dateProblem} />
+        )}
         {/* The rest is asked after the name, where they belong and how to reach them; what the record already holds opens it. */}
         <details className="more-options" open={moreHeld || undefined} data-person-more="">
           <summary>{t("record.more_details")}</summary>
-          <Field id={`pf-${key}`} label={t("setup.first_name")} value={firstName} onChange={setFirstName} hint={t("setup.first_name_hint")} />
-          <Field id={`pa-${key}`} label={t("setup.aliases")} value={aliases} onChange={setAliases} hint={t("setup.aliases_hint")} />
-          {onPersonal && <Field id={`pl-${key}`} label={t("setup.relation")} value={relation} onChange={setRelation} hint={t("setup.relation_hint")} />}
-          {(!sided || onWork) && !justMe && (
+          <FirstNameField id={`pf-${key}`} label={t("setup.first_name")} fullName={name} value={firstName} onChange={setFirstName} hint={t("setup.first_name_hint")} />
+          <NamesField id={`pa-${key}`} label={t("setup.aliases")} values={aliases} onChange={setAliases} hint={t("setup.aliases_hint")} />
+          {onPersonal && <RelationField id={`pl-${key}`} label={t("setup.relation")} value={relation} onChange={setRelation} hint={t("setup.relation_hint")} />}
+          {(!sided || onWork) && !justMe && !perSide && (
             <>
-              <Field id={`pr-${key}`} label={t("setup.role")} value={role} onChange={setRole} hint={t("setup.role_hint")} />
+              <RoleField id={`pr-${key}`} label={t("setup.role")} value={role} onChange={setRole} hint={t("setup.role_hint")} used={roleOptions} />
               <OrgSelect id={`po-${key}`} label={t("setup.org")} value={org} onChange={setOrg} hint={t("setup.org_hint")} />
             </>
           )}

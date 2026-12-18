@@ -484,9 +484,10 @@ def test_the_project_page_shows_the_persons_role_and_a_pick_changes_it_with_undo
     done = c.post(f"{api}/projects/{PLAIN}/role", json={"role": "design"})
     assert done.status_code == 200
     assert {p["id"]: p["role"] for p in c.get(f"{api}/projects").json()}[PLAIN] == "design"
-    changed = next(
+    listed = next(
         i for i in c.get(f"{api}/changes").json() if i["changeset"] and i["changeset"]["id"] == done.json()["changeset"]
     )
+    changed = c.get(f"{api}/changes/{listed['id']}").json()
     (op,) = changed["changeset"]["ops"]
     assert op["op"] == "project.role" and op["meta"]["role"] == "design" and op["status"] == "applied"
     assert c.post(f"{api}/changesets/{done.json()['changeset']}/undo", json={"ops": None}).status_code == 200

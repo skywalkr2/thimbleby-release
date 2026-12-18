@@ -9,6 +9,7 @@ from engine.ai.adapters.cli_agent import CliAgentAdapter
 from engine.ai.adapters.openai_compatible import OpenAICompatibleAdapter
 from engine.ai.adapters.stub import StubAdapter
 from engine.ai.task import AiResult, AiTask
+from engine.made_up import made_up_hidden
 
 
 class Adapter(Protocol):
@@ -52,6 +53,8 @@ ADAPTERS: dict[str, type[Any]] = {
 def make_adapter(name: str, settings: Any, secret: str | None, billing_secret: str | None = None) -> Adapter:
     """The adapter for an account. `billing_secret` is the account's billing key; only an adapter that offers
     `cost_report` is given it, and any other ignores it."""
+    if name == StubAdapter.name and made_up_hidden():
+        raise ValueError("the stand-in assistant isn't available here: add an AI account")
     try:
         cls = ADAPTERS[name]
     except KeyError:

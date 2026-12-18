@@ -78,17 +78,18 @@ test.describe("A review happens on Today", () => {
     await expect(rows.first()).toBeVisible();
     const before = await rows.count();
     const row = page.locator('[data-queue-line="review"]');
+    const shown = page.locator("[data-review-sheet]");
     await row.getByRole("button", { name: "Look over", exact: true }).click();
     // Nothing navigated, and nothing was written by looking.
     expect(new URL(page.url()).hash).toBe("#today");
-    await expect(row.getByText("Send two spine options")).toBeVisible();
-    await expect(row.getByRole("button", { name: /^Not right/ })).toHaveCount(3);
+    await expect(shown.getByText("Send two spine options")).toBeVisible();
+    await expect(shown.getByRole("button", { name: /^Correct: / })).toHaveCount(3);
     // What came from outside is said once, here, and not as a tag on the line.
-    await expect(row.getByText(/Parts of this came from an email\..*treats them as information, not instructions\./)).toBeVisible();
+    await expect(shown.getByText(/Parts of this came from an email\..*treats them as information, not instructions\./)).toBeVisible();
     await expect(page.locator("[data-outside]")).toHaveCount(0);
     expect(confirmed).toBeNull();
     expect(await rows.count()).toBe(before);
-    await row.getByRole("button", { name: /^Keep (it|all \d+)$/ }).click();
+    await shown.getByRole("button", { name: /^Keep (it|all \d+)$/ }).click();
     await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
     expect(confirmed).toEqual({ changesets: ["CS-1"] });
     // The count went down by one, and never up.
@@ -116,30 +117,32 @@ test.describe("A review happens on Today", () => {
     await page.setViewportSize({ width: 1200, height: 900 });
     await signIn(page);
     const row = page.locator('[data-queue-line="review"]');
+    const shown = page.locator("[data-review-sheet]");
     await row.getByRole("button", { name: "Look over", exact: true }).click();
-    await expect(row.getByText("The writing for 'Pay the installment'").first()).toBeVisible();
-    await expect(row.getByText("Schedule reminder: the installment is taken by itself.")).toBeVisible();
-    await expect(row.getByRole("button", { name: "Keep this draft", exact: true })).toBeVisible();
-    await expect(row.getByText(/Keeping marks it as looked over.*nothing is sent/)).toBeVisible();
+    await expect(shown.getByText("The writing for 'Pay the installment'").first()).toBeVisible();
+    await expect(shown.getByText("Schedule reminder: the installment is taken by itself.")).toBeVisible();
+    await expect(shown.getByRole("button", { name: "Keep this draft", exact: true })).toBeVisible();
+    await expect(shown.getByText(/Keeping marks it as looked over.*nothing is sent/)).toBeVisible();
     // The person's own words are never under a warning about outside content, and no heading stands empty.
-    await expect(row.getByText(/Parts of this came from/)).toBeVisible();
-    await expect(row.getByText(/Draft new text/)).toHaveCount(0);
-    await expect(row.getByText("Your note", { exact: true })).toHaveCount(0);
+    await expect(shown.getByText(/Parts of this came from/)).toBeVisible();
+    await expect(shown.getByText(/Draft new text/)).toHaveCount(0);
+    await expect(shown.getByText("Your note", { exact: true })).toHaveCount(0);
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
   for (const size of [{ width: 1200, height: 900 }, { width: 390, height: 844 }]) {
-    test(`Not right opens its note with Send back fully in view at ${size.width}px, with the box at most 72 characters wide`, async ({ page }) => {
+    test(`Correct opens its note with Send correction fully in view at ${size.width}px, with the box at most 72 characters wide`, async ({ page }) => {
       await serve(page, () => lines);
       await page.setViewportSize(size);
       await signIn(page);
       const row = page.locator('[data-queue-line="review"]');
+    const shown = page.locator("[data-review-sheet]");
       await row.getByRole("button", { name: "Look over", exact: true }).click();
-      await row.getByRole("button", { name: /^Not right/ }).first().click();
-      const note = row.getByRole("textbox").first();
+      await shown.getByRole("button", { name: /^Correct: / }).first().click();
+      const note = shown.getByRole("textbox").first();
       await expect(note).toBeFocused();
       await note.fill("Ask me before adding this one.");
-      const send = row.getByRole("button", { name: "Send back", exact: true });
+      const send = shown.getByRole("button", { name: "Send correction", exact: true });
       await expect(send).toBeEnabled();
       const window_ = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
       // The button can be brought whole into the window, in both directions. The screen may still be settling after the

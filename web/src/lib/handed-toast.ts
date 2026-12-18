@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
 import type { ToastInput } from "./toasts";
+import { revealOrKeep } from "./reveal";
 import { toHash } from "./views";
 import { useWords } from "./wording";
 
@@ -20,7 +21,7 @@ export function useWaitsForStart(): () => Promise<Waits> {
   const client = useQueryClient();
   return useCallback(async () => {
     try {
-      const lines = await client.fetchQuery({ queryKey: ["today", "queue"], queryFn: api.todayQueue, staleTime: 0 });
+      const lines = await client.fetchQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue(), staleTime: 0 });
       if (lines.some((line) => line.kind === "restart")) return "restart";
       if (lines.some((line) => line.kind === "no_account" && (line.names ?? []).includes(EVERYDAY_TIER))) return "account";
       return lines.some((line) => WAITING_FOR_START.has(line.kind)) ? "start" : false;
@@ -31,8 +32,22 @@ export function useWaitsForStart(): () => Promise<Waits> {
 }
 
 /** The toast for something handed in: that the assistant is on it, or that it waits for Start on Today (with a link there). */
-export function useHandedToast(): (waits: Waits, done: string, waiting: string) => Omit<ToastInput, "undo"> {
+export function useHandedToast(): (waits: Waits, done: string, waiting: string, seeResult?: string, request?: string) => Omit<ToastInput, "undo"> {
   const { t } = useWords();
-  return (waits, done, waiting) =>
-    waits ? { message: waits === "restart" ? t("toast.handed_in_restart") : waits === "account" ? t("toast.handed_in_account") : waiting, action: { label: t("toast.go_today"), run: () => void (window.location.hash = toHash("today")) } } : { message: done };
+  // `seeResult`: the label of a way to the page where the work's result will appear, offered while the assistant is working on it;
+  // with `request` the way opens that work's own row there once it has one (the list opens at its top until then).
+  return (waits, done, waiting, seeResult, request) =>
+    waits
+      ? { message: waits === "restart" ? t("toast.handed_in_restart") : waits === "account" ? t("toast.handed_in_account") : waiting, action: { label: t("toast.go_today"), run: () => void (window.location.hash = toHash("today")) } }
+      : seeResult
+        ? {
+            message: done,
+            action: {
+              label: seeResult,
+              run: () => {
+                if (!request || !revealOrKeep("request", request)) window.location.hash = toHash("work/changed");
+              },
+            },
+          }
+        : { message: done };
 }

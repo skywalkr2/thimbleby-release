@@ -247,7 +247,7 @@ def test_the_task_verbs_are_a_language_setting_with_a_description_and_demo_value
     assert "pay" in language_words(LanguageFile(), "task_verbs") and "send" in language_words(
         LanguageFile(), "task_verbs"
     )
-    for name in ("demo-a", "demo-b"):
+    for name in ("made-up-a", "made-up-b"):
         language = yaml.safe_load((DEMO_B.parent / name / "config" / "language.yaml").read_text())
         assert language["task_verbs"] == language_words(LanguageFile(), "task_verbs")
 

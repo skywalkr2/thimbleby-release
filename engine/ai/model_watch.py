@@ -8,7 +8,8 @@ an offer in the workspace's private folder; Today shows one line per account.
 What happens to a newer model depends on its price against the tier's current model (the adapter's listing, with
 `ai.prices` in the settings taking precedence, as the router resolves it):
 
-- its price is known and the same or lower, and `ai.models.follow_newest` is on: the switch is checked first, on a copy
+- its price is known and the same or lower, and `ai.models.follow_newest` is on (the person's "always" choice; it is
+  off until they make it): the switch is checked first, on a copy
   of the settings, with the check estimated and held for the person's go above the configured amount; only a passed
   check writes the change, through the settings save, and Today says what moved with Keep and Switch back;
 - anything else (the setting off, a higher price, a price not known, a check above the amount, a check that failed):
@@ -21,6 +22,7 @@ come from the catalog's data.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable, Mapping
@@ -261,6 +263,8 @@ def reason_of(offer: Mapping[str, Any]) -> str:
 
 NEWER, PRICE = "newer", "price"
 #: How long after a look that couldn't list every account the next one is made.
+log = logging.getLogger(__name__)
+
 RETRY_MINUTES = 60
 
 
@@ -373,33 +377,45 @@ def run(
     found_endpoints = known_endpoints() if endpoints is None else endpoints
     moved: list[str] = []
     looked: list[str] = []
+    clean = True
     for account in _accounts(cfg):
-        listing = listing_of(cfg, account, env, factory)
-        if not listing:
+        try:
+            listing = listing_of(cfg, account, env, factory)
+            if not listing:
+                continue
+            looked.append(account)
+            uses = {
+                t: use_of(store, account, t, now, cfg.ai.models.use_days)
+                for t, tier in cfg.ai.tiers.items()
+                if tier.use.partition("/")[0] == account
+            }
+            with changing(path_of(store)):
+                data = read(store)
+                offers, seen = look(
+                    cfg, account, listing, found_endpoints, uses, data["offers"].get(account) or {}, data["prices"]
+                )
+                data["prices"].update(seen)
+                data["offers"][account] = offers
+                _write(store, data)
+        except Exception:  # one account failing unexpectedly never stops the others; the look is tried again soon
+            log.exception("looking at the models of %s failed", account)
+            clean = False
+            if account in looked:
+                looked.remove(account)
             continue
-        looked.append(account)
-        uses = {
-            t: use_of(store, account, t, now, cfg.ai.models.use_days)
-            for t, tier in cfg.ai.tiers.items()
-            if tier.use.partition("/")[0] == account
-        }
-        with changing(path_of(store)):
-            data = read(store)
-            offers, seen = look(
-                cfg, account, listing, found_endpoints, uses, data["offers"].get(account) or {}, data["prices"]
-            )
-            data["prices"].update(seen)
-            data["offers"][account] = offers
-            _write(store, data)
         for tier_name, offer in offers.items():
             wanted = bool(offer.get("candidate")) and cfg.ai.models.follow_newest
-            if wanted and try_move(
-                ws, store, cfg, env, account, tier_name, offer, now=now, estimator=estimator, evaluator=evaluator
-            ):
-                moved.append(tier_name)
+            try:
+                if wanted and try_move(
+                    ws, store, cfg, env, account, tier_name, offer, now=now, estimator=estimator, evaluator=evaluator
+                ):
+                    moved.append(tier_name)
+            except Exception:  # a move that raises is tried again at the retry, never in a loop
+                log.exception("moving %s to a newer model failed", tier_name)
+                clean = False
     with changing(path_of(store)):
         data = read(store)
-        if len(looked) == len(_accounts(cfg)):
+        if clean and len(looked) == len(_accounts(cfg)):
             data["checked_at"]["all"] = now.isoformat()
             data["checked_at"].pop("retry", None)
         else:  # an account couldn't be listed (no network, a key not found): try again soon, not in a week
@@ -446,7 +462,8 @@ def try_move(
 
     candidate = offer["candidate"]
     check = offer.get("check") or {}
-    if offer.get("price") != "lower_or_same" or check.get("state") in ("failed", "unfinished"):
+    # A check that failed is not repeated on this model; one that didn't finish is tried again at the next look.
+    if offer.get("price") != "lower_or_same" or check.get("state") == "failed":
         return False
     models, short = models_with(cfg, account, candidate)
     ref = f"{account}/{short}"

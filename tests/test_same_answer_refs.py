@@ -142,6 +142,7 @@ NOT_FROM_AN_ANSWER = {
     "person.offer": "the person's own choice on a person on file",
     "source.limit": "the person's own setting for a source on file",
     "source.widen": "the person's own setting for a source on file",
+    "watch.accept_copy": "the person's own choice about a watched source on file",
     "person.forget": "forgetting is the person's own act on someone on file",
     "stage.move": "its reference is a stage's name, not a person",
     "list.rename": "its reference is a list's name, not a person",

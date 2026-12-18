@@ -149,11 +149,15 @@ def test_the_queue_ranks_decisions_first_then_reviews(api):
     review = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
     hand_in(client, base, worker, "decision-for-pm")
     lines = client.get(f"{base}/today/queue").json()
-    groups = [line["group"] for line in lines]
-    assert groups == sorted(groups, key=["decide", "risk", "review", "send", "setup"].index)  # setup gaps last
+    # Lines with no time need the person today and keep the group order among themselves, setup gaps last.
+    untimed = [line for line in lines if not (line.get("due") or line.get("needed_by") or line.get("at"))]
+    groups = [line["group"] for line in untimed]
+    assert groups == sorted(groups, key=["decide", "risk", "review", "send", "setup"].index)
     decision = next(line for line in lines if line["kind"] == "decision")
     assert decision["group"] == "decide" and decision["question"] and decision["text"]
-    line = next(line for line in lines if line["key"] == f"review:{review}")
+    # A batch that needs no decision is a routine acknowledgement: Handled lists it, Today does not.
+    assert not [x for x in lines if x["key"] == f"review:{review}"]
+    line = next(x for x in client.get(f"{base}/handled/batches").json() if x["key"] == f"review:{review}")
     assert line["outcome"]["actions_added"] == 3 and line["count"] == 3
     assert line["title"]["kind"] == "pasted" and line["title"]["topic"] == "production check-in notes"
     assert line["untrusted"] is True
@@ -236,8 +240,9 @@ def test_work_whose_every_change_was_refused_keeps_a_line_that_counts_the_refuse
     client, base, worker = api
     store = client.app_store
     request = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
-    before = [line for line in client.get(f"{base}/today/queue").json() if line["kind"] == "review"]
+    before = [line for line in client.get(f"{base}/handled/batches").json() if line["kind"] == "review"]
     assert [line["request"] for line in before] == [request] and before[0]["count"] > 0
+    assert not [line for line in client.get(f"{base}/today/queue").json() if line["kind"] == "review"]
 
     changeset = before[0]["changeset"]
     found = store.read().get("changeset", changeset)
@@ -278,7 +283,7 @@ def test_a_line_that_holds_one_thing_carries_that_things_own_words_as_its_subjec
     client, base, worker = api
     store = client.app_store
     request = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
-    (review,) = [line for line in client.get(f"{base}/today/queue").json() if line["key"] == f"review:{request}"]
+    (review,) = [line for line in client.get(f"{base}/handled/batches").json() if line["key"] == f"review:{request}"]
     assert review["count"] > 1 and review["subject"] is None
 
     changeset = review["changeset"]
@@ -292,7 +297,7 @@ def test_a_line_that_holds_one_thing_carries_that_things_own_words_as_its_subjec
             WriteContext(actor="engine", trust="trusted", op="test.queue"),
             read_version=found.version,
         )
-    (one,) = [line for line in client.get(f"{base}/today/queue").json() if line["key"] == f"review:{request}"]
+    (one,) = [line for line in client.get(f"{base}/handled/batches").json() if line["key"] == f"review:{request}"]
     assert one["count"] == 1 and one["subject"]
     assert one["subject"] == (first.get("label") or first["op"].get("text") or first["op"].get("title"))
 

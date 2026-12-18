@@ -168,6 +168,15 @@ def learnable(view: Any, kind: str) -> list[Any]:
     return [r for r in view.list(kind) if not is_set_aside(r)]
 
 
+def learnable_record(view: Any, kind: str, record_id: str) -> Any | None:
+    """The request or snapshot with this id when learning may read it (it is there and not marked set aside), else
+    none: `learnable` for one record, read without reading the rest."""
+    if kind not in ("request", "snapshot"):
+        raise ValueError('learning reads "request" or "snapshot" records')
+    found = view.get(kind, record_id)
+    return None if found is None or is_set_aside(found) else found
+
+
 def set_aside_item(
     store: Any, snapshot_id: str, section: str, now: datetime | None = None, restore: dict[str, Any] | None = None
 ) -> list[str]:
@@ -333,7 +342,7 @@ def purge_due(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> int
     now = now or datetime.now(UTC)
     wait = timedelta(seconds=cfg.watch.set_aside_keep_seconds)
     due = []
-    for snap in store.read().list("snapshot"):
+    for snap in store.read().marked("snapshot", "set_aside"):
         mark = snap.data.get("set_aside") or {}
         if snap.data.get("deleted") or not mark.get("confirmed_at"):
             continue
@@ -445,7 +454,7 @@ def folder(ws: Any, store: Any, cfg: Any) -> list[dict[str, Any]]:
     """The items in the Set aside folder, newest first: those set aside and not yet confirmed."""
     labels = {s.id: s.label or s.id for s in cfg.watch.sources}
     rows = []
-    for snap in store.read().list("snapshot"):
+    for snap in store.read().marked("snapshot", "set_aside"):
         data = snap.data
         mark = data.get("set_aside")
         if not mark or data.get("gone") or data.get("deleted") or mark.get("confirmed_at"):

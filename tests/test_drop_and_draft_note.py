@@ -339,3 +339,117 @@ def test_the_links_to_the_notes_survive_the_export_round_trip(client, tmp_path):
     client.post(f"/api/changesets/{cs_id}/ops/0/release-with-note")
     assert client.store.read().get("changeset", cs_id).data["followups"]
     assert round_trip(client.store, client.cfg, tmp_path / "trip")["differences"] == []
+
+
+def test_undo_withdraws_the_drops_own_note_after_an_edit_and_leaves_an_unrelated_draft(client):  # noqa: F811
+    """The note a drop drafted is withdrawn by the drop's Undo while it is still unsent, even after the person reworded
+    it; it is found by its id, so another draft waiting for the same person stays as it was."""
+    action = told_action(client)
+    other = OPEN[1]["id"]
+    with client.store.transaction() as tx:
+        found = tx.get("action", other)
+        tx.update("action", other, {"told": {client.person: TODAY}}, _CTX, read_version=found.version)
+    mine = client.post(f"/api/actions/{action}/drop", json={"reason": "Handled elsewhere"}).json()
+    theirs = client.post(f"/api/actions/{other}/drop", json={"reason": "Handled elsewhere"}).json()
+    (note,) = mine["acts"]
+    (unrelated,) = theirs["acts"]
+    opened = client.get(f"/api/acts/{note}").json()
+    first = next(iter(opened["parts"]))
+    edited = client.post(
+        f"/api/acts/{note}/edit",
+        json={
+            "read_version": opened["version"],
+            "parts": {**opened["parts"], first: opened["parts"][first] + " Thanks."},
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    undone = client.post(f"/api/changesets/{mine['changeset']}/undo", json={})
+    assert undone.status_code == 200, undone.text
+    assert client.store.read().get("action", action).data["status"] == "open"
+    left = client.store.read().get("act", note)
+    assert left is None or left.data["status"] == "withdrawn", "an unsent note about an undone drop still waits"
+    assert waiting_drafts(client, [unrelated]) == ["draft"]
+    assert client.store.read().get("action", other).data["status"] == "dropped"
+
+
+def test_undo_of_a_held_drop_withdraws_its_note_after_an_edit(client):  # noqa: F811
+    """The held line's Drop it and draft a note: the note is drafted by a follow-up change, and the drop's one Undo
+    takes it back even after the person reworded it, while it is still unsent."""
+    cs_id, action = held_drop_of_a_told_action(client)
+    body = client.post(f"/api/changesets/{cs_id}/ops/0/release-with-note").json()
+    (note,) = body["acts"]
+    opened = client.get(f"/api/acts/{note}").json()
+    first = next(iter(opened["parts"]))
+    edited = client.post(
+        f"/api/acts/{note}/edit",
+        json={
+            "read_version": opened["version"],
+            "parts": {**opened["parts"], first: opened["parts"][first] + " Thanks."},
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    undone = client.post(f"/api/changesets/{body['changesets'][0]}/undo", json={})
+    assert undone.status_code == 200, undone.text
+    assert client.store.read().get("action", action).data["status"] == "open"
+    left = client.store.read().get("act", note)
+    assert left is None or left.data["status"] == "withdrawn", "an unsent note about an undone drop still waits"
+
+
+@pytest.mark.parametrize(("status", "state"), [("approved", "can_go"), ("sent", "sent"), ("uncertain", "unsure")])
+def test_an_undo_that_keeps_the_note_says_whether_it_went_or_can_still_go(client, status, state):  # noqa: F811
+    """When the drop comes back but its note has moved on, the undo names the note and where it stands, so a note that
+    is approved and can still go out is never left unmentioned beside a to-do that is open again."""
+    action = told_action(client)
+    body = client.post(f"/api/actions/{action}/drop", json={"reason": "Handled elsewhere"}).json()
+    (note,) = body["acts"]
+    with client.store.transaction() as tx:
+        found = tx.get("act", note)
+        tx.update("act", note, {"status": status}, _CTX, read_version=found.version)
+    undone = client.post(f"/api/changesets/{body['changeset']}/undo", json={}).json()
+    assert client.store.read().get("action", action).data["status"] == "open"
+    assert client.store.read().get("act", note).data["status"] == status
+    assert undone["kept"] == [{"act": note, "state": state}]
+
+
+def test_an_undo_that_withdrew_every_note_keeps_none(client):  # noqa: F811
+    action = told_action(client)
+    body = client.post(f"/api/actions/{action}/drop", json={"reason": "Handled elsewhere"}).json()
+    undone = client.post(f"/api/changesets/{body['changeset']}/undo", json={}).json()
+    assert undone["kept"] == [] and client.store.read().get("act", body["acts"][0]) is None
+
+
+def test_withdraw_it_after_the_undo_stops_an_approved_note_from_going_out(client):  # noqa: F811
+    """The person approved the note, then undid the drop: the undo says the note can still go out, and Withdraw it,
+    checked against the note as it is at that moment, stops it. Asking to send it afterwards is refused and nothing
+    goes."""
+    action = told_action(client)
+    body = client.post(f"/api/actions/{action}/drop", json={"reason": "Handled elsewhere"}).json()
+    (note,) = body["acts"]
+    opened = client.get(f"/api/acts/{note}").json()
+    called = [r["key"] for r in opened["recipients"] if r["reasons"]]
+    yes = {"fingerprint": opened["fingerprint"], "acknowledged": called}
+    approved = client.post(f"/api/acts/{note}/approve", json=yes)
+    assert approved.status_code == 200, approved.text
+    assert client.get(f"/api/acts/{note}").json()["status"] == "approved"
+    undone = client.post(f"/api/changesets/{body['changeset']}/undo", json={}).json()
+    assert undone["kept"] == [{"act": note, "state": "can_go"}]
+    withdrawn = client.post(f"/api/acts/{note}/withdraw")
+    assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "withdrawn"
+    again = client.post(f"/api/acts/{note}/send", json=yes)
+    assert again.status_code == 409
+    assert client.fake.delivered == [] and client.get(f"/api/acts/{note}").json()["status"] == "withdrawn"
+
+
+@pytest.mark.parametrize("status", ["sent", "sending", "uncertain"])
+def test_withdraw_it_on_a_note_that_went_or_may_have_gone_is_refused_and_leaves_it_as_it_is(client, status):  # noqa: F811
+    """The server reads the note as it is when the person clicks: one that went out, or may have, is never marked
+    withdrawn, so the screen can't say Withdrawn for it."""
+    action = told_action(client)
+    body = client.post(f"/api/actions/{action}/drop", json={"reason": "Handled elsewhere"}).json()
+    (note,) = body["acts"]
+    with client.store.transaction() as tx:
+        found = tx.get("act", note)
+        tx.update("act", note, {"status": status}, _CTX, read_version=found.version)
+    refused = client.post(f"/api/acts/{note}/withdraw")
+    assert refused.status_code == 409
+    assert client.get(f"/api/acts/{note}").json()["status"] == status

@@ -90,7 +90,11 @@ def test_j5_a_backup_of_a_working_workspace_restores_to_the_same_screens_and_led
                 "/api/setup/backup-folder", json={"path": str(offsite), "label": "", "fingerprint": fingerprint}
             )
             assert chosen.status_code == 200, chosen.text
+            # With no key set, the key is made and shown once; the first copy waits until the person has it.
+            key = chosen.json()["made"]
+            assert key and not list(offsite.iterdir())
             app.state.worker.apply_live()
+            assert client.post("/api/setup/backup-first").json()["started"] is True
             assert client.get("/api/status").json()["backup"]["configured"] is True
 
             # A note is handed in; nothing runs until the first go, then the assistant reads it.
@@ -117,11 +121,13 @@ def test_j5_a_backup_of_a_working_workspace_restores_to_the_same_screens_and_led
             assert status.status_code == 200, status.text
             assert status.json()["backup"]["last_success"] and not status.json()["backup"]["needs_attention"]
         first, dated = sorted(offsite.iterdir())
-        assert _counts(first / "thimbleby.db") != _counts(dated / "thimbleby.db")
+        # Both copies are locked: each opens only with the key.
+        earlier = restore_backup(first, tmp_path / "earlier", key)
+        assert _counts(earlier.workspace.db_path) != _counts(ws.db_path)
         before = _counts(ws.db_path)
 
         # Restore it into a new folder and open that: the same screens, the same ledger.
-        restored = restore_backup(dated, tmp_path / "restored")
+        restored = restore_backup(dated, tmp_path / "restored", key)
         assert _counts(restored.workspace.db_path) == before and restored.ledger == before[1] > 0
         again, _ = _open(restored.workspace, tmp_path)
         with again:
@@ -130,7 +136,9 @@ def test_j5_a_backup_of_a_working_workspace_restores_to_the_same_screens_and_led
         # The same restore, by the command a person types.
         capsys.readouterr()
         target = tmp_path / "by-command"
-        assert main(["restore", "--backup", str(dated), str(target)]) == 0
+        key_file = tmp_path / "the-key"
+        key_file.write_text(key)
+        assert main(["restore", "--backup", str(dated), str(target), "--key", f"file:{key_file}"]) == 0
         said = capsys.readouterr().out
         assert str(target.resolve()) in said and "serve" in said
         assert _counts(target / "thimbleby.db") == before
@@ -175,6 +183,11 @@ def _changes(client) -> dict[str, dict]:
     return {c["id"]: c for c in client.get("/api/changes").json()}
 
 
+def _handed_in(worker) -> list[dict]:
+    """The requests for what was handed in, as stored: queued work is not a What changed row, so it is read here."""
+    return [r.data | {"id": r.id} for r in worker.store.read().find("request", {}) if r.data.get("source")]
+
+
 def _lines(client, kind: str) -> list[dict]:
     return [line for line in client.get("/api/today/queue").json() if line["kind"] == kind]
 
@@ -212,8 +225,8 @@ def test_j7_a_usage_limit_pauses_the_account_shows_on_today_and_the_work_resumes
             reset = datetime.fromisoformat(paused["until"])
             assert reset == clock() + timedelta(hours=2)
             assert reset.utcoffset() == reset.astimezone(ZoneInfo("Pacific/Auckland")).utcoffset() != timedelta(0)
-            assert [c["state"] for c in _changes(client).values()] == ["queued", "queued"]
-            assert all(c["waiting"] == paused["waiting"] for c in _changes(client).values())
+            assert not _changes(client), "queued work is not history: Today's paused line says why and until when"
+            assert [r["state"] for r in _handed_in(worker)] == ["queued", "queued"]
             assert provider.calls == 1
         # The app is closed and opened again an hour later: the pause is still in force.
         clock.move(hours=1)
@@ -244,6 +257,7 @@ def test_j8_an_agent_that_exits_cleanly_with_no_answer_is_retried_then_sent_to_m
     def agent(mode: str) -> dict:
         return {
             "adapter": "cli-agent",
+            "flat_rate": True,
             "models": {"default": "agent-model"},
             "allowed_data": ["open", "internal", "restricted"],
             "timeout_seconds": 10,
@@ -260,8 +274,9 @@ def test_j8_an_agent_that_exits_cleanly_with_no_answer_is_retried_then_sent_to_m
         for wait in (0, 30, 60):
             clock.move(seconds=wait)
             worker.run_pending()
-            [item] = _changes(client).values()
-            seen.add(item["state"])
+            [request] = _handed_in(worker)
+            seen.add(request["state"])
+            assert (request["id"] in _changes(client)) == (request["state"] == "needs_you"), "queued work is no row"
         assert seen == {"queued", "needs_you"}, "never done, never a result"
         [item] = _changes(client).values()
         assert item["state"] == "needs_you" and item["changeset"] is None
@@ -338,13 +353,12 @@ def test_j10_an_empty_run_is_retried_by_itself_then_goes_to_me_with_why_and_try_
             worker.run_pending()
             assert client.post("/api/runs/first-go").json()["started"] == 1
             worker.run_pending()
-            [item] = _changes(client).values()
-            assert item["state"] == "queued" and "Trying again at" in item["waiting"]
-            assert "try 2 of 3" in item["waiting"]
+            [item] = _handed_in(worker)
+            assert item["state"] == "queued" and not _changes(client), "a timed retry clears by itself: no row"
             assert not [x for x in client.get("/api/today/queue").json() if x["request"] == item["id"]]
             clock.move(seconds=30)
             worker.run_pending()
-            assert "try 3 of 3" in _changes(client)[item["id"]]["waiting"]
+            assert [r["state"] for r in _handed_in(worker)] == ["queued"] and not _changes(client)
             clock.move(seconds=60)
             worker.run_pending()
             stopped = _changes(client)[item["id"]]
@@ -434,8 +448,8 @@ def test_j12_a_request_run_with_no_network_waits_for_it_and_runs_once_when_it_is
             assert client.post("/api/runs/first-go").json()["started"] == 1
             began = clock()
             worker.run_pending()
-            [item] = _changes(client).values()
-            assert item["state"] == "queued" and item["waiting"].startswith("Waiting for an internet connection since ")
+            [item] = _handed_in(worker)
+            assert item["state"] == "queued" and not _changes(client), "waiting for the network is no row"
             assert worker.store.read().get("request", item["id"]).data["retries"] == 0
             assert not _lines(client, "offline")
             wait = client.get("/api/status").json()["network_wait"]
@@ -447,8 +461,11 @@ def test_j12_a_request_run_with_no_network_waits_for_it_and_runs_once_when_it_is
             assert not _lines(client, "offline"), "no line before the configured time"
             clock.move(minutes=2)  # the computer sleeps on; the network is still down when it is looked at again
             worker.run_pending()
-            stuck = _changes(client)[item["id"]]
-            assert stuck["state"] == "queued" and worker.store.read().get("request", item["id"]).data["retries"] == 0
+            assert item["id"] not in _changes(client)
+            assert (
+                worker.store.read().get("request", item["id"]).data["state"] == "queued"
+                and worker.store.read().get("request", item["id"]).data["retries"] == 0
+            )
             [line] = _lines(client, "offline")
             assert (
                 line["group"] == "risk"

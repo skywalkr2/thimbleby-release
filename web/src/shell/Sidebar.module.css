@@ -9,7 +9,7 @@
 .side .title { margin: var(--space-4) 0 var(--space-1); padding: 0 var(--space-3); color: var(--text-subtle); }
 .bottom { margin-top: auto; display: grid; gap: var(--space-1); padding-top: var(--space-3); }
 .entry {
-  display: flex; align-items: center; gap: var(--space-3); min-width: 0; min-height: 36px; padding: 0 var(--space-3); border-radius: var(--radius-md);
+  display: flex; align-items: center; gap: var(--space-3); min-width: 0; min-height: var(--nav-h); padding: 0 var(--space-3); border-radius: var(--radius-md);
   color: var(--text-muted); text-decoration: none; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-medium); cursor: pointer;
 }
 .entry:hover { background: var(--surface-hover); color: var(--text); }

@@ -179,3 +179,155 @@ def test_a_calendar_meeting_moved_back_with_no_time_of_its_own_reaches_the_assis
         assert not request.get("auto_closed"), request.get("auto_closed")
     finally:
         holder["store"].close()
+
+
+def _open_unreadable_question(store, cfg):
+    from engine.storage import WriteContext
+
+    with store.transaction() as tx:
+        tx.create(
+            "question",
+            {
+                "to": cfg.workspace.user.person,
+                "title": "The board can't be read",
+                "text": "It can't be read.",
+                "kind": "decision",
+                "resolves": {"kind": "watch", "source": "s"},
+            },
+            WriteContext(actor="watcher", trust="trusted", op="watch.problem"),
+        )
+
+
+def _open_questions(store):
+    return [
+        q
+        for q in store.read().list("question")
+        if q.data["status"] == "open" and (q.data.get("resolves") or {}).get("kind") == "watch"
+    ]
+
+
+@pytest.mark.parametrize("kind", ["older", "stale"])
+def test_a_read_that_files_nothing_but_found_the_source_closes_its_cant_be_read_question(tmp_path, kind):
+    ws, cfg, store = make(tmp_path, [])
+    try:
+        t3 = NOW - timedelta(hours=1)
+        store, first, cfg = read_as(ws, store, V3, t3, NOW)
+        _open_unreadable_question(store, cfg)
+        assert len(_open_questions(store)) == 1
+        if kind == "older":
+            store, result, cfg = read_as(ws, store, V2, NOW - timedelta(hours=5), NOW + timedelta(hours=1))
+            assert result.note == "The source served an older copy; nothing compared."
+        else:
+            store, result, cfg = read_as(ws, store, V3, t3, NOW + timedelta(hours=2000))
+        assert store.read().find("watch_run", {"source": "s"})[-1].data["outcome"] == "ok"
+        assert _open_questions(store) == []
+    finally:
+        store.close()
+
+
+# ---- S-0897: the older copy is shown, and the person may use it from now on ---------------------------------------
+
+
+def _accept(store, cfg):
+    from engine.applier import apply_as_person
+
+    return apply_as_person(store, cfg, [{"op": "watch.accept_copy", "source": "s"}], "Used this copy from now on")
+
+
+def _older_world(tmp_path, kept):
+    """Copy three read, then an older copy two served (`kept` is what both copies hold of item a)."""
+    ws, cfg, store = make(tmp_path, [])
+    t3, t2 = NOW - timedelta(hours=1), NOW - timedelta(hours=5)
+    first = [{"key": "a", "title": "Plan", "text": kept}]
+    store, one, cfg = read_as(ws, store, first, t3, NOW)
+    store, older, cfg = read_as(
+        ws, store, [*first, {"key": "b", "title": "Extra", "text": "Only in copy two"}], t2, NOW + timedelta(hours=1)
+    )
+    return ws, store, cfg, (t3, t2), one, older
+
+
+def test_a_source_serving_an_older_copy_has_a_line_with_the_copys_date_and_when_the_newer_one_was_seen(tmp_path):
+    from engine import watch
+    from engine.today_queue import queue
+
+    ws, store, cfg, (t3, t2), _, _ = _older_world(tmp_path, V3[0]["text"])
+    try:
+        found = watch.older_copy(store.read(), cfg.watch.sources[0])
+        assert (
+            found is not None
+            and found.made_at.startswith(t2.isoformat()[:16])
+            and found.newer_seen_at.startswith(NOW.isoformat()[:16])
+        )
+        (line,) = [x for x in queue(ws, store, cfg, NOW + timedelta(hours=2)) if x.kind == "source_older_copy"]
+        assert line.source == "s" and line.at == found.made_at and line.waiting_since == found.newer_seen_at
+    finally:
+        store.close()
+
+
+def test_an_older_copy_read_is_not_counted_as_good_coverage_by_the_progress_snapshot(tmp_path):
+    from engine.acquisition import snapshot
+
+    ws, store, cfg, _, _, _ = _older_world(tmp_path, V3[0]["text"])
+    try:
+        (progress,) = snapshot(store, cfg, NOW + timedelta(hours=2)).sources
+        assert progress.read_state == "older_copy"
+    finally:
+        store.close()
+
+
+def test_accepting_the_copy_compares_the_next_read_and_hands_in_only_what_differs_and_nothing_twice(tmp_path):
+    from engine import watch
+
+    ws, store, cfg, (t3, t2), one, _ = _older_world(tmp_path, V3[0]["text"])
+    try:
+        before = len(store.read().list("request"))
+        _accept(store, cfg)
+        source = cfg.watch.sources[0]
+        assert watch.older_copy(store.read(), source) is None  # the line goes
+        run = [r for r in store.read().find("watch_run", {"source": "s"}) if r.data.get("older_copy")][-1]
+        assert str(run.data["copy_baseline"]).startswith(t2.isoformat()[:16])  # the new mark
+        assert str(run.data["copy_baseline_was"]).startswith(t3.isoformat()[:16])  # the old one, kept for Undo
+        items = [*V3, {"key": "b", "title": "Extra", "text": "Only in copy two"}]
+        store, compared, cfg = read_as(ws, store, items, t2, NOW + timedelta(hours=3))
+        assert compared.note != "The source served an older copy; nothing compared."
+        assert len(compared.new) == 1 and compared.changed == []  # a is as it was handed in; only b differs
+        store, again, cfg = read_as(ws, store, items, t2, NOW + timedelta(hours=4))
+        assert (again.new, again.changed, again.removed) == ([], [], [])
+        assert len(store.read().list("request")) == before + 2  # b, and the "used this copy" change's own record
+    finally:
+        store.close()
+
+
+def test_undo_puts_the_old_mark_back_and_the_next_read_is_again_an_older_copy(tmp_path):
+    from engine import watch
+    from engine.applier import undo
+
+    ws, store, cfg, (t3, t2), _, _ = _older_world(tmp_path, V3[0]["text"])
+    try:
+        changeset = _accept(store, cfg)
+        undo(store, changeset)
+        source = cfg.watch.sources[0]
+        assert watch.older_copy(store.read(), source) is not None
+        store, again, cfg = read_as(ws, store, V2, t2, NOW + timedelta(hours=3))
+        assert again.note == "The source served an older copy; nothing compared."
+        assert (again.new, again.changed, again.removed) == ([], [], [])
+    finally:
+        store.close()
+
+
+def test_the_person_alone_may_accept_and_only_for_a_source_that_is_serving_an_older_copy(tmp_path):
+    from engine.applier import apply_as_person
+    from engine.storage import StoreError
+
+    ws, store, cfg, _, _, _ = _older_world(tmp_path, V3[0]["text"])
+    try:
+        with pytest.raises(StoreError):
+            apply_as_person(store, cfg, [{"op": "watch.accept_copy", "source": "nothing-here"}], "No such source")
+        _accept(store, cfg)
+        with pytest.raises(StoreError):
+            _accept(store, cfg)  # already accepted: it isn't serving an older copy any more
+        from engine.ops import PERSON_ONLY_OPS
+
+        assert "watch.accept_copy" in PERSON_ONLY_OPS
+    finally:
+        store.close()

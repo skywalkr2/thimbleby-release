@@ -152,6 +152,28 @@ def test_a_folder_holding_other_files_is_not_made_over_and_the_reason_is_logged_
     assert [kind for kind, _ in shell.problems] == ["other"]
 
 
+def test_a_folder_holding_only_the_apps_own_leftovers_is_set_aside_and_a_fresh_workspace_starts(tmp_path, monkeypatch):
+    """The owner's Mac, 2026-11-26: the workspace folder was removed while the app ran, and the running app wrote its
+    private folder and an empty database back into it, so every later start refused the folder. A folder holding only
+    the app's own files (its private folder, database files, files the system adds) and no settings is moved aside,
+    whole, under a dated name, and a fresh workspace is made; nothing is deleted. Anything else still refuses."""
+    import sqlite3
+
+    from engine.legacy_names import DB_NAME, PRIVATE_DIR
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    (root / PRIVATE_DIR).mkdir(parents=True)
+    (root / PRIVATE_DIR / "launcher.lock").write_text("")
+    sqlite3.connect(root / DB_NAME).close()
+    (root / ".DS_Store").write_bytes(b"\0")
+
+    desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))
+    assert (root / "config").is_dir()
+    (aside,) = [p for p in root.parent.iterdir() if p.name.startswith(f"{root.name}-left-")]
+    assert (aside / DB_NAME).is_file() and (aside / PRIVATE_DIR / "launcher.lock").is_file()
+
+
 def test_try_again_starts_again_and_a_full_disk_is_named(tmp_path, monkeypatch):
     import errno
 
@@ -601,3 +623,82 @@ def test_choosing_a_port_skips_held_ones_and_stops_at_the_limit():
         launcher.choose_port(100, 2, free=lambda p: False)
     assert (err.value.first, err.value.last) == (100, 102)
     assert launcher.choose_port(65535, 10, free=lambda p: True) == 65535
+
+
+def _leftover_with_records(tmp_path, root):
+    """A workspace's database holding a person and a to-do, with its private folder and no settings, as a folder
+    removed while the app ran leaves it."""
+    import shutil
+
+    from engine.legacy_names import DB_NAME, PRIVATE_DIR
+    from engine.storage import Store, WriteContext
+    from engine.workspace import init_workspace
+
+    made = init_workspace(tmp_path / "earlier", template=None, git=False)
+    store = Store(made.db_path)
+    with store.transaction() as tx:
+        made_by = WriteContext("engine", "trusted", "test")
+        who = tx.create("person", {"full_name": "Rowan Hale"}, made_by).id
+        tx.create("action", {"text": "Send the plan", "owners": [{"person": who}], "status": "open"}, made_by)
+    store.close()
+    root.mkdir(parents=True)
+    shutil.copy(made.db_path, root / DB_NAME)
+    (root / PRIVATE_DIR).mkdir()
+    return (root / DB_NAME).read_bytes()
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_a_leftover_database_with_records_is_the_persons_choice_and_is_never_deleted(tmp_path, monkeypatch, answer):
+    """Batch 1A start-up recovery: a database alone may be the person's work. They choose: Use it brings its records
+    into the fresh workspace, Start fresh keeps them set aside, quitting changes nothing. Nothing is ever removed."""
+    from engine.legacy_names import DB_NAME
+    from engine.storage import Store
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    original = _leftover_with_records(tmp_path, root)
+    shell = Shell()
+    shell.answer = answer
+    desktop.start(root, shell, launch=lambda *a, **k: None, environ=env_for(tmp_path))
+    assert shell.asked and shell.asked[0][3] == 1  # one person shown
+    aside = [p for p in root.parent.iterdir() if p.name.startswith(f"{root.name}-left-")]
+    if answer is None:
+        assert aside == [] and (root / DB_NAME).read_bytes() == original and not (root / "config").exists()
+        return
+    (kept,) = aside
+    assert (kept / DB_NAME).read_bytes() == original
+    assert (root / "config").is_dir()
+    store = Store(root / DB_NAME)
+    try:
+        names = [p.data["full_name"] for p in store.read().list("person")]
+    finally:
+        store.close()
+    assert ("Rowan Hale" in names) is (answer is True)
+
+
+def test_an_unreadable_leftover_database_is_set_aside_unchanged_and_a_fresh_workspace_starts(tmp_path, monkeypatch):
+    """A database that can't be read can't be shown to be empty: it is kept, byte for byte, beside the fresh one."""
+    from engine.legacy_names import DB_NAME
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    root.mkdir(parents=True)
+    (root / DB_NAME).write_bytes(b"not a database, but maybe someone's")
+    desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))
+    (kept,) = [p for p in root.parent.iterdir() if p.name.startswith(f"{root.name}-left-")]
+    assert (kept / DB_NAME).read_bytes() == b"not a database, but maybe someone's"
+    assert (root / "config").is_dir()
+
+
+def test_a_working_workspace_is_opened_as_it_is_and_nothing_is_set_aside(tmp_path, monkeypatch):
+    from engine.workspace import init_workspace
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    init_workspace(root, template=None, git=False)
+    before = sorted(p.name for p in root.iterdir())
+    desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))
+    assert [p for p in root.parent.iterdir() if "-left-" in p.name] == []
+    assert sorted(p.name for p in root.iterdir())[: len(before)] == before or set(before) <= {
+        p.name for p in root.iterdir()
+    }

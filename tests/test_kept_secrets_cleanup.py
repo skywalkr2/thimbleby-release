@@ -188,7 +188,9 @@ def test_with_no_grace_a_removed_sources_secrets_go_at_once(tmp_path):
     added, _ = _added_with_password(c, api)
     set_in_file(ws, "storage", ["kept_secrets", "undo_grace_minutes"], 0)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
-    removed = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fingerprint}).json()
+    removed = c.post(
+        f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fingerprint, "delete_sign_in": True}
+    ).json()
     assert removed["kept_secrets_going"] == 1 and keys_of(ws) == []
 
 
@@ -245,3 +247,206 @@ def test_the_worker_sweeps_kept_secrets_on_its_own_schedule(tmp_path):
     assert worker.sweep_kept_secrets_if_due() == []
     clock["now"] = NOW + timedelta(days=40)
     assert worker.sweep_kept_secrets_if_due() == ["stale-secret"]
+
+
+def _source_with_password_and_grace(tmp_path, minutes):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    _added_with_password(c, api)
+    set_in_file(ws, "storage", ["kept_secrets", "undo_grace_minutes"], minutes)
+    return ws, c, api, c.get(f"{api}/settings").json()["fingerprint"]
+
+
+def _listed(c, api):
+    return [s["id"] for s in c.get(f"{api}/watch").json()]
+
+
+def test_removing_a_source_with_no_grace_and_a_kept_secret_without_a_yes_is_refused_and_changes_nothing(tmp_path):
+    ws, c, api, fp = _source_with_password_and_grace(tmp_path, 0)
+    refused = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp})
+    assert refused.status_code == 428, refused.text
+    assert "deletes its saved sign-in" in refused.json()["detail"]
+    assert "work-mail" in _listed(c, api) and len(keys_of(ws)) == 1
+    assert c.get(f"{api}/settings").json()["fingerprint"] == fp
+
+
+def test_removing_a_source_with_no_grace_and_the_yes_removes_it_and_deletes_the_secret(tmp_path):
+    ws, c, api, fp = _source_with_password_and_grace(tmp_path, 0)
+    done = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp, "delete_sign_in": True})
+    assert done.status_code == 200, done.text
+    assert "work-mail" not in _listed(c, api) and keys_of(ws) == []
+
+
+def test_removing_a_source_with_no_grace_and_nothing_kept_needs_no_yes(tmp_path):
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    fp = c.get(f"{api}/settings").json()["fingerprint"]
+    given = new_source(mailbox_kind(c, api), "Other")
+    given["settings"] = {**given["settings"], "password": "env:MAIL_PASSWORD"}
+    added = c.post(f"{api}/watch/sources", json={**given, "fingerprint": fp}).json()
+    set_in_file(ws, "storage", ["kept_secrets", "undo_grace_minutes"], 0)
+    fp = c.get(f"{api}/settings").json()["fingerprint"]
+    assert added["fingerprint"] != ""
+    assert c.post(f"{api}/watch/sources/other/remove", json={"fingerprint": fp}).status_code == 200
+
+
+def test_removing_a_source_with_a_grace_period_needs_no_yes_and_keeps_the_secret_for_undo(tmp_path):
+    ws, c, api, fp = _source_with_password_and_grace(tmp_path, 10)
+    done = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp})
+    assert done.status_code == 200, done.text
+    assert "work-mail" not in _listed(c, api) and len(keys_of(ws)) == 1
+
+
+def _account_with_key_and_grace(tmp_path, minutes):
+    from engine.setup import known_endpoints
+
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    kind = next(k for k in known_endpoints() if k["needs_key"] and k["base_url"])
+    fp = c.get(f"{api}/settings").json()["fingerprint"]
+    added = c.post(
+        f"{api}/ai/accounts",
+        json={
+            "name": "mine",
+            "adapter": kind["adapter"],
+            "endpoint": kind["id"],
+            "base_url": kind["base_url"],
+            "key": "first-key",
+            "models": {"everyday": "a-model"},
+            "use": {"routine": "everyday"},
+            "fingerprint": fp,
+        },
+    )
+    assert added.status_code == 200, added.text
+    set_in_file(ws, "storage", ["kept_secrets", "undo_grace_minutes"], minutes)
+    return ws, c, api, c.get(f"{api}/settings").json()["fingerprint"]
+
+
+def test_removing_an_account_with_no_grace_and_a_kept_key_without_a_yes_is_refused_and_changes_nothing(tmp_path):
+    ws, c, api, fp = _account_with_key_and_grace(tmp_path, 0)
+    refused = c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": fp})
+    assert refused.status_code == 428, refused.text
+    assert keys_of(ws) == ["mine"]
+    assert c.get(f"{api}/settings").json()["fingerprint"] == fp
+
+
+def test_removing_an_account_with_no_grace_and_the_yes_removes_it_and_deletes_the_key(tmp_path):
+    ws, c, api, fp = _account_with_key_and_grace(tmp_path, 0)
+    done = c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": fp, "delete_sign_in": True})
+    assert done.status_code == 200, done.text
+    assert keys_of(ws) == []
+
+
+def test_removing_an_account_with_a_grace_period_needs_no_yes_and_keeps_the_key_for_undo(tmp_path):
+    ws, c, api, fp = _account_with_key_and_grace(tmp_path, 10)
+    assert c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": fp}).status_code == 200
+    assert keys_of(ws) == ["mine"]
+
+
+def _watch_the_index(ws, monkeypatch):
+    """Records, at the check, the settings save and letting go, whether the index of kept secrets is held, so that no
+    sign-in can be kept for what is being removed in between: another thread tries to take it without waiting."""
+    import threading
+
+    from engine import settings, state_file
+
+    seen: dict[str, bool] = {}
+
+    def held() -> bool:
+        lock = state_file._LOCKS.get(str(kept_secrets._path(ws).absolute()))
+        if lock is None:
+            return False
+        free: list[bool] = []
+
+        def attempt() -> None:
+            got = lock.acquire(blocking=False)
+            free.append(got)
+            if got:
+                lock.release()
+
+        other = threading.Thread(target=attempt)
+        other.start()
+        other.join()
+        return not free[0]
+
+    def watching(step, fn):
+        def wrapped(*args, **kwargs):
+            seen[step] = held()
+            return fn(*args, **kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(kept_secrets, "would_go", watching("check", kept_secrets.would_go))
+    monkeypatch.setattr(settings, "save", watching("save", settings.save))
+    monkeypatch.setattr(kept_secrets, "release", watching("let go", kept_secrets.release))
+    return seen
+
+
+def test_removing_a_source_holds_the_kept_secrets_from_the_check_to_letting_them_go(tmp_path, monkeypatch):
+    ws, c, api, fp = _source_with_password_and_grace(tmp_path, 10)
+    seen = _watch_the_index(ws, monkeypatch)
+    assert c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp}).status_code == 200
+    assert seen == {"check": True, "save": True, "let go": True}
+
+
+def test_removing_an_account_holds_the_kept_secrets_from_the_check_to_letting_them_go(tmp_path, monkeypatch):
+    ws, c, api, fp = _account_with_key_and_grace(tmp_path, 10)
+    seen = _watch_the_index(ws, monkeypatch)
+    assert c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": fp}).status_code == 200
+    assert seen == {"check": True, "save": True, "let go": True}
+
+
+def test_the_kept_secrets_lock_is_never_asked_for_while_a_settings_save_holds_its_own(tmp_path, monkeypatch):
+    """One lock order everywhere: the index of kept secrets first, then the settings save's lock. A path that held the
+    save's lock and then waited for the index could deadlock with a removal, which holds the index around its save."""
+    from engine import settings
+
+    asked_while_saving: list[str] = []
+    taken: list[str] = []
+    real = kept_secrets.changing
+
+    def watched(path):
+        taken.append(str(path))
+        if settings._SAVING.locked():
+            asked_while_saving.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(kept_secrets, "changing", watched)
+    ws, c, api, fp = _source_with_password_and_grace(tmp_path, 0)
+    done = c.post(f"{api}/watch/sources/work-mail/remove", json={"fingerprint": fp, "delete_sign_in": True})
+    assert done.status_code == 200, done.text
+    ws, c, api, fp = _account_with_key_and_grace(tmp_path / "account", 0)
+    done = c.post(f"{api}/ai/accounts/mine/remove", json={"fingerprint": fp, "delete_sign_in": True})
+    assert done.status_code == 200, done.text
+    assert taken, "the removals took the kept secrets' lock"
+    assert asked_while_saving == []
+
+
+def _would_go_setup(tmp_path, minutes, *, forever=False, kept=True):
+    ws, cfg, store = make(tmp_path)
+    store.close()
+    if kept:
+        keep_secret(ws, "kept-one", TYPED)
+        kept_secrets.record(ws, "kept-one", owner="source:x", forever=forever)
+    set_in_file(ws, "storage", ["kept_secrets", "undo_grace_minutes"], minutes)
+    return ws, live(ws)
+
+
+def test_would_go_counts_a_kept_secret_only_when_there_is_no_grace_and_it_is_not_kept_forever(tmp_path):
+    ws, cfg = _would_go_setup(tmp_path, 0)
+    assert kept_secrets.would_go(ws, cfg, owner="source:x") == 1
+
+
+def test_would_go_is_zero_with_nothing_kept(tmp_path):
+    ws, cfg = _would_go_setup(tmp_path, 0, kept=False)
+    assert kept_secrets.would_go(ws, cfg, owner="source:x") == 0
+
+
+def test_would_go_is_zero_while_undo_has_a_grace_period(tmp_path):
+    ws, cfg = _would_go_setup(tmp_path, 10)
+    assert kept_secrets.would_go(ws, cfg, owner="source:x") == 0
+
+
+def test_would_go_is_zero_for_a_secret_kept_forever(tmp_path):
+    ws, cfg = _would_go_setup(tmp_path, 0, forever=True)
+    assert kept_secrets.would_go(ws, cfg, owner="source:x") == 0

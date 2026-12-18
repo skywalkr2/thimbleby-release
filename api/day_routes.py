@@ -24,9 +24,11 @@ from api.schemas import (
     SnoozeDone,
     SnoozeIn,
 )
+from api.scoped import read_scoped
 from engine import day_capacity, patterns, quiet_follow_up, suggestions
 from engine.config import Config
 from engine.names import People
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import local_day, zone
 from engine.today_queue import queue_split
@@ -35,7 +37,7 @@ from engine.workspace import Workspace
 
 
 def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.get("/capacity")
     def capacity() -> CapacityView:
@@ -63,10 +65,12 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         now = worker.now()
         split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
         line = next((x for x in [*split.shown, *split.digest] if x.key == body.key), None)
-        # The backup line can be put off only as the nudge to pick a folder: a failed or old copy can't be.
+        # The backup line can be put off only as the nudge to pick a folder or the one ask to lock: a failed or old
+        # copy can't be.
+        asked = line is not None and line.kind == "backup" and line.state in ("unset", "unlocked")
         nudge = line is not None and line.kind == "backup" and line.state == "unset"
-        if line is None or (line.kind not in (*suggestions.KINDS, "clash") and not nudge):
-            raise HTTPException(status_code=404, detail="That suggestion isn't on Today now.")
+        if line is None or (line.kind not in (*suggestions.KINDS, "clash") and not asked):
+            raise HTTPException(status_code=404, detail=said("routes.that_suggestion_isnt_on_today_now"))
         made = suggestions.put_off(store, cfg, line, now)
         events.changed()
         back = now + timedelta(days=cfg.storage.backups.nudge_again_days) if nudge else None
@@ -76,7 +80,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
     def not_now_undo(signal_id: str) -> Ok:
         """Undo "Not now": the suggestion shows again at once."""
         if not suggestions.take_back(store, signal_id):
-            raise HTTPException(status_code=404, detail='There is no "not now" to take back.')
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_not_now_to_take"))
         events.changed()
         return Ok(ok=signal_id)
 
@@ -88,7 +92,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
         line = next((x for x in [*split.shown, *split.digest] if x.key == body.key), None)
         if line is None or not line.choices:
-            raise HTTPException(status_code=404, detail="That suggestion isn't on Today now.")
+            raise HTTPException(status_code=404, detail=said("routes.that_suggestion_isnt_on_today_now"))
         words = patterns.Words(reason=body.reason, waiting=body.waiting, weekly=body.weekly)
         try:
             done = patterns.choose(store, cfg, line, body.choice, words, now, suggestions.change_key(line))
@@ -105,7 +109,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         except StoreError as err:
             raise HTTPException(status_code=409, detail=str(err)) from None
         if not taken:
-            raise HTTPException(status_code=404, detail="There is no choice to take back.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_choice_to_take_back"))
         events.changed()
         return Ok(ok=signal_id)
 
@@ -114,7 +118,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         key = f"quiet_promise:{action_id}"
         line = next((x for x in split.shown if x.key == key), None)
         if line is None:
-            raise HTTPException(status_code=404, detail="That promise isn't on Today as gone quiet now.")
+            raise HTTPException(status_code=404, detail=said("routes.that_promise_isnt_on_today_as_gone"))
         return line
 
     @r.post("/quiet-promises/{action_id}/snooze")
@@ -124,7 +128,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         now = worker.now()
         line = quiet_line(action_id, now)
         if body.until.isoformat() not in {x["on"] for x in line.snooze_days}:
-            raise HTTPException(status_code=422, detail="That isn't one of the days the line can be snoozed to.")
+            raise HTTPException(status_code=422, detail=said("routes.that_isnt_one_of_the_days_the"))
         made = suggestions.snooze(store, cfg, line.key, line.actions, body.until, now)
         events.changed()
         return SnoozeDone(signal=made, until=body.until)
@@ -137,7 +141,7 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         quiet_line(action_id, now)
         found = quiet_follow_up.draft(store, cfg, action_id, local_day(now, zone(cfg)))
         if found is None:
-            raise HTTPException(status_code=409, detail="Only a promise someone owes you has a follow-up to send.")
+            raise HTTPException(status_code=409, detail=said("routes.only_a_promise_someone_owes_you_has"))
         return QuietFollowUpView(
             person=found.person,
             person_name=People(store, cfg).name(found.person),

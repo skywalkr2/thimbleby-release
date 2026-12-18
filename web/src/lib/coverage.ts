@@ -26,11 +26,19 @@ export interface Coverage {
   last: string | null;
   /** On, and the latest try didn't read them. */
   unread: Unread[];
+  /** On, and the service asked the app to slow down at the latest try (with when it tries again, `last.retry_at`): read before or
+   * not, it is waiting, and never counted as read. */
+  throttled: Source[];
   /** On, never read and with no failure to report: not tried yet. */
   pending: Source[];
   /** On, read before, the latest try didn't fail, and not read successfully within the configured hours. */
   stale: Source[];
-  /** Every source that is on was read at its latest try, and recently. */
+  /** On, read, and a folder with no new file for longer than its read interval allows: whether it is still syncing can't be seen
+   * from here, so it is not counted as verified coverage. */
+  quiet: Source[];
+  /** On, and its latest read served a copy older than one it served before: nothing was compared, so it is not counted as read. */
+  older: Source[];
+  /** Every source that is on was read at its latest try, and recently, and none is quiet or serving an older copy. */
   complete: boolean;
 }
 
@@ -38,8 +46,11 @@ export function coverage(sources: Source[]): Coverage {
   const on = sources.filter((s) => s.enabled);
   const unread: Unread[] = [];
   const read: Source[] = [];
+  const throttled: Source[] = [];
   const pending: Source[] = [];
   const stale: Source[] = [];
+  const quiet: Source[] = [];
+  const older: Source[] = [];
   for (const source of on) {
     const outcome = source.last?.outcome;
     const need = signInNeed(source);
@@ -47,11 +58,14 @@ export function coverage(sources: Source[]): Coverage {
     if (need === "signed_out") unread.push({ source, kind: "signed_out" });
     else if (need === "again" || outcome === "failed") unread.push({ source, kind: "failed" });
     else if (outcome === "offline") unread.push({ source, kind: "offline" });
+    else if (outcome === "throttled") throttled.push(source);
     else if (source.read_at && source.stale) stale.push(source);
+    else if (source.read_at && source.serving_older_copy) older.push(source);
+    else if (source.read_at && source.quiet_since) quiet.push(source);
     else if (source.read_at) read.push(source);
     else pending.push(source);
   }
-  return { enabled: on.length, read, last: latestRead(read), unread, pending, stale, complete: on.length > 0 && unread.length === 0 && pending.length === 0 && stale.length === 0 };
+  return { enabled: on.length, read, last: latestRead(read), unread, throttled, pending, stale, quiet, older, complete: on.length > 0 && unread.length === 0 && throttled.length === 0 && pending.length === 0 && stale.length === 0 && quiet.length === 0 && older.length === 0 };
 }
 
 /** The coverage of the sources the app reads; null until they are known, and when there is none on. */

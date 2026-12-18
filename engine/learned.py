@@ -15,6 +15,7 @@ from typing import Any
 
 from engine import knowledge, learn
 from engine.records import REGISTRY
+from engine.storage.store import id_number
 
 #: The states of the learning request that mean the assistant is still working on a correction.
 PENDING_STATES = ("queued", "running", "needs_you")
@@ -59,18 +60,37 @@ class Line:
 
 def _pending(view: Any) -> dict[str, Any]:
     """The learning requests still being worked on, by the signal each learns from."""
+    # Every pending state is an unfinished one, and a learning request is of one of a few task kinds, so the ones to
+    # read are found by their state and task, not by reading every request.
+    requests = [
+        request
+        for state in PENDING_STATES
+        for task in learn.LEARNING_TASKS
+        for request in view.find("request", {"state": state, "task": task})
+    ]
     found: dict[str, Any] = {}
-    for request in view.list("request"):
+    for request in sorted(requests, key=lambda r: (id_number(r.id) or 0, r.id)):
         signal_id = learn.signal_of(request.data)
-        if signal_id and request.data["state"] in PENDING_STATES and not request.data.get("dismissed"):
+        if signal_id and not request.data.get("dismissed"):
             found[signal_id] = request
     return found
 
 
-def _created_in(view: Any, kind: str, record_id: str) -> str | None:
-    """The changeset that made a record, from the first entry of its history."""
-    entries = view.ledger(kind=kind, record_id=record_id)
-    return entries[0]["changeset"] if entries else None
+def _candidates(view: Any, kind: str) -> list[tuple[str, str]]:
+    """The entries of a kind that were learned from a correction and show a line (a proposal, or the person's own words
+    kept at once), each with the correction it came from, in id order. Read in the database: the entries with no
+    correction, most of them, are never parsed."""
+    fields = ("evidence", "status", "origin", "activated")
+    with_signal = "signal" in REGISTRY[kind].model_fields
+    found = []
+    for row in view.project(kind, (*fields, "signal") if with_signal else fields):
+        entry_id, evidence, status, origin, activated = row[:5]
+        signal_id = (evidence or {}).get("signal") or (row[5] if with_signal else None)
+        if signal_id is None:
+            continue
+        if status == "proposed" or (status == "active" and (origin == "person" or activated == "correction")):
+            found.append((entry_id, signal_id))
+    return found
 
 
 def lines(view: Any, *, hidden: Collection[str] = ()) -> list[Line]:
@@ -79,21 +99,26 @@ def lines(view: Any, *, hidden: Collection[str] = ()) -> list[Line]:
     nothing to show, learned from with nothing to propose, have no line."""
     out: dict[str, Line] = {}
     for kind in knowledge.KINDS:
-        for stored in view.list(kind):
-            signal_id = signal_of_entry(stored)
-            if signal_id is None or stored.id in hidden or view.get("signal", signal_id) is None:
+        found = [(i, s) for i, s in _candidates(view, kind) if i not in hidden and view.get("signal", s) is not None]
+        entries = view.get_many(kind, [i for i, _ in found])
+        first = view.first_entries(
+            kind, [i for i, _ in found if entries.get(i) and entries[i].data.get("status") == "active"]
+        )
+        for entry_id, signal_id in found:
+            stored = entries.get(entry_id)
+            if stored is None:
                 continue
-            status = stored.data.get("status")
-            if status == "proposed":
+            if stored.data.get("status") == "proposed":
                 out[signal_id] = Line(signal_id, PROPOSED, entry=stored, kind=kind)
-            elif status == "active" and (
-                stored.data.get("origin") == "person" or stored.data.get("activated") == "correction"
-            ):
-                out[signal_id] = Line(signal_id, KEPT, entry=stored, kind=kind, undo=_created_in(view, kind, stored.id))
+            else:
+                made = first.get(entry_id)
+                out[signal_id] = Line(
+                    signal_id, KEPT, entry=stored, kind=kind, undo=made["changeset"] if made else None
+                )
     for signal_id, request in _pending(view).items():
         if signal_id not in out and view.get("signal", signal_id) is not None:
             out[signal_id] = Line(signal_id, LEARNING, waiting=request.data.get("waiting"))
-    for signal in view.list("signal"):
+    for signal in view.shared_list("signal"):
         if signal.id not in out and _taught_nothing(view, signal.data):
             out[signal.id] = Line(signal.id, NOTHING)
     return sorted(out.values(), key=lambda line: _number(line.signal))

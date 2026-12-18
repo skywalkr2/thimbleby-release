@@ -194,6 +194,7 @@ function projectChange(): S["ChangeItem"] {
 
 const projectRoutes = {
   "GET changes": () => [projectChange()],
+  "GET changes/REQ-5": () => projectChange(),
   "GET projects": () => [
     { id: "PRJ-1", name: "Sample Series", parent: null },
     { id: "PRJ-2", name: "Sample Book", parent: "PRJ-1" },

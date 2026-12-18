@@ -338,15 +338,43 @@ def test_older_mails_queued_work_does_not_hold_first_reading(env):
     assert setup.reading(ws, cfg, store, _found(ws, cfg, store), NOW).stage == "sorting"
 
 
-def test_the_order_of_work_puts_the_look_and_first_windows_before_older_background_work():
-    """H5-40: a look queued after 200 older-read requests runs next; background work runs when nothing is ahead."""
+def test_the_order_of_work_puts_the_look_and_first_windows_before_new_mail_and_older_reads_last():
+    """H5-40 and P5: a look queued after 200 older-read requests runs next, and ordinary new mail runs before every
+    older-mail read, however many are queued; background work runs when nothing is ahead."""
     from engine.worker import run_rank
 
     older = [{"task": "notes", "origin": "input", "intake": "s", "intake_older": True} for _ in range(200)]
     look = {"task": person_look.TASK, "origin": "schedule"}
     window = {"task": "notes", "origin": "input", "intake": "s"}
     mine = {"task": "notes", "origin": "pm"}
-    order = sorted([*older, look, window, mine], key=run_rank)
-    assert order[:3] == [mine, look, window]
-    assert order[3:] == older
+    new_mail = {"task": "notes", "origin": "input"}
+    order = sorted([*older, new_mail, look, window, mine], key=run_rank)
+    assert order[:4] == [mine, look, window, new_mail]
+    assert order[4:] == older
     assert sorted(older, key=run_rank) == older  # nothing ahead: background work runs, in the order made
+
+
+def test_setups_reading_count_agrees_with_the_snapshot_and_the_header(tmp_path, monkeypatch):
+    """The messages setup says its first reading found are the ones the shared snapshot counts for those sources' first
+    windows, whatever state each stands in, and the header's older-mail count comes from the same snapshot."""
+    monkeypatch.setattr("engine.ai.smoke.ai_state", lambda ws, cfg, store: ("ok", None))
+    ws, cfg, store = make(tmp_path)
+    refresh(ws, store, cfg, "m", NOW)
+    refresh(ws, store, cfg, "m2", NOW)
+    taken = [r for r in store.read().list("request") if r.data.get("intake")]
+    assert len(taken) >= 4
+    states = ["done", "queued", "running", "failed"]
+    with store.transaction() as tx:
+        for number, request in enumerate(taken):
+            changes = {"state": states[number % len(states)], "approval": None, "waiting": None}
+            tx.update("request", request.id, changes, _ENGINE, read_version=tx.get("request", request.id).version)
+    store.close()
+    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", start_worker=False)
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        reading = client.get("/api/setup").json()["reading"]
+        snap = client.get("/api/today/acquisition").json()
+        status = client.get("/api/status").json()["assistant"]
+    found = sum(s["first_window"]["found"] + s["history"]["found"] for s in snap["sources"])
+    assert found == len(taken) and reading["found"] == found
+    assert status["older_waiting"] == snap["first_window"]["waiting"] + snap["history"]["counts"]["waiting"]
+    assert status["older_held"] == snap["first_window"]["held"] + snap["history"]["counts"]["held"]

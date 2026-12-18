@@ -7,7 +7,6 @@ it can be copied, and nowhere else."""
 from __future__ import annotations
 
 import os
-import secrets
 from pathlib import Path
 from typing import Any
 
@@ -25,26 +24,22 @@ from api.schemas import (
     SettingChangeView,
     SettingsSaved,
 )
-from api.setup_routes import HOSTED_KEY, asked_reference
+from api.scoped import read_scoped
+from api.setup_routes import BACKUP_KEY_NAME, HOSTED_KEY, asked_reference, keep_new_secret
 from engine import notice_apps, setup
 from engine import settings as config_screens
 from engine.config import Config, ConfigError, load_config
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
-#: The name the backup key is kept under in the private keys folder.
-BACKUP_KEY_NAME = "backup-key"
-
 #: The name the address for notices is kept under in the private keys folder.
 NOTIFY_WEBHOOK_NAME = "notify-webhook"
 
-#: How many random bytes a made backup key has: more than enough, and short enough to copy.
-MADE_KEY_BYTES = 32
-
 
 def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
     local = cfg.server.mode == "local"
 
     def current() -> Config:
@@ -82,7 +77,7 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
         typed = value is not None and value.strip() != ""
         named = reference is not None and reference.strip() != ""
         if (value is not None and not typed and not named) or [typed, named, make].count(True) != 1:
-            raise HTTPException(status_code=400, detail="Type it, or give where it is kept: one of the two.")
+            raise HTTPException(status_code=400, detail=said("routes.type_it_or_give_where_it_is"))
         if named:
             return asked_reference(reference or ""), None, None
         if not local:
@@ -92,22 +87,17 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
             if len((value or "").strip()) < least:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"A backup key needs at least {least} characters, or it is easy to guess. Make a strong one "
-                    "for me instead, or type a longer one.",
+                    detail=said("routes.a_backup_key_needs_at_least_least", least=least),
                 )
         if name == BACKUP_KEY_NAME and typed:
             most = current().storage.backups.key_max_chars
             if len((value or "").strip()) > most:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"A backup key can have at most {most} characters. Make a strong one for me instead, or "
-                    "type a shorter one.",
+                    detail=said("routes.a_backup_key_can_have_at_most", most=most),
                 )
-        kept = setup.unused_secret_name(ws, name)
-        made = secrets.token_urlsafe(MADE_KEY_BYTES) if make else None
         try:
-            reference = setup.keep_secret(ws, kept, made or value or "", owner=owner, forever=name == BACKUP_KEY_NAME)
-            return reference, made, setup.secret_path(ws, kept)
+            return keep_new_secret(ws, name, None if make else value, owner=owner)
         except StoreError as err:
             raise HTTPException(status_code=400, detail=str(err)) from None
 
@@ -142,11 +132,9 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
         where it is kept. The settings hold only where."""
         names = declared().get(plugin)
         if names is None:
-            raise HTTPException(
-                status_code=404, detail="There is no add-on running now by that name that needs secrets."
-            )
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_addon_running_now_by"))
         if secret not in names:
-            raise HTTPException(status_code=404, detail="That isn't one of the secrets this add-on says it needs.")
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_one_of_the_secrets_this"))
         reference, _, fresh = kept_or_named(
             setup.secret_name("addon", plugin, secret), body.value, body.reference, owner=f"addon:{plugin}:{secret}"
         )
@@ -199,7 +187,7 @@ def build_secret_router(ws: Workspace, cfg: Config, store: Store, events: Events
     def notify_app(body: NotifyAppIn) -> SettingsSaved:
         """Pick the app notices go to, by name, with Undo. The app decides the message the address is sent."""
         if body.app not in {a.id for a in notice_apps.offered(current())}:
-            raise HTTPException(status_code=400, detail="That isn't one of the apps to pick from.")
+            raise HTTPException(status_code=400, detail=said("routes.that_isnt_one_of_the_apps_to"))
         return _saved(
             save({"ui.notifications.webhook_app": body.app}, body.fingerprint, ("ui.notifications.",)), worker
         )

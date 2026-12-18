@@ -4,10 +4,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "./api";
 import { chosenArea, inArea, useStoredArea } from "./area-filter";
-import { onAnySide, onSide, useSideFilter, type SideChoice } from "./sides";
+import { onAnySide, onSide, sideOfChoice, useSideFilter, type SideChoice } from "./sides";
 import { useStageToday } from "../components/StageToday";
 import { useActToday } from "./acts";
-import { sidesOfAccount, useAccountToday } from "./account-today";
+import { sidesOfAccount, useAccountHealth, useAccountToday } from "./account-today";
 
 /** How many lines a card of Today's rail holds before one line says how many more there are, so the rail is never longer than
  * the queue beside it, when the setting (`ui.today.rail_rows`) is not known yet. */
@@ -106,8 +106,9 @@ export function foldStale(lines: QueueLine[]): QueueLine[] {
 export function useQueue(side: SideChoice = "all") {
   const picked = useStoredArea();
   return useQuery({
-    queryKey: ["today", "queue"],
-    queryFn: api.todayQueue,
+    // A named side is asked of the server, which ranks and words each row from that side's work only.
+    queryKey: ["today", "queue", sideOfChoice(side) ?? "all"],
+    queryFn: () => api.todayQueue(sideOfChoice(side)),
     // The area filter narrows to one area of life when the person picked one that some line is in.
     select: (lines) => {
       const area = chosenArea(lines, picked);
@@ -118,8 +119,9 @@ export function useQueue(side: SideChoice = "all") {
 
 /** How many lines need the person: the queue's (setup gaps aside), the plugins', the stages', the acts' and the accounts that are
  * not being read. Null until the queue has answered, so the
- * menu shows no number rather than a wrong one. */
-export function useTodayCount(side: SideChoice = "all"): number | null {
+ * menu shows no number rather than a wrong one. `decisionsOnly` leaves out the lines that only ask the person to look over
+ * what was done (the review group): What changed counts the decisions that wait, and its own views list what is unchecked. */
+export function useTodayCount(side: SideChoice = "all", decisionsOnly = false): number | null {
   const queue = useQueue(side);
   const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
   const stage = useStageToday();
@@ -128,7 +130,7 @@ export function useTodayCount(side: SideChoice = "all"): number | null {
   const failed = useTodayReadFailures().length > 0;
   const pending = useTodayReadsPending();
   if (!queue.data) return null;
-  const count = queue.data.filter((line) => !isSetupLine(line)).length + (plugins.data?.length ?? 0) + stage.count + outgoing.count + accounts.count;
+  const count = queue.data.filter((line) => !isSetupLine(line) && !(decisionsOnly && line.group === "review")).length + (plugins.data?.length ?? 0) + stage.count + outgoing.count + accounts.count;
   // A read that failed or has not answered counts as nothing known, never as nothing: a zero from reads that could not
   // answer yet is "can't tell", so the empty card waits until every read has answered.
   return count === 0 && (failed || pending) ? null : count;
@@ -136,9 +138,9 @@ export function useTodayCount(side: SideChoice = "all"): number | null {
 
 /** Whether any read Today's count depends on is still loading (no answer yet, and not failed). */
 export function useTodayReadsPending(): boolean {
-  const queue = useQuery({ queryKey: ["today", "queue"], queryFn: api.todayQueue });
+  const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue() });
   const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
-  const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
+  const watch = useAccountHealth();
   const stage = useStageToday();
   const outgoing = useActToday();
   return [queue, plugins, watch, outgoing.read, ...stage.reads].some((read) => read.isPending);
@@ -157,7 +159,7 @@ export interface ReadFailure {
  * what waits to go out, the add-ons' lines, the stages' tasks and the sources. Empty when every one answered. */
 export function useTodayReadFailures(): ReadFailure[] {
   const plugins = useQuery({ queryKey: ["plugin-today"], queryFn: api.pluginToday });
-  const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
+  const watch = useAccountHealth();
   const stage = useStageToday();
   const outgoing = useActToday();
   const found: ReadFailure[] = [];

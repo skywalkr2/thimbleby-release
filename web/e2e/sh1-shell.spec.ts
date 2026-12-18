@@ -12,7 +12,7 @@ const PANEL = { name: "demo/extra", title: "Extra shelf", tab: "work", kind: "de
 /** Every link of the side menu with where it sits. */
 async function places(page: Page): Promise<Record<string, { x: number; y: number }>> {
   return page.locator('nav[aria-label="Views"] a').evaluateAll((links) =>
-    Object.fromEntries(links.map((a) => [a.textContent?.trim() ?? "", { x: Math.round(a.getBoundingClientRect().x), y: Math.round(a.getBoundingClientRect().y) }])),
+    Object.fromEntries(links.map((a) => [(a.textContent?.trim() ?? "").replace(/\d+$/, ""), { x: Math.round(a.getBoundingClientRect().x), y: Math.round(a.getBoundingClientRect().y) }])),
   );
 }
 
@@ -63,8 +63,12 @@ test("a new version served while a review is open shows An update is ready and l
     const body = (await real.json()) as { version: string };
     await route.fulfill({ response: real, json: { ...body, version: `${body.version}-next` } });
   });
+  // The page answers the change by reading the settings again; wait for that read, so a page that never read them fails here
+  // and a page that read them and did not say so fails at the banner.
+  const read = page.waitForResponse((r) => r.url().includes("/api/runtime-config"), LOADED);
   const nudged = await page.request.post("api/restore/dismiss", { headers: { Authorization: "Bearer e2e-token" } });
   expect(nudged.ok()).toBe(true);
+  await read;
   await expect(page.locator("[data-update-ready]")).toHaveCount(1, LOADED);
   await expect(page.locator("[data-update-ready]")).toContainText("An update is ready.");
   // Nothing reloaded: the review is still open with what was typed, and the page is the one that was loaded.

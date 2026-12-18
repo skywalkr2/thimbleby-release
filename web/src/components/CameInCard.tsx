@@ -10,7 +10,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { listOf } from "../lib/packs";
-import { clockDay, clockTime, todayOn, weekday } from "../lib/dates";
+import { clockDay, clockTime, todayOn, wallWhen, weekday } from "../lib/dates";
 import { useSetAside } from "../lib/set-aside";
 import { onAnySide, useSideFilter, useSides } from "../lib/sides";
 import { useSideSlot } from "../lib/marks";
@@ -32,24 +32,76 @@ type T = ReturnType<typeof useWords>["t"];
 
 /** A mailbox's label with the account's address left out ("Your inbox, avery@example.com" is "Your inbox"): the address is on Connections and in the tooltip. */
 
-/** What a check says in a toast: what arrived, then any source that couldn't be read or was already being read. */
-function checkedText(result: S["InboxCheckView"], t: T, tn: ReturnType<typeof useWords>["tn"]): string {
-  const parts = [result.new_items > 0 ? tn("today.arrived.check_new", result.new_items) : t("today.arrived.check_none")];
-  // A source that couldn't be read says why and what to do, not only that it failed.
-  if (result.sources_failed > 0) {
-    const problems = result.problems ?? [];
-    parts.push(...(problems.length > 0 ? problems.map((p) => p.replace(/\.$/, "")) : [tn("today.arrived.check_failed", result.sources_failed)]));
+/** One source a check couldn't read, as a sentence: its kind and label, and why for a failed one; then when it is tried again
+ * and when it was last read, where known. */
+function problemText(p: S["CheckProblem"], t: T): string {
+  const base = p.kind === "failed" ? (p.why ? t("today.arrived.problem.failed", { source: p.source, why: p.why }) : t("today.arrived.problem.failed_plain", { source: p.source })) : t(`today.arrived.problem.${p.kind}`, { source: p.source });
+  const tails = [p.until ? t("today.arrived.problem.next_try", { when: wallWhen(p.until) }) : "", p.last_read ? t("today.arrived.problem.last_read", { when: wallWhen(p.last_read) }) : ""];
+  return [base.replace(/\.$/, ""), ...tails.filter(Boolean)].join(". ");
+}
+
+type Counts = { read: number; failed: number; offline: number; throttled: number; busy: number };
+
+/** What a check says about the sources it did not read: each held source named with why and when (or, with no detail kept,
+ * a count). Busy ones are counted apart. */
+function heldParts(problems: S["CheckProblem"][], c: Counts, t: T, tn: ReturnType<typeof useWords>["tn"]): string[] {
+  const parts: string[] = [];
+  if (problems.length > 0) parts.push(...problems.map((p) => problemText(p, t)));
+  else {
+    if (c.failed > 0) parts.push(tn("today.arrived.check_failed", c.failed));
+    if (c.offline > 0) parts.push(tn("today.arrived.check_offline", c.offline));
+    if (c.throttled > 0) parts.push(tn("today.arrived.check_throttled", c.throttled));
   }
-  if (result.sources_busy > 0) parts.push(tn("today.arrived.check_busy", result.sources_busy));
+  if (c.busy > 0) parts.push(tn("today.arrived.check_busy", c.busy));
+  return parts;
+}
+
+/** The opening of a check's result: the counts of what arrived; "Nothing new" only when a source was read; and, when no source
+ * was read and some were held, that nothing could be checked, never an all-clear. */
+function leadParts(c: Counts, arrived: string[], t: T): string[] {
+  const held = c.failed + c.offline + c.throttled > 0;
+  const noneRead = c.read === 0 && (held || c.busy > 0);
+  if (arrived.length > 0) return arrived;
+  if (!noneRead) return [t("today.arrived.check_none")];
+  return held ? [t("today.arrived.check_cant")] : [];
+}
+
+/** What a check says in a toast: what arrived, then any source that couldn't be read or was already being read. Older
+ * mail a first read found is said apart, never as new. */
+export function checkedText(result: S["InboxCheckView"], t: T, tn: ReturnType<typeof useWords>["tn"]): string {
+  const counts = { read: result.sources_read, failed: result.sources_failed, offline: result.sources_offline, throttled: result.sources_throttled, busy: result.sources_busy };
+  const parts = leadParts(counts, result.new_items > 0 ? [tn("today.arrived.check_new", result.new_items)] : [], t);
+  if (result.older_found > 0) parts.push(tn("today.arrived.last.older", result.older_found));
+  parts.push(...heldParts(result.problems ?? [], counts, t, tn));
   return parts.join(". ") + (parts.length > 1 ? "." : "");
 }
 
+/** The kept result of the last check: when it ran and what it found, so it stays after the toast has gone. Found mail
+ * that is still waiting for the assistant says so; finding it is never shown as the reading being done. A source that
+ * couldn't be checked is named, never covered by "Nothing new". */
+export function LastCheckLine(props: { check: S["LastCheckView"]; stillReading: boolean }) {
+  const { t, tn } = useWords();
+  const c = props.check;
+  const found = leadParts(c, c.new > 0 ? [tn("today.arrived.last.new", c.new)] : [], t);
+  if (c.changed > 0) found.push(tn("today.arrived.last.changed", c.changed));
+  if (c.removed > 0) found.push(tn("today.arrived.last.removed", c.removed));
+  if (c.older_found > 0) found.push(tn("today.arrived.last.older", c.older_found));
+  const held = heldParts(c.problems ?? [], c, t, tn).map((p) => ` ${p.replace(/\.$/, "")}.`).join("");
+  return (
+    <p className="tb-meta" data-last-check="">
+      {t("today.arrived.last.when", { when: wallWhen(c.at) })}: {found.join(", ")}.{held}
+      {props.stillReading && <> {t("today.arrived.last.reading")}</>}
+    </p>
+  );
+}
+
 /** The button that reads every source now and shows what arrived; it never replaces the sources' own schedule. */
-function CheckNow(props: { quiet?: boolean }) {
+function CheckNow(props: { quiet?: boolean; checking: boolean; setChecking: (on: boolean) => void }) {
   const { t, tn } = useWords();
   const act = useAct();
   const client = useQueryClient();
-  const [checking, setChecking] = useState(false);
+  const { checking, setChecking } = props;
+  const pressed = useRef(false);
   const button = useRef<HTMLButtonElement>(null);
   const keepFocus = useRef(false);
   // A button that turns off while it works loses the keyboard's place; put it back once it is on again.
@@ -60,6 +112,9 @@ function CheckNow(props: { quiet?: boolean }) {
     }
   }, [checking]);
   const run = async () => {
+    // A second press while a check runs does nothing (the state turns the button off a moment after the press).
+    if (pressed.current) return;
+    pressed.current = true;
     keepFocus.current = document.activeElement === button.current;
     setChecking(true);
     await act(
@@ -75,6 +130,9 @@ function CheckNow(props: { quiet?: boolean }) {
       },
       (result) => ({ message: checkedText(result, t, tn) }),
     );
+    // The kept result and the reading's progress are the snapshot's: ask for it again.
+    void client.invalidateQueries({ queryKey: ["today", "acquisition"] });
+    pressed.current = false;
     setChecking(false);
   };
   return (
@@ -104,7 +162,14 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
   const sourceState = useSourceState(onAddSource, t("today.arrived.connect"), "mail");
   const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
   const arrived = useQuery({ queryKey: ["today", "arrived"], queryFn: api.arrived });
-  const handled = useQuery({ queryKey: ["handled", "counts"], queryFn: api.handledCounts });
+  const handled = useQuery({ queryKey: ["handled", "counts"], queryFn: () => api.handledCounts() });
+  const acquisition = useQuery({ queryKey: ["today", "acquisition"], queryFn: api.acquisition });
+  const [checking, setChecking] = useState(false);
+  // Sources the snapshot says can't be read (or haven't been for a long while): a quiet list is told apart from an unread one.
+  const unreadable = (acquisition.data?.sources ?? []).filter((p) => ["failed", "offline", "throttled", "stale"].includes(p.read_state));
+  const unreadableText = unreadable.map((p) => t(`today.arrived.unreadable.${p.read_state}`, { source: p.label, when: p.last_read_at ? wallWhen(p.last_read_at) : "" })).join(" ");
+  // Mail the last check found that is still waiting for the assistant: found is not read.
+  const stillReading = !!acquisition.data && (acquisition.data.new_mail.waiting + acquisition.data.first_window.waiting + acquisition.data.history.counts.waiting > 0);
   const handledToday = handled.data?.today ?? 0;
   const now = useNow();
   const today = todayOn(now);
@@ -137,7 +202,7 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
   const settled = !arrived.isPending && !watch.isPending;
   // A source that reads mail is connected: the card is there to read it now, even when nothing came in.
   const connected = !!watch.data && watch.data.some((s) => s.enabled && (s.reads ?? ["mail"]).includes("mail"));
-  const drawn = arrived.isError || items.length > 0 || sourceState.problems.length > 0 || !!sourceState.button || connected || handledToday > 0;
+  const drawn = arrived.isError || items.length > 0 || sourceState.problems.length > 0 || unreadable.length > 0 || !!sourceState.button || connected || handledToday > 0;
 
   const card = (
     <>
@@ -151,12 +216,12 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
         arrived.data
           ? items.length > 0
             ? String(items.length)
-            : sourceState.problems.length > 0
+            : sourceState.problems.length > 0 || unreadable.length > 0
               ? t("today.rail.not_read")
               : t("today.rail.nothing")
           : ""
       }
-      action={watch.data && anyReading(watch.data) ? <CheckNow quiet /> : undefined}
+      action={watch.data && anyReading(watch.data) ? <CheckNow quiet checking={checking} setChecking={setChecking} /> : undefined}
       footer={
         handledToday > 0 ? (
           <a href={viewHref("work/handled")} data-handled-today="">
@@ -173,12 +238,21 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
           </Button>
         </p>
       )}
+      {checking && (
+        <p className="tb-meta" role="status" data-checking="">
+          {t("today.arrived.checking_status")}
+        </p>
+      )}
       {arrived.isPending ? (
         <Skeleton />
       ) : arrived.isError ? (
         <Failed text={t("today.arrived.load_failed")} retry={() => void arrived.refetch()} />
       ) : items.length === 0 ? (
-        sourceState.problems.length > 0 ? (
+        unreadable.length > 0 ? (
+          <Empty inline text={unreadableText}>
+            <SourceProblems problems={sourceState.problems} />
+          </Empty>
+        ) : sourceState.problems.length > 0 ? (
           <Empty inline text={t("today.arrived.not_read")}>
             <SourceProblems problems={sourceState.problems} />
           </Empty>
@@ -255,6 +329,7 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
           )}
         </ul>
       )}
+      {acquisition.data?.last_check && <LastCheckLine check={acquisition.data.last_check} stillReading={stillReading} />}
     </RailPanel>
     </>
   );

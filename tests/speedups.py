@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import typing
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -106,7 +107,11 @@ def _share_route_validators() -> None:
 def _copy_prepared_workspaces() -> None:
     """A workspace made from a template is the same every time: config and data copied, then the data loaded and
     written back. The first one for a template (and git setting) is made for real; later ones are copies of its folder.
-    The template's files are part of the key, so a test that changes the template gets a new one."""
+    The template's files are part of the key, so a test that changes the template gets a new one. So is the minute it
+    is made in: loading stamps every record's ledger entry with the time, which decides when each was made, so a test
+    that moves the date (or runs later) gets a workspace stamped at its own time, never a copy from another clock. A
+    copy is used only when its making is not later than the clock that asks, so nothing in it is stamped after now
+    (a clock frozen earlier in the same minute gets one made afresh)."""
     import engine.workspace as module
 
     # Git may run its upkeep in the background after a commit, changing files under .git while a prepared folder is
@@ -133,7 +138,17 @@ def _copy_prepared_workspaces() -> None:
         )
 
     def init_workspace(
-        path, *, template=None, git=True, you=None, name=None, assistant=None, history=False, personal=True, addons=()
+        path,
+        *,
+        template=None,
+        git=True,
+        you=None,
+        name=None,
+        assistant=None,
+        history=False,
+        personal=True,
+        addons=(),
+        leave_out_unloaded=False,
     ):
         if template is None or you or name or assistant:
             return original(
@@ -146,17 +161,29 @@ def _copy_prepared_workspaces() -> None:
                 history=history,
                 personal=personal,
                 addons=addons,
+                leave_out_unloaded=leave_out_unloaded,
             )
         root = Path(path).expanduser().resolve()
         if root.exists() and any(root.iterdir()):
-            return original(path, template=template, git=git, history=history)
-        key = (Path(template).resolve(), git, history, template_files(Path(template)))
-        if key not in prepared:
-            prepared[key] = original(
-                Path(scratch.name) / f"ws{len(prepared)}", template=template, git=git, history=history
-            ).root
+            return original(path, template=template, git=git, history=history, leave_out_unloaded=leave_out_unloaded)
+        now = datetime.now(UTC)
+        minute = now.replace(second=0, microsecond=0)
+        key = (Path(template).resolve(), git, history, leave_out_unloaded, template_files(Path(template)), minute)
+        if key not in prepared or prepared[key][1] > now:
+            prepared[key] = (
+                original(
+                    Path(tempfile.mkdtemp(dir=scratch.name)) / "ws",  # its own folder, even after one that failed
+                    template=template,
+                    git=git,
+                    history=history,
+                    leave_out_unloaded=leave_out_unloaded,
+                ).root,
+                now,
+            )
         root.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(prepared[key], root, dirs_exist_ok=True, symlinks=True, ignore=shutil.ignore_patterns("*.lock"))
+        shutil.copytree(
+            prepared[key][0], root, dirs_exist_ok=True, symlinks=True, ignore=shutil.ignore_patterns("*.lock")
+        )
         return module.Workspace(root)
 
     module.init_workspace = init_workspace

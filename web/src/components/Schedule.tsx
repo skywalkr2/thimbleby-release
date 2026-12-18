@@ -7,7 +7,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type TouchEvent } from "react";
 import { ApiError, api, type S } from "../lib/api";
-import { calendarNames, withoutAddress, clashesOf, clashPhrase, minutesOf, moveBy, rangeOf, rememberView, SHORT, startOfWeek, storedView, VIEWS, type CalendarView } from "../lib/calendar";
+import { calendarNames, withoutAddress, clashesOf, clashPhrase, minutesOf, moveBy, rangeOf, rememberView, SHORT, startOfWeek, storedView, VIEWS, weekdayIndex, type CalendarView } from "../lib/calendar";
 import { RANGE_DAYS, RANGES, rememberRange, storedRange, type TimelineRange } from "../lib/timeline";
 import { addDays, fullDay, shortDay, shortRange, todayOn, monthDayLong, monthYear, weekday, weekdayLong } from "../lib/dates";
 import { typing } from "../lib/keys";
@@ -355,7 +355,9 @@ export function Schedule() {
       : view === "month"
         ? monthYear(date)
         : rangeText(range.shown[0], range.shown[range.shown.length - 1]);
-  const viewNames: Record<CalendarView, string> = { day: t("schedule.view.day"), work_week: t("schedule.view.work_week"), week: t("schedule.view.week"), month: t("schedule.view.month"), timeline: t("schedule.view.timeline") };
+  // The work week holds the whole week when today is a day off, and its name says so.
+  const workWeekWhole = view === "work_week" && range.shown.some((d) => !means.work_days.includes(weekdayIndex(d)));
+  const viewNames: Record<CalendarView, string> = { day: t("schedule.view.day"), work_week: t(workWeekWhole ? "schedule.view.work_week.whole" : "schedule.view.work_week"), week: t("schedule.view.week"), month: t("schedule.view.month"), timeline: t("schedule.view.timeline") };
   const rangeOptions = RANGES.map((r) => ({ value: r, label: t(`schedule.timeline.range.${r}`) }));
   const needDate = (needs.data?.actions ?? []).filter((a) => a.needs_date && onSide(a.side, filter.picked, a.views, !!a.project_name));
   const options = VIEWS.filter(fits).map((v) => ({ value: v, label: viewNames[v] }));
@@ -430,7 +432,7 @@ export function Schedule() {
         </div>
       </div>
       {/* The assistant's reading of this week sits at the top of the week's views (this week only: it reads no other). */}
-      {(view === "week" || view === "work_week") && anchor === null && <WeekAhead />}
+      {(view === "week" || view === "work_week") && anchor === null && <WeekAhead entries={new Set(days.flatMap((d) => [...d.all_day, ...d.timed]).map((e) => `${e.kind}|${e.snapshot}`)).size} />}
       <ListDetail
         title={found ? entryTitle(found.entry, t) : grouped ? t(grouped.allDay ? "schedule.group.all_all_day" : "schedule.group.all", { n: grouped.keys.length, time: grouped.time, date: grouped.allDay ? shortDay(grouped.date) : "" }) : ""}
         onClose={close}

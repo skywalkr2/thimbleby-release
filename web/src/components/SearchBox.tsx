@@ -3,7 +3,7 @@
 // the same words, and nothing is sent until the person chooses it. The results drop down from the field.
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, type S } from "../lib/api";
 import { plain } from "../lib/read";
 import { useStableJustMe } from "../lib/sides";
 import { useWords } from "../lib/wording";
@@ -21,7 +21,10 @@ const KIND_ICON: Record<string, IconName> = { person: "users", project: "grid", 
 
 export function SearchBox(props: {
   onOpenRecord: (kind: string, id: string) => void;
-  onAsk: (question: string) => void;
+  /** Opens Ask on the words, with the record the person was looking at, if any, so Ask can say where it came from. */
+  onAsk: (question: string, from?: S["RecordRef"] | null) => void;
+  /** The record page the field is on, which an Ask started here names as where it was opened from. */
+  from?: S["RecordRef"] | null;
   /** Where the results open: below the field (the header) or above it (the bar at the bottom). */
   opens?: "down" | "up";
   autoFocus?: boolean;
@@ -65,9 +68,10 @@ export function SearchBox(props: {
   };
   const ask = () => {
     done();
-    props.onAsk(words);
+    if (props.from) props.onAsk(words, props.from);
+    else props.onAsk(words);
   };
-  // Arrow keys move between the rows from the field and from row to row; Enter in the field opens the first row, or asks when there is none.
+  // Arrow keys move between the rows from the field and from row to row; Enter in the field opens the first row; with no row (still looking, or nothing found) it does nothing, and asking stays its own row.
   const move = (from: Element | null, step: 1 | -1) => {
     const all = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
     const at = from ? all.indexOf(from as HTMLButtonElement) : -1;
@@ -112,7 +116,6 @@ export function SearchBox(props: {
           e.preventDefault();
           const first = rows[0];
           if (first) pick(first.kind, first.id);
-          else ask();
         }}
       />
       {open && words && <div className={styles.scrim} aria-hidden="true" />}
@@ -125,6 +128,7 @@ export function SearchBox(props: {
               {tn("search.count", rows.length)}
             </p>
           )}
+          {words && !found.isError && !found.isFetching && <p className="hint">{t("search.covers")}</p>}
           {/* One list: the results, and the question to ask last. The question stays at the foot of the panel while the results scroll, so
               the one paid choice is always in reach. */}
           <RowList aria-label={t("search.results")} detail className={styles.results}>

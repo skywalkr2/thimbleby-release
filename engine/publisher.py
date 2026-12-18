@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from engine import acts, outward
+from engine import act_sides, acts, outward
 from engine.applier import apply_for_publisher
 from engine.channels import ChannelFailed, ChannelNotSent, ChannelSent, ChannelUndone, ChannelUnknown, call_channel
 from engine.config import Config
@@ -155,6 +155,9 @@ class Publisher:
         if now_print != covered["fingerprint"]:
             self._stale(act_id, acts.what_changed(covered["covers"], now_parts))
             return SendResult(act_id, "stale")
+        # The sides the act uses are checked again before anything is called: each added side must still be allowed.
+        if (why := act_sides.problem(view, self.cfg, data, now_parts)) is not None:
+            raise StoreError(why)
         # What goes out is fixed here, right after the yes was checked, and nothing resolves a recipient again: a change
         # landing before the claim fails `act.sending`'s own check of the fingerprint, and one landing after it never
         # reaches the channel.
@@ -289,16 +292,28 @@ class Publisher:
         """Ask each channel what happened to every act left `sending`, and mark an approved act stale when what its
         yes covered changed (a restart that re-resolved an address, a template updated since). Called at start. An act
         is never sent again here."""
-        settled = self._settle_attempts()
+        return [*self._settle_attempts(), *self.stale_check()]
+
+    def stale_check(self) -> list[SendResult]:
+        """Mark every approved act stale whose yes no longer covers it (an address that moved, a template updated).
+        Read before an act is shown, so the screen never offers a yes that was given on something else."""
+        marked: list[SendResult] = []
         for found in self.store.read().list("act"):
             if found.data["status"] != "approved" or found.data["approved"] is None:
                 continue
             view = self.store.read()
             now_print, now_parts = acts.current_fingerprint(view, self.store.plugins, found.data)
             if now_print != found.data["approved"]["fingerprint"]:
-                self._stale(found.id, acts.what_changed(found.data["approved"]["covers"], now_parts))
-                settled.append(SendResult(found.id, "stale"))
-        return settled
+                try:
+                    self._stale(found.id, acts.what_changed(found.data["approved"]["covers"], now_parts))
+                except StoreError:
+                    # Another read (or a send) changed the act first: when it is no longer approved there is nothing
+                    # left to mark, and a read never fails over it. Any other refusal is raised.
+                    if self._status(found.id) == "approved":
+                        raise
+                    continue
+                marked.append(SendResult(found.id, "stale"))
+        return marked
 
     def _settle(self, act_id: str, data: dict[str, Any]) -> SendResult:
         key = data["attempt_key"]

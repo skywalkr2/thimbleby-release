@@ -10,6 +10,7 @@ item, the one-instance lock and the folder."""
 from __future__ import annotations
 
 import contextlib
+import datetime
 import os
 import platform
 import sys
@@ -20,7 +21,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from engine import gc_policy
 from engine.app_dirs import app_dirs
+from engine.config import current as config_current
 from engine.legacy_names import app_name, workspace_from_env
 
 #: The folder inside the app's data folder that holds the workspace.
@@ -60,8 +63,6 @@ def _first_workspace(root: Path, shell: Any) -> bool:
     use it:
     "Use it" brings in a copy and leaves the original as it was, "Start fresh" leaves it alone. False when the person
     quit instead of answering (nothing is made)."""
-    import datetime
-
     from engine import earlier_workspace
     from engine.legacy_names import db_file
     from engine.workspace import init_workspace
@@ -78,6 +79,35 @@ def _first_workspace(root: Path, shell: Any) -> bool:
             earlier_workspace.bring_in(found.path, root)
             return True
     init_workspace(root, addons=INSTALLED_APP_ADDONS)
+    return True
+
+
+def _recover(root: Path, shell: Any) -> bool | None:
+    """A folder with no settings that already holds files: refused when anything in it isn't the app's own; otherwise
+    set aside whole (never deleted) so a fresh workspace can be made. When its database holds records the person
+    chooses: "Use it" brings them into the fresh workspace (true: the workspace is made), "Start fresh" leaves them set
+    aside (false: the caller makes one), and quitting changes nothing (none)."""
+    from engine import launcher, startup_recovery
+    from engine.workspace import WorkspaceError, init_workspace
+
+    found = startup_recovery.leftovers(root)
+    if found is None:
+        raise WorkspaceError(f"{root} already holds other files, so a workspace can't be made there.")
+    use = False
+    if found.records and hasattr(shell, "ask_earlier"):
+        from engine.legacy_names import db_file
+
+        used = datetime.datetime.fromtimestamp(db_file(root).stat().st_mtime)
+        answer = shell.ask_earlier(_shown_path(root), found.sides, found.todos, found.people, f"{used:%b} {used.day}")
+        if answer is None:
+            return None
+        use = bool(answer)
+    aside = startup_recovery.set_aside(root)
+    launcher.note(f"start: a folder with no settings was set aside at {aside} (records: {found.records})")
+    if not use:
+        return False
+    init_workspace(root, addons=INSTALLED_APP_ADDONS)
+    startup_recovery.bring_records(aside, root)
     return True
 
 
@@ -144,8 +174,12 @@ def start(
     shell.show_starting()
     if not (root / "config").is_dir():
         if root.exists() and any(p for p in root.iterdir() if p.name != folder.name):
-            raise WorkspaceError(f"{root} already holds other files, so a workspace can't be made there.")
-        if not _first_workspace(root, shell):
+            recovered = _recover(root, shell)
+            if recovered is None:
+                return
+            if not recovered and not _first_workspace(root, shell):
+                return
+        elif not _first_workspace(root, shell):
             return
     ws = resolve(root)
     _swap_staged(ws)
@@ -226,6 +260,8 @@ def start(
         app, _ = cli.make_app(
             ws, fresh, token, opened, on_restart=ask_restart, on_erased=finished.set, on_update=ask_update
         )
+        config_current.warm(ws.config_dir)
+        gc_policy.settle()
         return app
 
     shell.step(1)

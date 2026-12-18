@@ -38,9 +38,17 @@ def person(role: str) -> dict:
     return next(p for p in fixture_records(DEMO_B, "person") if p.get("role") == role)
 
 
+def _no_near_duplicate_return(ws) -> None:
+    """These cases add a to-do whose words match an open one in the fixtures; the near-duplicate return (S-1040) is
+    tested in tests/test_replays_intake_1209.py, so here it only warns and each case counts its own runs."""
+    checks = ws.root / "config" / "checks.yaml"
+    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+
+
 @pytest.fixture
 def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    _no_near_duplicate_return(ws)
     cfg = ws.config(env={})
     store = Store(ws.db_path)
     yield ws, cfg, store
@@ -578,6 +586,7 @@ def test_the_learning_proposal_applies_on_a_command_line_agent_account(env, tmp_
     settings["providers"] = {
         "agent": {
             "adapter": "cli-agent",
+            "flat_rate": True,
             "models": {"default": "agent-model"},
             "allowed_data": ["open", "internal", "restricted"],
             "timeout_seconds": 10,

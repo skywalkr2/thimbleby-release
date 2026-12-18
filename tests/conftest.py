@@ -12,21 +12,31 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests import speedups
+# Records the store shares between callers refuse every change in a test run, so a caller that writes to one fails.
+os.environ.setdefault("THIMBLEBY_FREEZE_SHARED", "1")
+
+from tests import speedups  # noqa: E402
 
 # Faster parsing, plugin lookup, route validators and prepared workspaces; before the product's modules are imported.
 speedups.install()
 
 # CI's later-clock job: TEST_CLOCK_DAYS_AHEAD moves the date every test process sees that many days on, still ticking,
-# so a test that mixes a fixed date with the real one fails now rather than on that day. Only the date moves: the
-# clocks that time waits stay real, and programs a test starts see the real date.
-if os.environ.get("TEST_CLOCK_DAYS_AHEAD"):
+# so a test that mixes a fixed date with the real one fails now rather than on that day. TEST_CLOCK_AT starts every test
+# process at one moment instead (an ISO moment in UTC, such as 2026-12-11T01:30:00Z), still ticking, so a run across
+# midnight UTC can be made on purpose; it wins when both are set. Only the date moves: the clocks
+# that time waits stay real, and programs a test starts see the real date.
+if os.environ.get("TEST_CLOCK_AT") or os.environ.get("TEST_CLOCK_DAYS_AHEAD"):
     from datetime import UTC, datetime, timedelta
 
     import time_machine
 
-    _days = int(os.environ["TEST_CLOCK_DAYS_AHEAD"])
-    time_machine.travel(datetime.now(UTC) + timedelta(days=_days), tick=True).start()
+    if os.environ.get("TEST_CLOCK_AT"):
+        _moment = datetime.fromisoformat(os.environ["TEST_CLOCK_AT"].replace("Z", "+00:00"))
+        if _moment.tzinfo is None:
+            _moment = _moment.replace(tzinfo=UTC)
+    else:
+        _moment = datetime.now(UTC) + timedelta(days=int(os.environ["TEST_CLOCK_DAYS_AHEAD"]))
+    time_machine.travel(_moment, tick=True).start()
 
 import api.app as _api_app  # noqa: E402
 
@@ -122,6 +132,71 @@ def workspace(tmp_path: Path, demo: Path) -> Workspace:
     ws = init_workspace(tmp_path / "ws", template=demo)
     without_first_go(ws.config_dir)
     return ws
+
+
+# ---- no test reaches the developer's own home, app data or workspace ---------------------------------------------
+
+REAL_HOME = Path.home()
+#: Where a person's own marker of the workspace started last is kept: no test may change it.
+_REAL_LAST_WORKSPACE = REAL_HOME / ".thimbleby" / "last-workspace"
+#: Settings a deployment gives through the environment, and the places that name a workspace: none reaches a test.
+_DEPLOYMENT_PREFIXES = ("THIMBLEBY__", "COCKPIT__")
+_DEPLOYMENT_NAMES = ("THIMBLEBY_WORKSPACE", "COCKPIT_WORKSPACE", "THIMBLEBY_PACKAGES", "COCKPIT_PACKAGES")
+_PLACES = (
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_BIN_HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+)
+#: Caches the tools a test starts keep in the real home; they are kept where they are so nothing is downloaded again.
+_KEPT_CACHES = {
+    "UV_CACHE_DIR": REAL_HOME / ".cache" / "uv",
+    "npm_config_cache": REAL_HOME / ".npm",
+    "PLAYWRIGHT_BROWSERS_PATH": REAL_HOME / ".cache" / "ms-playwright",
+}
+
+
+def _stamp(path: Path) -> tuple[bool, int]:
+    try:
+        return True, path.stat().st_mtime_ns
+    except OSError:
+        return False, 0
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Every test has its own home folder and app-data places, and none of the deployment's settings or workspace
+    names: the workspace started last, the add-ons folder and the settings a person's own computer holds never reach a
+    test, and a test never changes them. A test that wants a home makes its own (`monkeypatch.setenv("HOME", ...)`)."""
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in _PLACES:
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.startswith(_DEPLOYMENT_PREFIXES) or n in _DEPLOYMENT_NAMES]:
+        monkeypatch.delenv(name, raising=False)
+    for name, kept in _KEPT_CACHES.items():
+        if name not in os.environ:
+            monkeypatch.setenv(name, str(kept))
+    # What git reads from the home folder: an identity of its own, so a commit never depends on the developer's.
+    (home / ".gitconfig").write_text(
+        "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    before = _stamp(_REAL_LAST_WORKSPACE)
+    yield home
+    assert _stamp(_REAL_LAST_WORKSPACE) == before, "a test changed the real last-workspace marker in the home folder"
+
+
+@pytest.fixture(autouse=True)
+def _no_packet_helpers(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker builds packets in the app, so a test starts no helper process. A test module that is about the helpers
+    sets `WITH_HELPERS = True`."""
+    if not getattr(request.module, "WITH_HELPERS", False):
+        monkeypatch.setattr("engine.worker.Worker.packet_pool", lambda self: None)
 
 
 @pytest.fixture(autouse=True)
@@ -273,7 +348,7 @@ def first_window_held(monkeypatch):
     (connecting a source is the go for its first window, so nothing else holds it)."""
     from engine import source_intake
 
-    def held(ws, store, cfg, source, now, router=None, back_to=None):
+    def held(ws, store, cfg, source, now, router=None, back_to=None, from_now=False):
         return source_intake._take(
             ws, store, cfg, source, now, router, source_intake._onboarding_accept(store, source, now, back_to)
         )

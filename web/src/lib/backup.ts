@@ -19,6 +19,9 @@ function copyAge(b: S["BackupStatus"]): number | null {
 /** The backup in one phrase: what it protects (this computer only, or the folder's name), then how it stands; a failed or old
  * copy says so instead. */
 export function backupText(b: S["BackupStatus"], t: T): string {
+  // A key made at setup that waits to be saved: the one thing to say, whatever else the last try found.
+  if (b.place_asked) return t("backup.place_asked");
+  if (b.key_pending) return t("backup.key_pending");
   const age = backupAge({ age_hours: copyAge(b) }, t);
   const where = b.configured ? t("backup.folder", { folder: folderName(b.folder) }) : t("backup.local_only");
   let text: string;
@@ -33,13 +36,16 @@ export function backupText(b: S["BackupStatus"], t: T): string {
   } else {
     text = age === null ? where : `${where} · ${t("backup.ok", { age })}`;
   }
-  return b.encrypted ? `${text} · ${t("backup.encrypted")}` : text;
+  // Copies off this computer say whether they are locked, so a copy with no key is never taken for a protected one.
+  return b.encrypted ? `${text} · ${t("backup.encrypted")}` : b.configured && b.problem !== "folder_missing" ? `${text} · ${t("backup.not_locked")}` : text;
 }
 
-export type BackupState = "unset" | "never" | "failed" | "overdue" | "smaller" | "folder_missing" | "ok";
+export type BackupState = "unset" | "place_asked" | "key_pending" | "never" | "failed" | "overdue" | "smaller" | "folder_missing" | "ok";
 
 /** The backup's one state ("unset" is the quiet one: copies kept on this computer only), named the same in the header chip, Today's line and the popover. */
 export function backupState(b: S["BackupStatus"]): BackupState {
+  if (b.place_asked) return "place_asked";
+  if (b.key_pending) return "key_pending";
   if (b.problem === "folder_missing") return "folder_missing";
   if (!b.configured) return b.needs_attention ? (b.problem === "never" ? "never" : b.last_error ? "failed" : "overdue") : "unset";
   if (b.age_hours === null) return b.last_error ? "failed" : "never";
@@ -55,6 +61,7 @@ export function backupWord(state: BackupState | string, t: T): string {
 /** How the backup stands, for the state mark: a danger when the last try failed, a warning when one is due, fine when it is
  * recent, and quiet when none is set up. */
 export function backupTone(b: S["BackupStatus"]): "ok" | "warn" | "danger" | "neutral" {
+  if (b.key_pending || b.place_asked) return "warn";
   if (!b.configured && !b.needs_attention) return "neutral";
   if (b.problem === "folder_missing") return "warn";
   if (b.last_error) return "danger";

@@ -5,6 +5,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { problemText } from "../lib/problem";
+import { accountName, accountPriceWords } from "../lib/ai-accounts";
+import { AccountRates } from "./AccountRates";
+import { useMoney } from "../lib/money";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -17,6 +20,11 @@ export function ReginaldOn(props: { hideWhenOn?: boolean } = {}) {
   const client = useQueryClient();
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
   const cost = useSortingCostWords();
+  const money = useMoney();
+  const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts });
+  const endpoints = useQuery({ queryKey: ["ai-endpoints"], queryFn: api.endpoints });
+  // What the account that does the work costs, from its own price sources: never implied by its check passing.
+  const working = (accounts.data ?? []).filter((a) => a.used_for.length > 0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   if (!setup.data) return null;
@@ -43,6 +51,9 @@ export function ReginaldOn(props: { hideWhenOn?: boolean } = {}) {
         </p>
       ) : (
         <>
+          <p className="what" data-account-step="saved_off">
+            <Icon name="check" size={16} /> {t("reginald_on.saved_off")}
+          </p>
           {/* It reads mail and calendar only once one is connected; before that it says what happens when one is. */}
           <p>{t(setup.data.steps.some((s) => s.id === "mail" && s.done) ? "reginald_on.what" : "reginald_on.what_later")}</p>
           {cost && (
@@ -50,6 +61,14 @@ export function ReginaldOn(props: { hideWhenOn?: boolean } = {}) {
               {cost}
             </p>
           )}
+          {working.map((a) => (
+            <div key={a.name}>
+              <p className="hint" data-account-price={a.price?.kind ?? ""}>
+                {t("reginald_on.price", { account: accountName(a, endpoints.data?.find((e) => e.id === a.kind), t), price: accountPriceWords(a.price, t, money) })}
+              </p>
+              <AccountRates price={a.price} />
+            </div>
+          ))}
           <p className="hint">{t("reginald_on.nothing")}</p>
           <div>
             <Button variant="primary" loading={busy} onClick={() => void turnOn()}>

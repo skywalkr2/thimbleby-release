@@ -51,3 +51,14 @@ def test_a_choice_card_says_what_it_is_in_two_lines():
         if e["id"] not in open_ended and len(e.get("summary") or e.get("note") or "") > 100
     }
     assert too_long == {}
+
+
+def test_a_command_line_agent_account_starts_with_a_limit_that_fits_its_start_up():
+    from engine.config.schema import ProviderSettings
+
+    agents = [e for e in CATALOG["endpoints"] if e.get("adapter") == "cli-agent" and e.get("program")]
+    assert len(agents) == 4, [e["id"] for e in agents]
+    for entry in agents:
+        settings = entry["settings"]
+        assert settings["timeout_seconds"] == 240, entry["id"]
+        assert ProviderSettings.model_validate({"adapter": "cli-agent", **settings}).timeout_seconds == 240

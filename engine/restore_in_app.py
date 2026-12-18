@@ -74,6 +74,8 @@ class Pending:
     kind: str
     records: int
     ledger: int
+    #: Said when the copy couldn't be checked for completeness (made before copies listed their files).
+    note: str = ""
 
 
 def _stamp(now: datetime) -> str:
@@ -100,7 +102,7 @@ def pending(ws: Workspace) -> Pending | None:
 def _read_ready(path: Path) -> Pending | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return Pending(**{k: data[k] for k in Pending.__dataclass_fields__})
+        return Pending(**{k: data[k] for k in Pending.__dataclass_fields__ if k in data})
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -128,7 +130,15 @@ def stage(
         if ready.exists():
             shutil.rmtree(ready)
         os.replace(staging, ready)
-        found = Pending(str(source), made_at, now.astimezone(UTC).isoformat(), kind, restored.records, restored.ledger)
+        found = Pending(
+            str(source),
+            made_at,
+            now.astimezone(UTC).isoformat(),
+            kind,
+            restored.records,
+            restored.ledger,
+            restored.note,
+        )
         write_whole(ready / READY, json.dumps(asdict(found), indent=2) + "\n")
     except RestoreError:
         shutil.rmtree(staging, ignore_errors=True)

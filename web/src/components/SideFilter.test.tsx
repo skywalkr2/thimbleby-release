@@ -74,6 +74,7 @@ function showToday(lines: Line[], extra: Routes = {}) {
     "GET projects": () => [],
     "GET status": () => statusFixture({ can_restart: true }, { assistant: { last_run_at: "2026-10-20T08:00:00Z" } }),
     "GET runtime-config": () => ({ instance: null }),
+    "GET views": () => [],
     ...extra,
   });
   return renderApp(
@@ -231,10 +232,23 @@ const sections: S["FollowupSection"][] = [
     person: "PER-2",
     name: "Robin Sample",
     is_pm: false,
+    side: PERSONAL_ID,
+    side_name: "Personal",
     questions: [question("Q-3", "Is the index final?", PERSONAL_ID)],
+    actions: [],
+    message: "Hi Robin,\n\nIs the index final?",
+    to_send: 1,
+  },
+  {
+    person: "PER-2",
+    name: "Robin Sample",
+    is_pm: false,
+    side: BUSINESS_ID,
+    side_name: BUSINESS,
+    questions: [],
     actions: [action("ACT-1", "Send the invoice", BUSINESS_ID)],
-    message: "Hi Robin,\n\nIs the index final?\n\nAction items with you:\n- Send the invoice",
-    to_send: 2,
+    message: "Hi Robin,\n\nAction items with you:\n- Send the invoice",
+    to_send: 1,
   },
   {
     person: "PER-3",
@@ -252,32 +266,36 @@ function showFollowUps(extra: Routes = hasBusiness) {
   return renderApp(<FollowUps />);
 }
 
-test("Follow-ups has the same filter: the person's own rows go by side, and someone's message stays whole while any of it shows", async () => {
+test("Follow-ups has the same filter: the person's own rows go by side, and someone's message is only the side that shows", async () => {
   const user = userEvent.setup();
   showFollowUps();
   await screen.findByRole("radiogroup", { name: "Show" });
   expect(await screen.findByText("Dana Sample")).toBeInTheDocument();
+  // Under All, the same person has one section per side, side by side in the list.
+  expect(screen.getAllByRole("listitem", { name: "Robin Sample" })).toHaveLength(2);
   await user.click(screen.getByRole("radio", { name: /^Personal(,|$)/ }));
   await waitFor(() => expect(screen.queryByText("Dana Sample")).toBeNull());
-  expect(screen.getAllByText("Robin Sample")[0]).toBeInTheDocument();
-  // The person's own to-dos are one line that says how many there are on this side and opens To-dos; they are not listed here.
-  const own = () => within(screen.getByRole("link", { name: "Your own to-dos" }).closest("[data-own-todos]") as HTMLElement);
-  expect(own().getByRole("link", { name: "Your own to-dos" })).toBeInTheDocument();
-  expect(own().getByText("1 decision")).toBeInTheDocument();
-  expect(screen.queryByText("Pick the family photo")).toBeNull();
-  expect(screen.queryByText("Approve the invoice run")).toBeNull();
-  // Robin's one message still covers both of the rows it was made from.
+  // The message, Copy and Mark sent cover only the Personal side: the business item is not in the words.
+  const box = await screen.findByRole("textbox", { name: /Message to Robin Sample/ });
+  expect((box as HTMLTextAreaElement).value).toContain("Is the index final?");
+  expect((box as HTMLTextAreaElement).value).not.toContain("Send the invoice");
   expect(screen.getAllByRole("button", { name: "Copy message" }).length).toBeGreaterThan(0);
   await user.click(screen.getByRole("radio", { name: new RegExp(`^${BUSINESS}(,|$)`) }));
   expect(await screen.findByText("Dana Sample")).toBeInTheDocument();
-  expect(own().getByText("1 decision")).toBeInTheDocument();
+  const business = await screen.findByRole("textbox", { name: /Message to Robin Sample/ });
+  expect((business as HTMLTextAreaElement).value).toContain("Send the invoice");
+  expect((business as HTMLTextAreaElement).value).not.toContain("Is the index final?");
+  // The person's own to-dos are one line under Waiting on them, on this side only; they are not listed.
+  await user.click(screen.getByRole("button", { name: "Waiting on them" }));
+  const own = within(screen.getByRole("link", { name: "Open your own commitments, decisions and questions" }).closest("[data-own-todos]") as HTMLElement);
+  expect(own.getByText("1 decision")).toBeInTheDocument();
   expect(screen.queryByText("Approve the invoice run")).toBeNull();
   expect(screen.queryByText("Pick the family photo")).toBeNull();
 });
 
 test("a side with nothing to follow up says which side it is, and with no business there is no filter", async () => {
   const user = userEvent.setup();
-  showFollowUps({ ...hasBusiness, "GET followups": () => [sections[2]] });
+  showFollowUps({ ...hasBusiness, "GET followups": () => [sections[3]] });
   await user.click(await screen.findByRole("radio", { name: "Personal" }));
   expect(await screen.findByText("Nothing on the Personal side to follow up.")).toBeInTheDocument();
   cleanup();

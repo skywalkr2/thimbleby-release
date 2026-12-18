@@ -23,17 +23,31 @@ included), what others promised them, the questions held to send, the answers to
 overdue first. A promise Today already has a line for stays in the list, marked `on_today_line`; questions Today holds
 are counted in `on_today`. It carries the goals for the week, proposed from what is
 due and open until the person confirms them, and the message to whoever the person reports to.
-"""
+
+**Evidence.** Every form carries the coverage it was built on (`engine/brief_coverage.py`, read from the verified
+acquisition state, never from the sources again), when it was put together (`prepared_at`, apart from each source's
+own last check) and a `revision` that changes exactly when its content or coverage changes. A quiet day is quiet only
+when the sources are verified: with one waiting, failing, partial or still being worked it is never plainly quiet.
+Each line says what kind of statement it is (`STATEMENTS`): a confirmed fact, a consequence worked out by rules from
+two records, a proposal waiting for the person, or applied work. A changed line carries its consequence (`related`)
+only where two records say it. The morning brief's *prepare* section lists the day's meetings with what is open with
+their attendees, and its *risk* section flags a claim of a project summary that linked evidence calls into question
+(`engine/doubted_claims.py`). Opening a brief makes no AI call and writes nothing."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from engine import (
+    action_reads,
+    brief_coverage,
     day_capacity,
     day_clashes,
+    doubted_claims,
     invitation_changes,
     invitation_history,
     since_yesterday,
@@ -43,6 +57,7 @@ from engine import (
 )
 from engine.blocked import standing_hold
 from engine.config.schema import WEEKDAYS
+from engine.day_calendar import OPEN_ENDED_MINUTES
 from engine.due_phrases import named_entry
 from engine.firm_due import firm_due
 from engine.local_day import day_of
@@ -54,6 +69,40 @@ from engine.storage import WriteContext
 from engine.today import zone
 
 FORMS = ("morning", "evening", "monday")
+
+#: What kind of statement a line is: a `confirmed` fact with its source, a `consequence` worked out by rules from two
+#: records, a `proposed` draft or held change waiting for the person, or `done` (applied work, with its receipt).
+STATEMENTS = ("confirmed", "consequence", "proposed", "done")
+#: The statement each kind of line makes. A new kind of line is given one here, or building a brief refuses it.
+STATEMENT_OF = {
+    "invitation": "confirmed",
+    "fact": "confirmed",
+    "requested_action": "confirmed",
+    "closed": "confirmed",
+    "moved": "confirmed",
+    "news": "confirmed",
+    "standup": "confirmed",
+    "own_due": "confirmed",
+    "owed_late": "confirmed",
+    "dated": "confirmed",
+    "doubted_claim": "confirmed",
+    "evidence": "confirmed",
+    "days_off": "confirmed",
+    "on_today": "confirmed",
+    "commitment": "confirmed",
+    "moved_ahead": "confirmed",
+    "carried": "confirmed",
+    "waiting": "confirmed",
+    "waiting_answer": "confirmed",
+    "clash": "consequence",
+    "capacity": "consequence",
+    "meeting_wait": "consequence",
+    "prepare": "consequence",
+    "consequence": "consequence",
+    "yes": "proposed",
+    "digest": "proposed",
+    "done": "done",
+}
 
 #: The kinds of Today line that wait for the person's yes: a decision, a question or a held change, and a message
 #: ready to send or a reply drafted.
@@ -87,7 +136,10 @@ class Line:
     brief (`steward.attention.quieted_kinds`) that this line is one of, so the brief can offer to show the kind on Today
     again; none for a line that waits for the brief for another reason (quiet hours, the day's cap). A count of what
     needs the person (`on_today`, change `need`) names each of those things in `subjects`, so the brief says what they
-    are about and not only how many there are."""
+    are about and not only how many there are. `statement` is the kind of statement the line makes (`STATEMENTS`), and
+    `related` the lines that explain it: what follows from a change (kind `consequence`, with `change` saying which) or,
+    under a meeting to prepare for, what is open with its attendees (kind `commitment`, `state` `due_before` when it
+    falls due on or before the meeting's day)."""
 
     key: str
     kind: str
@@ -116,6 +168,19 @@ class Line:
     on_today_line: bool = False
     quieted: str | None = None
     subjects: list[str] = field(default_factory=list)
+    statement: str = "confirmed"
+    related: list[Line] = field(default_factory=list)
+
+
+def statement_of(line: Line) -> str:
+    """The kind of statement a line makes, from its kind of line."""
+    return STATEMENT_OF[line.kind]
+
+
+def _stated(lines: list[Line]) -> None:
+    for line in lines:
+        line.statement = statement_of(line)
+        _stated(line.related)
 
 
 @dataclass
@@ -132,7 +197,9 @@ class Goals:
     """The week's goals: `confirmed` ones the person gave, else `proposed` by the assistant's offer
     (`engine/week_goals.py`), between `fewest` and `most`. `offer` says where the offer stands: offered (`proposed`
     holds it), empty (the assistant read the week and offered none), working, needs_go (held for the person's go, about
-    `offer_estimate_usd`) or none; `can_offer` is whether the person may ask for one now."""
+    `offer_estimate_usd`) or none; `can_offer` is whether the person may ask for one now. `editable` is whether they may
+    be confirmed or changed here: one side's brief holds only that side's part of the list, so it shows them
+    read-only."""
 
     first: date
     last: date
@@ -146,13 +213,17 @@ class Goals:
     offer: str = "none"
     offer_estimate_usd: float | None = None
     can_offer: bool = False
+    editable: bool = True
 
 
 @dataclass
 class Brief:
     """A form of the brief as of a day. `forms` are the forms that can show now, the one shown first; `form` is none
-    when nothing is due yet. `quiet` is a day with nothing to say (its one line is the wording sheet's). `on_today`
-    counts what the Monday briefing left out because Today holds it."""
+    when nothing is due yet. `quiet` is a day with nothing to say that rests on verified sources (its one line is the
+    wording sheet's): with a source waiting, failing, partial or still being worked it is never quiet, whatever the
+    sections hold. `on_today` counts what the Monday briefing left out because Today holds it. `coverage`,
+    `prepared_at` is when it was put together (never a source's check time, which `coverage` carries) and `revision`
+    its stamp."""
 
     form: str | None
     day: date
@@ -162,6 +233,11 @@ class Brief:
     on_today: int = 0
     goals: Goals | None = None
     message: week_plan.Message | None = None
+    #: What the brief was built on, when it was put together, and a revision that changes exactly when its
+    #: content or coverage does.
+    coverage: brief_coverage.Coverage = field(default_factory=brief_coverage.Coverage)
+    prepared_at: str | None = None
+    revision: str = ""
 
 
 def _clock(text: str) -> time:
@@ -271,8 +347,11 @@ def _stamp(value: Any) -> datetime | None:
 class _Day:
     """What every form reads: the records, the people, the person's clock and Today's lines."""
 
-    def __init__(self, ws: Any, store: Any, cfg: Any, now: datetime) -> None:
+    def __init__(self, ws: Any, store: Any, cfg: Any, now: datetime, side: str | None = None) -> None:
         self.ws, self.store, self.cfg, self.now = ws, store, cfg, now
+        #: The side the brief is for (none for every side) and what keeps a line on it (`engine/brief_scope.py`).
+        self.side = side
+        self.scope: Any = None
         self.view = store.read()
         self.people = People(store, cfg)
         self.pm = self.people.pm
@@ -280,6 +359,40 @@ class _Day:
         self.today = now.astimezone(self.here).date()
         self.first, self.last = week_plan.week_bounds(cfg, self.today)
         self._split: suggestions.Split | None = None
+        self._clash_groups: list[day_clashes.Group] | None = None
+        self._today_clash: dict[str, str] = {}
+        self._open_actions: list[Any] | None = None
+
+    @property
+    def clash_groups(self) -> list[day_clashes.Group]:
+        """The groups of meetings that clash from today through the configured days ahead, as the clash finder and
+        Today count them (a pair said to be fine is left out). For one side, only the clashes whose two meetings are on
+        it, left out before they are grouped (`engine/brief_scope.py`)."""
+        if self._clash_groups is None:
+            fine = suggestions.fine_clashes(self.view)
+            found = day_clashes.upcoming(self.store, self.cfg, self.now)
+            self._today_clash = {key: g.key for g in day_clashes.groups(found, fine) for key in g.pair_keys}
+            if self.side is not None:
+                from engine import brief_scope
+
+                found = brief_scope.clashes(self.view, self.cfg, found, self.side)
+            self._clash_groups = day_clashes.groups(found, fine)
+        return self._clash_groups
+
+    def today_clash(self, key: str) -> str | None:
+        """The key of Today's line that holds the clash a brief's clash line leads with (its `key`): Today draws one
+        line for a run of clashes that share meetings, which can reach beyond what one side's brief keeps. The brief
+        links by the clash's own key, which that line `holds`."""
+        _ = self.clash_groups
+        return self._today_clash.get(key)
+
+    def on_side(self, link: tuple[str, str]) -> bool:
+        """Whether the record a line would open is on the side the brief is for (always, for every side)."""
+        if self.side is None:
+            return True
+        from engine import brief_scope
+
+        return brief_scope.record_on(self.view, self.cfg, link, self.side)
 
     @property
     def split(self) -> suggestions.Split:
@@ -287,7 +400,7 @@ class _Day:
         if self._split is None:
             from engine.today_queue import queue_split
 
-            self._split = queue_split(self.ws, self.store, self.cfg, self.now)
+            self._split = queue_split(self.ws, self.store, self.cfg, self.now, side=self.side)
         return self._split
 
     @property
@@ -301,14 +414,15 @@ class _Day:
         return self.pm is not None and any(o.get("person") == self.pm for o in data.get("owners") or [])
 
     def open_actions(self) -> list[Any]:
-        """The open actions that are not on hold and not a reply owed (which is a line on Today of its own)."""
-        return [
-            a
-            for a in self.view.list("action")
-            if a.data.get("status") == "open"
-            and not a.data.get("reply_owed")
-            and not standing_hold(self.view, a.data, self.people)
-        ]
+        """The open actions that are not on hold and not a reply owed (which is a line on Today of its own). Worked out
+        once for the brief: every part of it asks for the same list."""
+        if self._open_actions is None:
+            self._open_actions = [
+                a
+                for a in action_reads.open_only(self.view)
+                if not a.data.get("reply_owed") and not standing_hold(self.view, a.data, self.people, now=self.now)
+            ]
+        return list(self._open_actions)
 
     def local_day(self, stamp: datetime) -> date:
         return stamp.astimezone(self.here).date()
@@ -317,7 +431,10 @@ class _Day:
         return stamp.astimezone(self.here).strftime("%H:%M")
 
 
-def _cap(lines: list[Line], key: str, rule: Any) -> Section:
+def _cap(c: _Day, lines: list[Line], key: str, rule: Any) -> Section:
+    """A section's lines, up to the configured most; for one side, only the lines on it, before they are counted."""
+    if c.scope is not None:
+        lines = [kept for line in lines if (kept := c.scope(line)) is not None]
     most = rule.max_lines
     return Section(key, lines[:most], max(0, len(lines) - most))
 
@@ -333,6 +450,148 @@ def _event_state(data: dict[str, Any], here: Any) -> invitation_changes.Invitati
 def _local_parts(value: Any) -> tuple[str | None, str | None]:
     """A change's time as a day and a clock time (none for an all-day date)."""
     return invitation_history.local_parts(value)
+
+
+def _span(start: Any, end: Any, here: Any) -> tuple[datetime, datetime] | None:
+    """When a timed entry starts and ends as moments; none for an all-day or unreadable one. An entry with no end, or
+    one that ends before it starts, lasts the clash finder's open-ended minutes."""
+    if not isinstance(start, datetime):
+        return None
+    begin = start if start.tzinfo else start.replace(tzinfo=here)
+    finish = end if isinstance(end, datetime) else None
+    if finish is not None and not finish.tzinfo:
+        finish = finish.replace(tzinfo=here)
+    if finish is None or finish <= begin:
+        finish = begin + timedelta(minutes=OPEN_ENDED_MINUTES)
+    return begin, finish
+
+
+def _overlapping(c: _Day, event_id: str, span: tuple[datetime, datetime]) -> list[Any]:
+    """The other timed entries (not called off, dropped or declined) that overlap `span`, earliest first."""
+    found = []
+    for other in c.view.list("event"):
+        data = other.data
+        if other.id == event_id or data.get("cancelled") or data.get("dropped") or data.get("response") == "declined":
+            continue
+        try:
+            there = _span(
+                entry_time(str(data["start"])), entry_time(str(data["end"])) if data.get("end") else None, c.here
+            )
+        except (KeyError, ValueError):
+            continue
+        if there is not None and there[0] < span[1] and span[0] < there[1]:
+            found.append((there[0], other.id, other))
+    return [e for _, _, e in sorted(found, key=lambda t: (t[0], t[1]))]
+
+
+def _dependents(c: _Day, action_ids: list[str], old_day: date | None, new_day: date | None) -> list[Line]:
+    """The open commitments held on one of these actions (`on_hold.on`) whose own day falls between the day it had and
+    the day it has now: moving it passes them. Linked through the hold; nothing else makes one."""
+    if new_day is None:
+        return []
+    ours = set(action_ids)
+    found = []
+    for a in c.view.list("action"):
+        d = a.data
+        if d.get("status") != "open" or (d.get("on_hold") or {}).get("on") not in ours:
+            continue
+        due = firm_due(d)
+        if due is None or due >= new_day or (old_day is not None and due < old_day):
+            continue
+        found.append((due, a.id, d))
+    return [
+        Line(
+            f"consequence:{a_id}:passes",
+            "consequence",
+            change="passes",
+            text=d["text"],
+            other=c.view.get("action", (d.get("on_hold") or {}).get("on")).data["text"],
+            day=due.isoformat(),
+            link=("action", a_id),
+        )
+        for due, a_id, d in sorted(found, key=lambda t: (t[0], t[1]))
+    ]
+
+
+def _event_move_consequences(
+    c: _Day, event_id: str, title: str, old: invitation_changes.Invitation, new: invitation_changes.Invitation
+) -> list[Line]:
+    """What moving a meeting makes or clears: a clash it now has with another meeting, the clash its old time had that
+    it no longer has, and the commitments held on a to-do due at it that the new day passes."""
+    lines: list[Line] = []
+    shown = {q.key for q in c.queue}
+    made: set[str] = set()
+    for group in c.clash_groups:
+        for pair in group.pairs:
+            ids = (entry_link_id(pair.first), entry_link_id(pair.second))
+            if event_id not in ids:
+                continue
+            theirs = pair.second if ids[0] == event_id else pair.first
+            other_id = ids[1] if ids[0] == event_id else ids[0]
+            if other_id is None or other_id in made:
+                continue
+            made.add(other_id)
+            lines.append(
+                Line(
+                    f"consequence:{event_id}:{other_id}:clash_made",
+                    "consequence",
+                    change="clash_made",
+                    text=title,
+                    other=theirs.item.title,
+                    state=pair.state,
+                    day=pair.day.isoformat(),
+                    at=pair.at.strftime("%H:%M"),
+                    queue=group.key if c.today_clash(group.key) in shown else None,
+                    link=("event", other_id),
+                )
+            )
+    was = _span(old.start, old.end, c.here)
+    now = _span(new.start, new.end, c.here)
+    if was is not None and was[1] > c.now:
+        for other in _overlapping(c, event_id, was):
+            if other.id in made or (now is not None and other in _overlapping(c, event_id, now)):
+                continue
+            if not c.on_side(("event", other.id)):
+                continue  # a clash cleared with another side's meeting is that side's
+            lines.append(
+                Line(
+                    f"consequence:{event_id}:{other.id}:clash_cleared",
+                    "consequence",
+                    change="clash_cleared",
+                    text=title,
+                    other=other.data["title"],
+                    day=was[0].astimezone(c.here).date().isoformat(),
+                    at=was[0].astimezone(c.here).strftime("%H:%M"),
+                    link=("event", other.id),
+                )
+            )
+    due_here = [a.id for a in c.view.list("action") if a.data.get("due_event") == event_id]
+    if due_here and isinstance(new.start, (date, datetime)):
+        lines += _dependents(c, due_here, _local_day(old.start, c.here), _local_day(new.start, c.here))
+    return lines
+
+
+def entry_link_id(timed: Any) -> str | None:
+    link = day_clashes.entry_link(timed)
+    return link[1] if link else None
+
+
+def _local_day(value: Any, here: Any) -> date | None:
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=here)).astimezone(here).date()
+    return value if isinstance(value, date) else None
+
+
+def _action_move_consequences(c: _Day, action_id: str) -> list[Line]:
+    """The commitments held on an action whose date moved that its new date passes."""
+    found = c.view.get("action", action_id)
+    if found is None:
+        return []
+    old: date | None = None
+    for row in c.view.ledger(kind="action", record_id=action_id, fields=("due",)):
+        if row["version"] != 1 and row["before"] is not None:
+            old = _day_of(row["before"])
+    return _dependents(c, [action_id], old, firm_due(found.data))
 
 
 def _invitation_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
@@ -396,24 +655,22 @@ def _invitation_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
                     from_day, from_at = _local_parts(values.get("before"))
                 else:
                     day, at, from_day, from_at = first_day, first_at, None, None
-                found.append(
-                    (
-                        when,
-                        Line(
-                            f"invitation:{event.id}:{change.kind}",
-                            "invitation",
-                            change=change.kind,
-                            text=data["title"],
-                            person_name=organizer,
-                            detail=values.get("location") or values.get("title") or values.get("name"),
-                            day=day,
-                            at=at,
-                            from_day=from_day,
-                            from_at=from_at,
-                            link=("event", event.id),
-                        ),
-                    )
+                line = Line(
+                    f"invitation:{event.id}:{change.kind}",
+                    "invitation",
+                    change=change.kind,
+                    text=data["title"],
+                    person_name=organizer,
+                    detail=values.get("location") or values.get("title") or values.get("name"),
+                    day=day,
+                    at=at,
+                    from_day=from_day,
+                    from_at=from_at,
+                    link=("event", event.id),
                 )
+                if change.kind in ("moved", "now_timed", "now_all_day") and not data.get("cancelled"):
+                    line.related = _event_move_consequences(c, event.id, data["title"], old, new)
+                found.append((when, line))
         except (ValueError, KeyError, TypeError, OverflowError):
             continue
     return found
@@ -421,7 +678,7 @@ def _invitation_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
 
 def _fact_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
     found = []
-    for fact in c.view.list("fact"):
+    for fact in c.view.shared_having("fact", ("evidence",)):
         data = fact.data
         evidence = data.get("evidence") or {}
         if data.get("trust") != "untrusted" or not evidence.get("quote"):
@@ -449,7 +706,10 @@ def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Li
     """To-dos someone else asked of the person, filed since the last brief from an outside message and tied to a
     calendar entry. It starts from the messages that arrived in the window, so it never reads the whole history."""
     arrived: dict[str, datetime] = {}
-    for request in c.view.list("request"):
+    # Only the requests made on or after the day before the window opens can be in it (a time is written with its
+    # offset, so a day of margin keeps the edge); every other request is never read.
+    first_day = (since.astimezone(UTC) - timedelta(days=1)).date().isoformat()
+    for request in c.view.shared_since("request", "created_at", first_day):
         data = request.data
         when = _stamp(data.get("created_at") or "")
         if data.get("origin") != "input" or not data.get("source") or when is None or not since < when <= c.now:
@@ -460,7 +720,9 @@ def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Li
     if not arrived:
         return []
     found = []
-    for action in c.view.list("action"):
+    # Only the to-dos filed from one of those messages are read.
+    asked = [action_id for action_id, _ in c.view.referring("action", "source", arrived)]
+    for action in c.view.shared_among("action", asked):
         data = action.data
         when = arrived.get(data.get("source") or "")
         asker = data.get("said_by")
@@ -482,16 +744,21 @@ def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Li
     return found
 
 
+#: The acts of What changed since yesterday that the brief's "changed" part keeps.
+CHANGED_ACTS = frozenset({"closed", "moved", "news"})
+
+
 def _changed(c: _Day) -> list[Line]:
     since = overnight_start(c.cfg, c.now)
     last = last_brief_at(c.view, c.cfg, c.pm, c.now)
     if last is not None:
         since = min(since, last)
     found: list[tuple[datetime, Line]] = []
-    plan = since_yesterday.build(c.ws, c.view, c.cfg, c.people, c.now, since=since)
+    # Only the entries of the acts below are read, so who said what is worked out for those alone.
+    plan = since_yesterday.build(c.ws, c.view, c.cfg, c.people, c.now, since=since, named_acts=CHANGED_ACTS)
     for e in plan.entries:
         when = _stamp(e.when)
-        if when is None or when <= since or e.by_you or e.act not in ("closed", "moved", "news"):
+        if when is None or when <= since or e.by_you or e.act not in CHANGED_ACTS:
             continue
         line = Line(
             f"since:{e.ref}",
@@ -504,6 +771,8 @@ def _changed(c: _Day) -> list[Line]:
             detail=e.detail,
             link=e.record,
         )
+        if e.act == "moved" and e.record and e.record[0] == "action":
+            line.related = _action_move_consequences(c, e.record[1])
         found.append((when, line))
     invitations = _invitation_lines(c, since)
     found += invitations
@@ -532,9 +801,9 @@ def _meeting_time(c: _Day, event_id: str | None, day: date) -> str | None:
 def _clashes(c: _Day) -> list[Line]:
     """Meetings that overlap or leave too little travel time, from today through the configured days ahead."""
     lines = []
-    fine = suggestions.fine_clashes(c.view)
-    # One line for each group of clashes that share meetings, as on Today (pairs said to be fine are left out first).
-    for group in day_clashes.groups(day_clashes.upcoming(c.store, c.cfg, c.now), fine):
+    # One line for each group of clashes that share meetings, as on Today (pairs said to be fine are left out first,
+    # and for one side the clashes with another side's meeting).
+    for group in c.clash_groups:
         clash = group.lead
         link = clash.link
         lines.append(
@@ -606,9 +875,9 @@ def _dated(c: _Day) -> list[Line]:
     if window <= 0:
         return []
     last = c.today + timedelta(days=window)
-    replaced = {f.data["supersedes"] for f in c.view.list("fact") if f.data.get("supersedes")}
+    replaced = {f.data["supersedes"] for f in c.view.shared_having("fact", ("supersedes",)) if f.data.get("supersedes")}
     found: list[tuple[date, str, Line]] = []
-    for fact in c.view.list("fact"):
+    for fact in c.view.shared_having("fact", ("on",)):
         d = fact.data
         on = d.get("on")
         if on is None or d.get("on_kind") not in AT_RISK_KINDS or fact.id in replaced:
@@ -634,6 +903,100 @@ def _dated(c: _Day) -> list[Line]:
     return [line for _, _, line in sorted(found, key=lambda t: (t[0], t[1]))]
 
 
+def _prepare(c: _Day) -> list[Line]:
+    """The day's timed meetings that are not over, with what is open between the person and the known people coming:
+    what they promised each other, each linking its own prep page. A meeting with nothing open has no line, and a
+    commitment falling due on or before the meeting's day is marked `due_before`."""
+    from engine import entry_rules, meeting_prep
+    from engine.meeting_guests import with_others
+    from engine.people_memory import open_with
+
+    mine = entry_rules.identity(c.view, c.cfg)
+    found: list[tuple[datetime, str, Line]] = []
+    for entry in c.view.list("event"):
+        data = entry.data
+        if data.get("dropped") or data.get("role") == "brief_only" or _all_day(data):
+            continue
+        people = [g.person for g in with_others(c.view, c.cfg, entry, mine=mine) if g.person]
+        if not people:
+            continue
+        for begins, ends, _was in meeting_prep.occurrences(data, c.here, c.today, c.today):
+            local = begins.astimezone(c.here)
+            if local.date() != c.today or ends <= c.now:
+                continue
+            related: list[Line] = []
+            seen: set[str] = set()
+            for person in people:
+                items = open_with(c.view, c.pm, person, c.today, c.here)
+                for kind in ("promised_to", "promised_by"):
+                    for item in items[kind]:
+                        if item.id in seen:
+                            continue
+                        seen.add(item.id)
+                        related.append(
+                            Line(
+                                f"commitment:{entry.id}:{item.id}",
+                                "commitment",
+                                text=item.text,
+                                person=person,
+                                person_name=c.name(person),
+                                change=kind,
+                                state="due_before" if item.due is not None and item.due <= c.today else None,
+                                day=item.due.isoformat() if item.due else None,
+                                link=(item.record, item.id),
+                            )
+                        )
+            if not related:
+                continue
+            found.append(
+                (
+                    begins,
+                    entry.id,
+                    Line(
+                        f"prepare:{entry.id}:{local.date().isoformat()}",
+                        "prepare",
+                        text=data["title"],
+                        day=local.date().isoformat(),
+                        at=local.strftime("%H:%M"),
+                        place=data.get("where"),
+                        count=len(related),
+                        link=("event", entry.id),
+                        related=related,
+                    ),
+                )
+            )
+    return [line for _, _, line in sorted(found, key=lambda t: (t[0], t[1]))]
+
+
+def _doubted(c: _Day) -> list[Line]:
+    """The claims of open projects' summaries that linked evidence calls into question (`engine/doubted_claims.py`):
+    the claim's own sentence, and under it the evidence with its link and day. A claim no evidence decides is not
+    here."""
+    return [
+        Line(
+            f"doubt:{d.project}:{d.claimed.isoformat()}",
+            "doubted_claim",
+            change=d.reason,
+            text=d.name,
+            detail=d.quote,
+            day=d.claimed.isoformat(),
+            link=("project", d.project),
+            related=[
+                Line(
+                    f"evidence:{d.evidence[1]}",
+                    "evidence",
+                    change=d.reason,
+                    text=d.text or None,
+                    day=d.day.isoformat() if d.day else None,
+                    when=d.when.isoformat(),
+                    link=d.evidence,
+                )
+            ],
+        )
+        for d in doubted_claims.find(c.view, c.cfg, c.today)
+    ]
+
+
 def _named_today(c: _Day, data: dict[str, Any]) -> Any | None:
     """The one calendar entry today, timed, not called off and not over, that an open to-do's words name: its text, the
     words its day was read from and the quoted words it came from. None when the words name none or several, or the
@@ -652,8 +1015,11 @@ def _named_today(c: _Day, data: dict[str, Any]) -> Any | None:
         ):
             continue
         entries.append(entry)
+    from engine.provenance import kept_to, sides_of_data
+
+    own_side = kept_to(c.view, c.cfg, sides_of_data(c.view, c.cfg, data), "event")
     for phrase in (data.get("text"), data.get("due_words"), (data.get("evidence") or {}).get("quote")):
-        found = named_entry(entries, str(phrase), "", c.here) if phrase else None
+        found = named_entry(entries, str(phrase), "", c.here, own_side) if phrase else None
         if found is not None:
             return found
     return None
@@ -751,6 +1117,7 @@ def _risk(c: _Day) -> list[Line]:
     lines += _meeting_waits(c)
     lines += _clashes(c)
     lines += _dated(c)
+    lines += _doubted(c)
     return lines
 
 
@@ -873,7 +1240,9 @@ def _on_today_counts(c: _Day, risk: list[Line], yes: list[Line]) -> tuple[list[L
             return ("need", line.queue, line.queue) if line.queue in needing else ("late", line.queue, line.link[1])
         if line.kind == "own_due" and line.state == "overdue" and line.link and line.link[1] in overdue:
             return "late", "overdue", line.link[1]
-        if line.kind == "clash" and line.key in shown:
+        if line.kind == "clash" and c.today_clash(line.key) in shown:
+            # Linked by the clash's own key, which Today's line for its run holds: never by a key that names a meeting
+            # the brief left out.
             return "clash", line.key, line.key
         return None
 
@@ -949,10 +1318,11 @@ def _morning(c: _Day) -> Brief:
     rule = c.cfg.steward.brief
     counts, risk, yes = _on_today_counts(c, _risk(c), _yes(c))
     sections = [
-        _cap(_days_off(c, DAYS_OFF_AHEAD) + counts + _standups(c), "today", rule),
-        _cap(_changed(c), "changed", rule),
-        _cap(risk, "risk", rule),
-        _cap(yes + _offers(c) + _digest(c), "yes", rule),
+        _cap(c, _days_off(c, DAYS_OFF_AHEAD) + counts + _standups(c), "today", rule),
+        _cap(c, _changed(c), "changed", rule),
+        _cap(c, _prepare(c), "prepare", rule),
+        _cap(c, risk, "risk", rule),
+        _cap(c, yes + _offers(c) + _digest(c), "yes", rule),
     ]
     sections = [s for s in sections if s.lines]
     brief = Brief("morning", c.today, sections=sections, quiet=not sections)
@@ -1102,11 +1472,11 @@ def _evening(c: _Day) -> Brief:
     carried = _carried(c, moved)
     tomorrow = [line for line in _days_off(c, 1) if line.state == "tomorrow"]
     sections = [
-        _cap(tomorrow, "tomorrow", rule),
-        _cap(_done(c), "done", rule),
-        _cap(moved, "moved", rule),
-        _cap(carried, "carried", rule),
-        _cap(waiting, "waiting", rule),
+        _cap(c, tomorrow, "tomorrow", rule),
+        _cap(c, _done(c), "done", rule),
+        _cap(c, moved, "moved", rule),
+        _cap(c, carried, "carried", rule),
+        _cap(c, waiting, "waiting", rule),
     ]
     return Brief(
         "evening",
@@ -1161,9 +1531,14 @@ def _monday(c: _Day) -> Brief:
     )
 
 
-def build(ws: Any, store: Any, cfg: Any, now: datetime, form: str | None = None) -> Brief:
-    """A form of the brief as of `now`: the one due now when none is named, or the one asked for. Reads only."""
-    c = _Day(ws, store, cfg, now)
+def build(ws: Any, store: Any, cfg: Any, now: datetime, form: str | None = None, side: str | None = None) -> Brief:
+    """A form of the brief as of `now`: the one due now when none is named, or the one asked for. With `side` (a side's
+    id, or the unassigned choice), the brief for that side alone (`engine/brief_scope.py`). Reads only."""
+    c = _Day(ws, store, cfg, now, side)
+    if side is not None:
+        from engine import brief_scope
+
+        c.scope = brief_scope.line_scope(c.view, cfg, side, {k for line in c.queue for k in (line.key, *line.holds)})
     forms = available(
         cfg,
         now,
@@ -1177,4 +1552,29 @@ def build(ws: Any, store: Any, cfg: Any, now: datetime, form: str | None = None)
         raise ValueError(f"there is no {chosen} form of the brief")
     made = {"morning": _morning, "evening": _evening, "monday": _monday}[chosen](c)
     made.forms = forms or [chosen]
+    made.coverage = brief_coverage.of(store, cfg, now)
+    if side is not None:
+        from engine import brief_scope
+
+        made.coverage = brief_scope.coverage(c.view, cfg, made.coverage, side)
+        made.goals = brief_scope.goals(c.view, cfg, c.pm, made.goals, side)
+        made.message = None  # the message to whoever the person reports to is for every side
+        if not made.sections:
+            made.quiet = True  # what made it say something was on another side
+    made.prepared_at = now.isoformat()
+    if made.coverage.state == "preparing":
+        made.quiet = False  # never plainly quiet while a relevant source waits, fails, is partial or is still worked
+    for section in made.sections:
+        _stated(section.lines)
+    made.revision = revision_of(made)
     return made
+
+
+def revision_of(found: Brief) -> str:
+    """A short stamp of everything a brief holds that a person reads: it is the same for the same content and coverage,
+    and changes when either does, so a screen can offer the newer brief instead of swapping the page under the
+    person."""
+    data = asdict(found)
+    data.pop("revision", None)
+    data.pop("prepared_at", None)  # when it was put together is not what the person reads
+    return hashlib.sha256(json.dumps(data, default=str, sort_keys=True).encode()).hexdigest()[:16]

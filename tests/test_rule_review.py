@@ -284,6 +284,35 @@ def test_the_review_reports_the_latest_size_against_the_budget_and_the_rules_mov
     assert found.needed
 
 
+def test_the_latest_size_is_an_older_runs_when_no_run_is_in_the_window(env):
+    _, _, store = env
+    long_ago = NOW - timedelta(days=SETTINGS.rule_review_days + 60)
+    run(store, at=long_ago - timedelta(days=30), chars=500, moved=["RULE-1"])
+    run(store, at=long_ago, chars=800, moved=["RULE-2", "RULE-3"])
+    found = flagged(store)
+    assert (found.stable_chars, found.moved) == (800, 2)
+
+
+def test_runs_before_the_window_are_not_read_once_the_window_has_its_latest_log(env, monkeypatch):
+    from engine.storage.store import Tx
+
+    _, _, store = env
+    for days in range(60, 400, 20):
+        run(store, at=NOW - timedelta(days=days), chars=10)
+    run(store, at=NOW - timedelta(days=1), chars=1200)
+    read: list[str] = []
+    original = Tx.newest_first
+
+    def counting(self, kind, field):
+        for record in original(self, kind, field):
+            read.append(record.id)
+            yield record
+
+    monkeypatch.setattr(Tx, "newest_first", counting)
+    assert flagged(store).stable_chars == 1200
+    assert 1 <= len(read) <= 3, read  # the newest run, then the first one past the window
+
+
 # ---- the line on Today -----------------------------------------------------------------------------------------------
 
 

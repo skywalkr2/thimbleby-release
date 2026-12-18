@@ -162,6 +162,9 @@ def test_backing_up_to_a_drive_makes_its_folder_saves_it_and_makes_the_first_bac
     started = _watching(c.app.state.worker)
     assert c.get(f"{api}/status").json()["backup"]["configured"] is False
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
+    # A key is set first (with none, choosing makes one: tests/test_backup_key_at_setup.py).
+    keyed = c.post(f"{api}/backup-key", json={"make": True, "fingerprint": fingerprint})
+    fingerprint = keyed.json()["fingerprint"]
     done = c.post(f"{api}/setup/backup-folder/cloud", json={"name": drive.name, "fingerprint": fingerprint})
     assert done.status_code == 200, done.text
     made = root.joinpath(*cfg.storage.backups.cloud_path)

@@ -258,7 +258,7 @@ ATTRIBUTION = [SHEET[k] for k in SHEET if k.startswith("made_by.") and k.endswit
 def handed_in(client, base, worker):
     for case_id in ("no-owner", "production-checkin", "decision-for-pm", "shared-first-name"):
         hand_in(client, base, worker, case_id)
-    return client.get(f"{base}/today/queue").json()
+    return client.get(f"{base}/today/queue").json() + client.get(f"{base}/handled/batches").json()
 
 
 def test_the_queue_carries_the_maker_only_on_lines_about_one_item(served):

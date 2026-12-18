@@ -1,9 +1,10 @@
 // What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It is the inspector from
 // 1680px and expands under the line below that. The pieces are the ones the Work screens use (a change's card, a
 // person's message to copy, a question's answer form), so a line and its screen can never disagree.
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { api } from "../lib/api";
+import { api, type S } from "../lib/api";
+import { useChangeAsking, useChangeDetails, useOneChange } from "../lib/change-details";
 import { seeMove } from "../lib/moves";
 import type { QueueLine } from "../lib/today";
 import { useWords } from "../lib/wording";
@@ -17,6 +18,7 @@ import { ReassignForm } from "./ReassignAction";
 import { SideChoose } from "./SideChoose";
 import { TermsCard } from "./TermsCard";
 import { BatchDetail } from "./BatchDetail";
+import { DraftOfferDetail } from "./DraftOfferDetail";
 import { HeldDetail } from "./HeldDetail";
 import { MadeBy } from "./MadeBy";
 import { OutsideStep } from "./OutsideStep";
@@ -27,7 +29,7 @@ import { ItemList } from "../ui/ItemList";
 import { OnlyFirstFilled } from "../ui/rowContext";
 
 /** The kinds of line that open to items; the rest are a single act on the line itself. */
-const OPENS = new Set<QueueLine["kind"]>(["capacity", "clash", "decision", "question", "who_is", "owner", "held", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
+const OPENS = new Set<QueueLine["kind"]>(["capacity", "clash", "decision", "question", "who_is", "owner", "held", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
 
 export function opensItems(line: QueueLine): boolean {
   // The line that asks which side items belong to opens the list of sides to pick from.
@@ -64,6 +66,8 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (
       return <QuestionDetail line={line} onOpenGuide={props.onOpenGuide} />;
     case "held":
       return <HeldDetail line={line} />;
+    case "draft_offer":
+      return <DraftOfferDetail line={line} />;
     case "moved":
       return <MovedDetail line={line} />;
     case "terms":
@@ -100,9 +104,10 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (
 
 /** Several requests that stopped for one cause: the same card What changed shows for each of them, one row each. */
 function StoppedDetail(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (step: string) => void }) {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: api.changes });
-  if (changes.isPending) return <Skeleton />;
-  const found = (props.line.items ?? []).map((member) => changes.data?.find((c) => c.id === member.request)).filter((c) => c !== undefined);
+  const members = (props.line.items ?? []).map((member) => member.request);
+  const reads = useQueries({ queries: members.map((request) => ({ queryKey: ["changes", "one", request ?? ""], queryFn: () => api.change(request ?? ""), enabled: !!request })) });
+  if (reads.some((read) => read.isPending && read.fetchStatus !== "idle")) return <Skeleton />;
+  const found = reads.map((read) => read.data).filter((c) => c !== undefined);
   if (!found.length) return <Gone />;
   return (
     <RowList as="ol">
@@ -138,9 +143,9 @@ function Gone() {
 
 /** The change a line is about: the same card What changed shows, open, with its buttons. */
 function ChangeDetail(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?: (step: string) => void }) {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: api.changes });
-  if (changes.isPending) return <Skeleton />;
-  const item = changes.data?.find((c) => c.id === props.line.request);
+  const one = useOneChange(props.line.request);
+  if (one.isPending && one.fetchStatus !== "idle") return <Skeleton />;
+  const item = one.data;
   if (!item) return <Gone />;
   return (
     <RowList as="ol">
@@ -166,20 +171,24 @@ function QuestionDetail(props: { line: QueueLine; onOpenGuide?: (step: string) =
 /** A question about an item the assistant made (who owns it) is not among Follow-ups' questions: it is answered here, on the
  * item's own row with the choice of who, as What changed shows only a link to this line. */
 function AskedItem(props: { question: string }) {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: api.changes });
-  if (changes.isPending) return <Skeleton />;
-  for (const item of changes.data ?? []) {
-    const cs = item.changeset;
-    const op = cs?.ops.find((o) => o.ask?.id === props.question);
-    if (cs && op) {
-      return (
-        <ItemList>
-          <OpRow op={op} cs={cs} source={item.source} />
-        </ItemList>
-      );
-    }
-  }
-  return <Gone />;
+  const asking = useChangeAsking(props.question);
+  if (asking.isPending && asking.fetchStatus !== "idle") return <Skeleton />;
+  const listed = asking.data;
+  return listed ? <AskedOp item={listed} question={props.question} /> : <Gone />;
+}
+
+/** The item of a change that holds a question, read in full: the list's row of the change names the item, and its details are read here. */
+function AskedOp(props: { item: S["ChangeItem"]; question: string }) {
+  const details = useChangeDetails(props.item);
+  if (details.pending) return <Skeleton />;
+  const cs = details.item?.changeset;
+  const op = cs?.ops.find((o) => o.ask?.id === props.question);
+  if (!details.item || !cs || !op) return <Gone />;
+  return (
+    <ItemList>
+      <OpRow op={op} cs={cs} source={details.item.source} />
+    </ItemList>
+  );
 }
 
 /** Notes that the group of a move's questions is on screen with this many, so the toast for the last one can say it is settled. */

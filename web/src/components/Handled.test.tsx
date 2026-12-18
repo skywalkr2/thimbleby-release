@@ -74,7 +74,7 @@ const ASIDE: S["HandledView"] = {
   item: null,
   kept_days: 30,
   page_rows: 25,
-  counts: { set_aside: 6, read: 2 },
+  counts: { set_aside: 6, read: 2, work: 0 },
   kinds: [
     { item: "mail", count: 3 },
     { item: "file", count: 2 },
@@ -109,7 +109,7 @@ const READ: S["HandledView"] = {
   item: null,
   kept_days: 30,
   page_rows: 25,
-  counts: { set_aside: 6, read: 2 },
+  counts: { set_aside: 6, read: 2, work: 0 },
   kinds: [{ item: "mail", count: 2 }],
   groups: [group("kind:bills", [read("p", { kind: "bills", title: "Statement p" })]), group("kind:other", [read("q", { title: "Lunch q" })])],
 };
@@ -138,7 +138,7 @@ function open(extra: Routes = {}) {
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     ...extra,
   });
-  renderApp(<Handled />);
+  renderApp(<Handled start="set_aside" />);
   return calls;
 }
 
@@ -160,14 +160,15 @@ test("the time this screen is open and in view is counted as time spent looking 
   expect(calls.filter((c) => c.route === "POST quality/review-time").map((c) => c.body)).toEqual([{ screen: "handled", seconds: 30 }]);
 });
 
-test("two tabs with their counts, each saying in one line what it holds, and the cursor starts on the heading", async () => {
+test("three views with their counts, each saying in one line what it holds, and the cursor starts on the heading", async () => {
   const user = userEvent.setup();
   const calls = open();
   expect(await screen.findByRole("heading", { level: 1, name: "Handled for you" })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: "Set aside 6" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: "Read 2" })).toHaveAttribute("aria-pressed", "false");
   expect(screen.queryByRole("button", { name: /Closed by a rule/ })).not.toBeInTheDocument();
-  expect(within(screen.getByRole("group", { name: "Which list" })).getAllByRole("button")).toHaveLength(2);
+  expect(within(screen.getByRole("group", { name: "Which list" })).getAllByRole("button")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Work taken care of 0" })).toHaveAttribute("aria-pressed", "false");
   // One line under the title says what the list holds and how long it is kept, not two paragraphs.
   expect(screen.getByText("Sorted away before Helper read it. Kept for 30 days.")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 1, name: "Handled for you" })).toHaveFocus();
@@ -275,8 +276,8 @@ test("a search asks for the words, opens the groups it found, and says when noth
 test("each list says so when it is empty", async () => {
   const user = userEvent.setup();
   open({
-    "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [], kinds: [], counts: { set_aside: 0, read: 0 } }),
-    "GET handled?tab=read&q=": () => ({ ...READ, groups: [], kinds: [], counts: { set_aside: 0, read: 0 } }),
+    "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [], kinds: [], counts: { set_aside: 0, read: 0, work: 0 } }),
+    "GET handled?tab=read&q=": () => ({ ...READ, groups: [], kinds: [], counts: { set_aside: 0, read: 0, work: 0 } }),
   });
   const card = (await screen.findByText("Nothing has been set aside yet. Newsletters, sales and automated notices are listed here once mail arrives.")).closest("[data-empty]") as HTMLElement;
   // The one empty-state card every page uses (U6-13).
@@ -428,7 +429,7 @@ test("a list that can't be loaded says so and tries again", async () => {
 
 test("an assistant with no name of its own is called your assistant", async () => {
   fakeApi({ "GET handled?tab=set_aside&q=": () => ASIDE, "GET handled?tab=read&q=": () => READ });
-  renderApp(<Handled />, {}, { unnamed: true });
+  renderApp(<Handled start="set_aside" />, {}, { unnamed: true });
   expect(await screen.findByText("Sorted away before your assistant read it. Kept for 30 days.")).toBeInTheDocument();
 });
 
@@ -708,4 +709,18 @@ test("Show the message on a message with no words beyond its header lines says i
   await user.click(within(sales).getByRole("button", { name: "Show the message: Offer a" }));
   const whole = await within(sales).findByRole("region", { name: "Offer a" });
   expect(await within(whole).findByText("This message has no text.")).toBeInTheDocument();
+});
+
+test("the work tab is named Taken care of in a Just me setup and Work taken care of in a work setup", async () => {
+  const justMe = {
+    "GET setup/business": () => ({ business: false, name: null, personal: "PRJ-personal", sides: [], chosen: "me" }),
+    "GET projects": () => [{ id: "PRJ-personal", name: "Personal" }],
+  };
+  open(justMe);
+  expect(await screen.findByRole("button", { name: "Taken care of 0" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Work taken care of/ })).not.toBeInTheDocument();
+  cleanup();
+  open();
+  expect(await screen.findByRole("button", { name: "Work taken care of 0" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Taken care of/ })).not.toBeInTheDocument();
 });

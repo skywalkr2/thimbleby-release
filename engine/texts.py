@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import os
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -190,7 +192,7 @@ def store_text(store: Any, text: str) -> str:
     path = text_path(store, digest)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".part")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")  # one name per writer
         tmp.write_bytes(data)
         tmp.replace(path)
     return digest
@@ -500,6 +502,75 @@ def new_version(
     if accept:
         tx.update(kind, record_id, {field: digest}, context, read_version=owner.version)
     return version
+
+
+def copy_text(
+    store: Any,
+    tx: Any,
+    context: Any,
+    source: tuple[str, str, str],
+    source_version: int,
+    passages: list[str],
+    target: tuple[str, str, str],
+    *,
+    place: str = "append",
+) -> Any:
+    """Copy a long text field, or the passages of it named by id (p1, p2, ...), into another record's long text field as
+    its new accepted version. Each copied passage keeps its author (kind and run); the text already in the target keeps
+    its own. `source_version` is the version of the source record that was read: a record that has changed since
+    refuses the copy."""
+    from engine.storage import StoreError
+
+    kind, record_id, field = source
+    owner = tx.get(kind, record_id)
+    if owner is None:
+        raise StoreError(f"there is no {kind} {record_id}")
+    if owner.version != source_version:
+        raise StoreError(f"{kind} {record_id} changed since it was read", code="stale_version")
+    version = current(tx, kind, record_id, field)
+    if version is None:
+        raise StoreError(f"{kind}.{field} has no text to copy")
+    text, units, authors = _loaded(store, version)
+    chosen = list(range(len(units)))
+    if passages:
+        wanted = {int(p[1:]) if p[:1] == "p" and p[1:].isdigit() else 0 for p in passages}
+        if len(wanted) != len(passages) or not wanted <= set(range(1, len(units) + 1)):
+            raise StoreError(f"{kind}.{field} has no passage {', '.join(passages)}")
+        chosen = [n - 1 for n in sorted(wanted)]
+    copied = "\n\n".join(text[units[n].start : units[n].end].strip() for n in chosen)
+    added = [authors[n] for n in chosen]
+
+    t_kind, t_id, t_field = target
+    t_owner = tx.get(t_kind, t_id)
+    if t_owner is None:
+        raise StoreError(f"there is no {t_kind} {t_id}")
+    model = store.plugins.records.get(t_kind)
+    fmt = long_text_fields(model).get(t_field) if model is not None else None
+    if fmt is None:
+        raise StoreError(f"{t_kind}.{t_field} isn't a long text field")
+    now = current(tx, t_kind, t_id, t_field)
+    kept: list[dict[str, Any]] = []
+    if place == "append" and now is not None:
+        base_text, base_units, kept = _loaded(store, now)
+        new_text = base_text.rstrip() + "\n\n" + copied + "\n"
+    else:
+        new_text = copied + "\n"
+    if len(units_of(store, fmt, new_text)) != len(kept) + len(added):
+        raise StoreError(f"the copied text doesn't fit {t_kind}.{t_field}'s format as separate passages")
+    return new_version(
+        store,
+        tx,
+        context,
+        t_kind,
+        t_id,
+        t_field,
+        new_text,
+        source="edit",
+        by="person",
+        accept=True,
+        authors=[*kept, *added],
+        note=f"copied from {kind} {record_id}",
+    )
 
 
 def _loaded(store: Any, version: Any) -> tuple[str, list[Unit], list[dict[str, Any]]]:

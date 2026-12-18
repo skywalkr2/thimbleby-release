@@ -18,11 +18,13 @@ from api.schemas import (
     PacksView,
     PackView,
 )
+from api.scoped import read_scoped
 from engine import backup, pack_install, packs
 from engine.config import Config, ConfigError, load_config
 from engine.legacy_names import addon_entry_points, private_dir
 from engine.plugin_api import PLUGIN_API_VERSION
 from engine.plugin_manifest import declared_plugins, shipped_plugins
+from engine.route_words import said
 from engine.shipped import is_shipped_catalog, product
 from engine.storage import Store
 from engine.worker import Worker
@@ -63,11 +65,11 @@ def entry_in(ws: Workspace, cfg: Config, pack_id: str, *, refresh: bool = False)
         for entry in feed.entries:
             if entry.id == pack_id:
                 return entry
-    raise HTTPException(status_code=404, detail=f"No catalog lists an add-on called {pack_id}.")
+    raise HTTPException(status_code=404, detail=said("routes.no_catalog_lists_an_addon_called_packid", pack_id=pack_id))
 
 
 def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
     host = store.plugins
 
     def apply_in_place() -> bool:
@@ -159,7 +161,6 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
                         homepage=entry.homepage,
                         homepage_domain=urlsplit(entry.homepage).hostname if entry.homepage else None,
                         install=entry.install,
-                        demo=entry.demo,
                         compatible=packs.compatible(entry, PLUGIN_API_VERSION),
                         installed_version=manifest.version if manifest else None,
                         enabled=entry.id in enabled,
@@ -222,11 +223,12 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         from engine.secrets import SecretError, resolve_secret
 
         if cfg.server.mode != "local":
-            raise HTTPException(status_code=400, detail="A hosted app's add-ons are installed with its deployment.")
+            raise HTTPException(status_code=400, detail=said("routes.a_hosted_apps_addons_are_installed_with"))
         entry = entry_in(ws, cfg, pack_id)
         if entry.release is None:
             raise HTTPException(
-                status_code=409, detail=f"{entry.name} has no release the app can install: {entry.install}"
+                status_code=409,
+                detail=said("routes.name_has_no_release_the_app_can", name=entry.name, install=entry.install),
             )
 
         def fetch(current: packs.Entry) -> tuple[bytes, list[bytes]]:
@@ -267,7 +269,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         except SecretError:
             raise HTTPException(
                 status_code=409,
-                detail="The access key saved for this add-on isn't available, so its download can't be read.",
+                detail=said("routes.the_access_key_saved_for_this_addon"),
                 headers={NEEDS: "read-token"},
             ) from None
         except pack_install.NeedsToken as err:
@@ -298,10 +300,12 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
         installed) and the file stays for the others; the file goes with the last of them."""
 
         if pack_id in set(_saved(ws, cfg).workspace.plugins.enabled):
-            raise HTTPException(status_code=409, detail="Turn it off first, then remove it.")
+            raise HTTPException(status_code=409, detail=said("routes.turn_it_off_first_then_remove_it"))
         found = next((ep for ep in addon_entry_points() if ep.name == pack_id), None)
         if found is None or found.dist is None:
-            raise HTTPException(status_code=404, detail=f"{pack_id} isn't installed as a package.")
+            raise HTTPException(
+                status_code=404, detail=said("routes.packid_isnt_installed_as_a_package", pack_id=pack_id)
+            )
         # Read before the files go: the package's metadata is among them.
         name, version = found.dist.name, found.dist.version
         if not pack_install.installed_here(name):

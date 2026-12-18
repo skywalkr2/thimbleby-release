@@ -2,7 +2,7 @@
 // it, which drafts the message as an act that opens in Waiting to go out for the person's yes, or snooze the line to a day
 // from a list, with Undo. Nothing is sent from here.
 import { api } from "../lib/api";
-import { useAct } from "../lib/act";
+import { PUT_OFF_WRITES, useAct } from "../lib/act";
 import { useDraftAct, useSendOptions } from "../lib/acts";
 import { day } from "../lib/dates";
 import { useWords } from "../lib/wording";
@@ -42,6 +42,8 @@ export function useQuietChoices(line: QueueLine): QuietChoices {
     void act(
       () => api.snoozeQuietPromise(action, until),
       (done) => ({ message: t("queue.quiet.snoozed", { date: day(until) }), undo: () => api.undoNotNowSuggestion(done.signal) }),
+      undefined,
+      PUT_OFF_WRITES,
     );
   return {
     menu: owed ? [{ id: "follow-up", label: t("queue.quiet.follow_up"), run: () => void followUp() }] : [],

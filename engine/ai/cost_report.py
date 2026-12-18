@@ -15,6 +15,7 @@ days). Nothing here limits or prices a run: limits and estimates keep the app's 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -36,6 +37,8 @@ STATE_FILE = "ai-cost-report.json"
 FAILURES_BEFORE_LINE = 3
 
 #: What to tell the person for each kind of failed read, and what to do about it. The service's words are never read.
+log = logging.getLogger(__name__)
+
 PROBLEMS: dict[str, str] = {
     "auth": "The service didn't accept the billing key. Add it again, or set the hours to 0 to stop asking.",
     "no_key": "The billing key can't be found. Add it again, or set the hours to 0 to stop asking.",
@@ -93,15 +96,26 @@ def _at(text: str) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
+#: How soon a cost read that found no network is tried again (engineering policy, not a setting): it never counts as a
+#: failure, and a read that works goes back to the account's own hours.
+OFFLINE_RETRY_MINUTES = 30
+
+
 def due(store: Any, cfg: Config, now: datetime) -> list[str]:
-    """The accounts to read now: on, and last tried at least `cost_report_hours` ago."""
+    """The accounts to read now: on, and last tried at least `cost_report_hours` ago, or whose read found no network
+    and whose short retry time has come."""
     accounts = read(store)["accounts"]
     found = []
     for name in cfg.ai.providers:
         if not is_on(cfg, name):
             continue
-        tried = (accounts.get(name) or {}).get("tried_at")
-        if tried is None or now - _at(tried) >= timedelta(hours=cfg.ai.providers[name].cost_report_hours):
+        row = accounts.get(name) or {}
+        tried, retry = row.get("tried_at"), row.get("retry_at")
+        if (
+            tried is None
+            or now - _at(tried) >= timedelta(hours=cfg.ai.providers[name].cost_report_hours)
+            or (retry is not None and now >= _at(retry))
+        ):
             found.append(name)
     return found
 
@@ -172,6 +186,10 @@ def run(
         except AiError as err:
             _failed(store, name, now, err.kind, err.retry_after)
             continue
+        except Exception:  # one account failing in a way nothing expected never stops the others being read
+            log.exception("reading the cost report of %s failed", name)
+            _failed(store, name, now, "other", None)
+            continue
         _keep(store, cfg, name, now, readout)
         read_accounts.append(name)
     return read_accounts
@@ -209,6 +227,14 @@ def _failed(store: Any, account: str, now: datetime, kind: str, wait: float | No
     with changing(path_of(store)):
         data = read(store)
         row = dict(data["accounts"].get(account) or {})
+        if kind == "offline":
+            # No network is never a failure: nothing counts toward the line about reads that keep failing, and the
+            # read is tried again after `OFFLINE_RETRY_MINUTES`, not a whole interval later.
+            row["tried_at"] = now.isoformat()
+            row["retry_at"] = (now + timedelta(minutes=OFFLINE_RETRY_MINUTES)).isoformat()
+            data["accounts"][account] = row
+            _write(store, data)
+            return
         # A throttle's asked-for wait moves the next try; any other failure is tried again at the account's own hours.
         tried = now if not wait else now + timedelta(seconds=wait)
         row.update(

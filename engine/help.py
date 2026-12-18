@@ -116,19 +116,37 @@ def settings_lines(cfg: Any) -> list[str]:
     """One line per setting the screens show: what it is called and does, its current value and default, whether the
     screens can change it, and its setting code (which only a setting proposal uses). Never the key, and nothing
     that says where a setting comes from."""
+    from engine import provenance
     from engine import settings as config_screens
 
     shown = askable_settings(cfg)
     codes = config_screens.handles([i.key for i in shown])
+    scope = provenance.current()
     lines = []
     for item in shown:
         change = "changeable" if item.editable else "locked" if item.locked else "not changed from this screen"
-        now = json.dumps(item.value, ensure_ascii=False)
+        # A packet bound to some sides never names another side's project, so a value that does is not written out.
+        now = (
+            json.dumps("set, naming a project outside this question")
+            if scope is not None and _names_hidden_project(scope, item.value)
+            else json.dumps(item.value, ensure_ascii=False)
+        )
         lines.append(
             f"{config_screens.screen_name(item)}: {item.description.rstrip('. ')}. Now {now} "
             f"(default {json.dumps(item.default)}, {change}). Setting code: {codes[item.key]}"
         )
     return lines
+
+
+def _names_hidden_project(scope: Any, value: Any) -> bool:
+    """Whether a setting's value holds the id of a project the packet's scope leaves out."""
+    if isinstance(value, str):
+        return scope.store.read().get("project", value) is not None and scope.hides_project(value)
+    if isinstance(value, dict):
+        return any(_names_hidden_project(scope, v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_names_hidden_project(scope, v) for v in value)
+    return False
 
 
 def capability_lines(store: Any) -> list[str]:

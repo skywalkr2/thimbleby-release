@@ -214,96 +214,81 @@ test("the pages a row opens show nothing internal: a note, a message, what chang
 });
 
 // Runs before the next test, which hands in the same case: the unknown name it asks about is then asked here, in this panel.
-test("S-0349 (X74). on Today's review panel, Not right then Send back on one item leaves the panel with the same items, none listed twice", async ({ page, request, baseURL }) => {
+test("S-0349 (X74). on Handled's review sheet, Correct then Send correction on one item settles to one line with the same items in order, one receipt and the cursor kept", async ({ page, request, baseURL }) => {
   test.setTimeout(180_000);
-  // The reviewer's steps on the screen they named: hand something in that makes several to-dos, open the review on Today, press Not
-  // right on one item, write the note, Send back, and read the panel again once the assistant has run it a second time.
+  // The reviewer's steps on the screen they named: hand something in that makes several to-dos, open the review on Today, press Correct
+  // on the second item, write the note, Send correction, and watch the same open panel while the assistant runs it a second time.
+  // The page is never reloaded: what the test waits on is what the person waits on, the panel settling (the live stream brings it).
   const origin = new URL(baseURL!).origin;
   const cases = (await (await request.get(`${origin}/__e2e/cases`)).json()) as Array<{ id: string; pasted?: string; note?: string; stub_answer?: { ops: Array<{ op: string; text?: string }> } }>;
   const adding = (c: (typeof cases)[number]) => (c.stub_answer?.ops ?? []).filter((o) => o.op === "action.add").length;
   const pick = cases.find((c) => adding(c) >= 3) ?? cases.find((c) => adding(c) >= 2);
   test.skip(!pick, "no case of the fixture adds several to-dos");
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto("?token=e2e-token#today");
-  await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
-  const reviews = page.locator('[data-queue-line="review"]');
+  await page.goto("?token=e2e-token#work/handled");
+  await expect(page.getByRole("heading", { level: 1, name: "Handled for you", exact: true })).toBeVisible(LOADED);
+  // A batch that needs no decision is Handled's (design 7.7), not a line of Today.
+  const reviews = page.locator("[data-handled-batches] li[data-row]");
   const keys = async () => reviews.evaluateAll((all) => all.map((e) => e.getAttribute("data-line-key") ?? ""));
   // Other tests of this file left their own review lines on Today: this hand-in's panel is the one whose line is new.
   await expect(reviews.first()).toBeVisible(LOADED);
   const known = await keys();
   const handed = await page.request.post("api/handin", { headers: AUTH, data: pick!.pasted ? { pasted: `${pick!.pasted}\n\n(handed in again for the review check, ${Date.now()})`, note: pick!.note ?? "" } : { note: `${pick!.note ?? ""} (again, ${Date.now()})` } });
   expect(handed.ok(), await handed.text()).toBe(true);
-  const mine = async () => {
-    // The assistant has finished its run before the page is read, so the line is there to be found.
-    await expect
-      .poll(async () => { const q = ((await (await page.request.get("api/status", { headers: AUTH })).json()) as { requests: { queued: number; running: number } }).requests; return q.queued + q.running === 0; }, { timeout: 90_000 })
+  const idle = () =>
+    expect
+      .poll(async () => { const q = ((await (await page.request.get("api/status", { headers: AUTH })).json()) as { requests: { queued: number; running: number } }).requests; return q.queued + q.running === 0; }, { timeout: 90_000, message: "the assistant has finished its run" })
       .toBe(true);
-    await page.reload();
-    await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
-    // Lines that arrive while the person is in the list wait behind "Show N new items": pressed as they come.
-    const showNew = page.getByRole("button", { name: /^Show \d+ new items?$/ });
-    await expect
-      .poll(
-        async () => {
-          if (await showNew.count()) await showNew.first().click();
-          return (await keys()).filter((k) => !known.includes(k)).length;
-        },
-        { timeout: 90_000, message: "one review line is new" },
-      )
-      .toBe(1);
-    const key = (await keys()).find((k) => !known.includes(k))!;
-    await page.locator(`[data-queue-line="review"][data-line-key="${key}"]`).getByRole("button", { name: "Look over", exact: true }).click();
-    const found = page.locator("[data-batch-detail]");
-    await expect(found.first()).toBeVisible(LOADED);
-    return found.first();
-  };
-  const panel = await mine();
+  await idle();
+  // Lines that arrive while the person is in the list wait behind "Show N new items": pressed as they come, only while it is there.
+  const showNew = page.getByRole("button", { name: /^Show \d+ new items?$/ });
+  await expect
+    .poll(
+      async () => {
+        if (await showNew.count()) await showNew.first().click();
+        return (await keys()).filter((k) => !known.includes(k)).length;
+      },
+      { timeout: 90_000, message: "one review line is new" },
+    )
+    .toBe(1);
+  const mineKey = (await keys()).find((k) => !known.includes(k))!;
+  const mine = page.locator(`[data-handled-batches] li[data-row][data-line-key="${mineKey}"]`);
+  await mine.getByRole("button", { name: "Look over", exact: true }).click();
+  // The one open panel, wherever its line stands: a correction that settles puts the redone work on a line of its own, and the
+  // panel the person had open follows it there (the line names the one it replaces).
+  const panel = page.locator("[data-handled-batches] [data-handled-batch-sheet]");
   const items = panel.locator("[data-batch-item]");
   await expect(items.first()).toBeVisible(LOADED);
-  const texts = async (from = items) => (await from.locator("> span:nth-child(2)").allInnerTexts()).map((x) => x.trim());
+  const texts = async () => (await items.locator("> span:nth-child(2)").allInnerTexts()).map((x) => x.trim());
   const before = await texts();
   expect(before.length).toBeGreaterThanOrEqual(2);
-  const target = items.first();
-  const sentBackText = before[0];
-  await target.getByRole("button", { name: /^Not right/ }).click();
+  const at = 1;
+  const target = items.nth(at);
+  const sentBackText = before[at];
+  await target.getByRole("button", { name: /^Correct: / }).click();
   await target.getByRole("textbox").fill("Not this one");
-  await target.getByRole("button", { name: "Send back" }).click();
-  // The item leaves at once; after the second run finishes the panel holds the same items, with no item twice.
-  await expect
-    .poll(async () => { const q = ((await (await page.request.get("api/status", { headers: AUTH })).json()) as { requests: { queued: number; running: number } }).requests; return q.queued + q.running === 0; }, { timeout: 90_000 })
-    .toBe(true);
-  // The line of the redone request replaces the first one; it is the only line that is new since the hand-in was made.
-  const reopened = await (async () => {
-    // The redone request's line takes the first one's place when the second run is recorded, which can land after the queue
-    // reads empty: Today is read again until the hand-in has one line, and a line that never settles to one still fails.
-    let all: string[] = [];
-    let fresh: string[] = [];
-    await expect
-      .poll(
-        async () => {
-          await page.reload();
-          await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
-          await expect(reviews.first()).toBeVisible(LOADED);
-          all = await keys();
-          fresh = all.filter((k) => !known.includes(k));
-          return fresh.length;
-        },
-        { timeout: 60_000, message: `one review line for the hand-in: ${all.join(", ")}` },
-      )
-      .toBe(1);
-    await page.locator(`[data-queue-line="review"][data-line-key="${fresh[0]}"]`).getByRole("button", { name: "Look over", exact: true }).click();
-    const found = page.locator("[data-batch-detail]");
-    await expect(found.first()).toBeVisible(LOADED);
-    return found.first();
-  })();
-  await expect(reopened.locator("[data-batch-item]").first()).toBeVisible(LOADED);
-  const after = await texts(reopened.locator("[data-batch-item]"));
-  expect(new Set(after).size, `no item is listed twice: ${after.join(" | ")}`).toBe(after.length);
-  // Every item that was not sent back is still in the panel, and nothing is in it that was not before: the sent-back item is back once
-  // when the second run made it again, and gone when the assistant gave the same answer (it then waits for the person).
+  await target.getByRole("button", { name: "Send correction" }).click();
+  // One receipt, said once, naming the item.
+  const toast = page.locator("[data-toast]");
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toContainText(/revisit/);
+  await idle();
+  // The panel settles by itself: the items that were not sent back are all still there, each once and in their first order, and the
+  // sent-back item, when the second run made it again, stands where it was.
   const kept = before.filter((text) => text !== sentBackText);
-  for (const text of kept) expect(after, `"${text}" is still in the panel: ${after.join(" | ")}`).toContain(text);
+  await expect
+    .poll(async () => { const now = await texts(); return kept.every((text) => now.includes(text)); }, { timeout: 60_000, message: "the panel holds every item that was not sent back" })
+    .toBe(true);
+  const after = await texts();
+  expect(new Set(after).size, `no item is listed twice: ${after.join(" | ")}`).toBe(after.length);
+  expect(after.filter((text) => kept.includes(text)), "the kept items are in their first order").toEqual(kept);
   for (const text of after) expect(before, `"${text}" was in the panel before`).toContain(text);
+  if (after.includes(sentBackText)) expect(after.indexOf(sentBackText), "the replacement stands where the item it replaces was").toBe(at);
+  // One line for the hand-in, in the place of the first, with the panel still open on it; the cursor was never dropped to the page.
+  await expect.poll(async () => (await keys()).filter((k) => !known.includes(k)).length, { message: "one review line for the hand-in" }).toBe(1);
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && !!a.closest("[data-handled-batch-sheet], [data-row]"); }), "the cursor is in the panel or on its row").toBe(true);
+  await expect(toast, "still one receipt").toHaveCount(1);
 });
 
 test("sending one item back adds none of the others again", async ({ page, request, baseURL }) => {

@@ -31,12 +31,13 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from engine import audience, entry_rules, version_choices, versions
+from engine import audience, entry_rules, provenance, version_choices, versions
 from engine.connectors import (
     CORE,
     Connector,
     ConnectorContext,
     ConnectorError,
+    FirstWindow,
     SourceItem,
     declared_reads,
     reads,
@@ -80,13 +81,13 @@ class Result:
     taken_in: list[str] = field(default_factory=list)  # request ids a first read took in quietly (not reported as new)
     problem: str | None = None
     note: str | None = None  # something to tell the person that isn't a problem with the source
+    late_window: bool = False  # mail dated inside the source's first import window reached it after its first read
+    held: list[str] = field(default_factory=list)  # items a folder read lacked that were not taken as removed (held)
+    known: int = 0  # how many items the source held before the read, for the share a hold is judged by
 
 
 #: Where an absence calendar's read keeps the names that matched nobody, in the read's saved state.
 ABSENCE_NAMES = "absence_names"
-
-#: What a read says when the same source is already being read.
-ALREADY_READING = "Already reading this source"
 
 _reading: dict[tuple[str, str], threading.Lock] = {}
 _reading_guard = threading.Lock()
@@ -117,19 +118,16 @@ def missing_connector(store: Any, cfg: Any, connector: str) -> str:
     installed, is turned off, or stopped; or this install has nothing by that name."""
     plugin = connector.split("/", 1)[0] if "/" in connector else ""
     if not plugin:
-        return "this install has no way to read it any more. Pick how it is read again (Change, on Connections)"
+        return _said("sources.missing.no_plugin")
     host = store.plugins
     status = getattr(host, "status", {}).get(plugin)
     if plugin not in getattr(host, "candidates", {}):
-        return f'the add-on "{plugin}" that reads it isn\'t installed here. Install it again from Add-ons'
+        return _said("sources.missing.not_installed", plugin=plugin)
     if plugin not in cfg.workspace.plugins.enabled:
-        return f'the add-on "{plugin}" that reads it is turned off. Turn it on in Add-ons'
+        return _said("sources.missing.turned_off", plugin=plugin)
     if status is not None and status.state == "disabled":
-        return f'the add-on "{plugin}" that reads it stopped ({status.reason}). Add-ons says more'
-    return (
-        f'the add-on "{plugin}" doesn\'t read this kind of connection any more. '
-        "Pick how it is read (Change, on Connections)"
-    )
+        return _said("sources.missing.stopped", plugin=plugin, reason=status.reason)
+    return _said("sources.missing.not_read", plugin=plugin)
 
 
 def last_run(store: Any, source: str) -> Any | None:
@@ -151,8 +149,47 @@ def problem_text(store: Any, source: str) -> str | None:
 
 def last_read(store: Any, source: str) -> Any | None:
     """The latest run that actually read the source (not one that found no network or failed)."""
-    runs = [r for r in store.read().find("watch_run", {"source": source}) if r.data["outcome"] in ("ok", "baseline")]
-    return runs[-1] if runs else None
+    return worked_latest(store.read()).get(source)
+
+
+def latest_runs(view: Any) -> dict[str, Any]:
+    """The latest run of each source, by source, built once for a read scope."""
+    return view.derived("the latest run of each source", lambda: view.latest_by("watch_run", "source", "id"))
+
+
+def failing_runs(view: Any) -> dict[str, list[Any]]:
+    """The runs of every source whose latest run did not read it, by source, in the order they were made: found in one
+    statement for all such sources, and built once for a read scope. `unread` takes a source's runs from it, so a
+    computer that is offline costs one read for all its sources, not one for each."""
+
+    def build() -> dict[str, list[Any]]:
+        ids = sorted(s for s, run in latest_runs(view).items() if run.data["outcome"] in _NOT_READ)
+        found: dict[str, list[Any]] = {}
+        if ids:
+            for run in view.find_any("watch_run", "source", ids):
+                found.setdefault(run.data["source"], []).append(run)
+        return found
+
+    return view.derived("the runs of each source whose latest run did not read it", build)
+
+
+def worked_latest(view: Any) -> dict[str, Any]:
+    """The latest run of each source that actually read it, by source, built once for a read scope: a source whose
+    latest run read it is answered by that run, and only when some source's latest run did not is the index walked again
+    for the runs that did."""
+
+    def build() -> dict[str, Any]:
+        latest = latest_runs(view)
+        found = {source: run for source, run in latest.items() if run.data["outcome"] in ("ok", "baseline")}
+        if len(found) < len(latest):
+            found = view.latest_by("watch_run", "source", "id", only=("outcome", ("ok", "baseline")))
+        return found
+
+    return view.derived("the latest worked run of each source", build)
+
+
+#: The outcomes of a run that did not read the source: it failed, found no network, or was told to wait.
+_NOT_READ = ("failed", "offline", "throttled")
 
 
 @dataclass(frozen=True)
@@ -199,18 +236,37 @@ def interval_minutes(store: Any, cfg: Any, source: Any) -> int:
     return int(cfg.watch.calendar_read_minutes if kinds == ["calendar"] else cfg.watch.mail_read_minutes)
 
 
-def unread(store: Any, cfg: Any, source: Any, now: datetime) -> Unread | None:
+#: A latest run or latest read the caller has not looked up (None means it looked and there is none).
+_NOT_LOOKED_UP: Any = object()
+
+
+def unread(
+    store: Any,
+    cfg: Any,
+    source: Any,
+    now: datetime,
+    *,
+    latest: Any = _NOT_LOOKED_UP,
+    runs_of: dict[str, list[Any]] | None = None,
+) -> Unread | None:
     """Whether a source that is on has been failing for longer than `watch.unread_gap_factor` times its own read
     interval, counted from its first failed read in the current run of failures (so one failed read after a long quiet
     gap is not yet a failure). It says `since` the last good read (its first try when it never had one). A read that
     found no network or was throttled neither starts nor ends a failure, so a source that is only offline is never
-    reported."""
+    reported. A caller that asks for many sources passes `runs_of` (`failing_runs`), read once for all of them."""
     if not source.enabled:
         return None
-    runs = store.read().find("watch_run", {"source": source.id})
+    # With the latest run known: a source with no run, or whose latest run read it, is not failing.
+    if latest is not _NOT_LOOKED_UP and (latest is None or latest.data["outcome"] not in _NOT_READ):
+        return None
+    if latest is _NOT_LOOKED_UP:
+        newest = latest_runs(store.read()).get(source.id)  # built once for a read scope, not once for each source
+        if newest is None or newest.data["outcome"] not in _NOT_READ:
+            return None
+    runs = (runs_of or {}).get(source.id) or store.read().find("watch_run", {"source": source.id})
     failing = next((r for r in reversed(runs) if r.data["outcome"] not in ("offline", "throttled")), None)
     if failing is None or failing.data["outcome"] != "failed":
-        return None
+        return _unread_for_waiting(store, cfg, source, runs, now)
     read = last_read(store, source.id)
     since = str((read or runs[0]).data["started_at"])
     began = failing
@@ -232,13 +288,37 @@ def unread(store: Any, cfg: Any, source: Any, now: datetime) -> Unread | None:
     return Unread(since=since, kind=kind, problem=problem)
 
 
-def stale_since(store: Any, cfg: Any, source: Any, now: datetime) -> str | None:
+def _unread_for_waiting(store: Any, cfg: Any, source: Any, runs: list[Any], now: datetime) -> Unread | None:
+    """A source whose latest reads found no network or were told to wait for longer than the gap its own interval allows
+    (`watch.unread_gap_factor` times it, from the first try of the current run of waits): it is named,
+    with when it was last read and why, never as failing. Shorter than the gap it is only a source that waited."""
+    if not runs or runs[-1].data["outcome"] not in ("offline", "throttled"):
+        return None
+    kind = runs[-1].data["outcome"]
+    read = last_read(store, source.id)
+    since = str((read or runs[0]).data["started_at"])
+    # The gap is counted from the first try of the current run of waits, as for failed reads: a computer that slept
+    # through its reads and wakes with no network isn't named at its first try.
+    began = runs[-1]
+    for run in reversed(runs):
+        if run.data["outcome"] not in ("offline", "throttled"):
+            break
+        began = run
+    if now - datetime.fromisoformat(str(began.data["started_at"])) <= timedelta(
+        minutes=interval_minutes(store, cfg, source) * cfg.watch.unread_gap_factor
+    ):
+        return None
+    return Unread(since=since, kind=kind, problem=word(cfg, f"read.unread_{kind}"))
+
+
+def stale_since(store: Any, cfg: Any, source: Any, now: datetime, *, read: Any = _NOT_LOOKED_UP) -> str | None:
     """When a source that is on was last read, when that was more than `watch.stale_after_hours` ago, so a screen that
     would say nothing needs the person names it. None for a source that is off, one never read (it is not read yet, a
     state of its own) and one read within the time."""
     if not source.enabled:
         return None
-    read = last_read(store, source.id)
+    if read is _NOT_LOOKED_UP:
+        read = last_read(store, source.id)
     if read is None:
         return None
     since = str(read.data["started_at"])
@@ -283,6 +363,177 @@ def old_data(store: Any, cfg: Any, source: Any, now: datetime) -> OldData | None
     if not _is_old(source, made, now):
         return None
     return OldData(made, max(1, (now - datetime.fromisoformat(made)).days))
+
+
+def worked_runs(view: Any, source_id: str) -> list[Any]:
+    """The reads of a source that worked, in the order they were made."""
+    return [r for r in view.find("watch_run", {"source": source_id}) if r.data["outcome"] in ("ok", "baseline")]
+
+
+@dataclass(frozen=True)
+class OlderCopy:
+    """A source whose latest read served an older copy that nothing was compared with: when that copy was made (none
+    when the read didn't say), when the newer copy was last read, and the run to accept it on."""
+
+    made_at: str | None
+    newer_seen_at: str | None
+    run: str
+
+
+def older_copy(view: Any, source: Any, *, read: Any = _NOT_LOOKED_UP) -> OlderCopy | None:
+    """The older-copy state of a source that is on: its latest read served a copy made before the newest one it has
+    served, and the person hasn't chosen to use that copy from now on. None for a source that is off, one whose latest
+    read was an ordinary one, and one whose older copy was accepted."""
+    if not source.enabled:
+        return None
+    worked = None
+    if read is _NOT_LOOKED_UP:
+        read = worked_latest(view).get(source.id)
+    if read is None or not read.data.get("older_copy") or read.data.get("copy_baseline"):
+        return None
+    if worked is None:
+        worked = worked_runs(view, source.id)
+    newest = newest_copy_mark(worked)
+    newer = next(
+        (
+            str(r.data["started_at"])
+            for r in reversed(worked)
+            if not r.data.get("older_copy") and newest is not None and _moment(r.data.get("generated_at")) == newest
+        ),
+        None,
+    )
+    made = read.data.get("copy_made_at")
+    return OlderCopy(str(made) if made else None, newer, read.id)
+
+
+def quiet_since(store: Any, cfg: Any, source: Any, now: datetime, *, read: Any = _NOT_LOOKED_UP) -> str | None:
+    """When the newest file of a watched folder was changed, when that is longer ago than the source's own read
+    interval times `watch.unread_gap_factor`, and at least `watch.stale_after_hours`, and the source can't say its data
+    is fresh. A folder that has no new file says only that: whether it is still being kept in step with its cloud drive
+    can't be seen from here, so it is never "nothing new" and never verified coverage. None for a source that is off,
+    one that isn't a folder, one whose latest read wasn't whole, one that verifies its own freshness, and one that
+    changed lately."""
+    if not source.enabled or source.connector not in versions.FOLDER_CONNECTORS:
+        return None
+    if read is _NOT_LOOKED_UP:
+        read = last_read(store, source.id)
+    if read is None or read.data.get("freshness_verified") or read.data.get("readable") is False:
+        return None
+    changed = _moment(read.data.get("last_change_seen"))
+    if changed is None:
+        return None
+    # The gap is the source's own allowance, never less than a day (`watch.stale_after_hours`): a folder is quiet
+    # after a day without a new file, not minutes after its last one.
+    gap = max(
+        timedelta(minutes=interval_minutes(store, cfg, source) * cfg.watch.unread_gap_factor),
+        timedelta(hours=cfg.watch.stale_after_hours),
+    )
+    if now - changed <= gap:
+        return None
+    return changed.isoformat()
+
+
+def expected_change_missing(store: Any, cfg: Any, source: Any, now: datetime) -> str | None:
+    """When a source that expects change (`expect_change_days`) last had any, if that is longer ago than the days it
+    expects: the newest time its latest read found on an item, or the latest read that handed something in, whichever
+    is later. None when it expects none, or change came in time."""
+    if not source.enabled or not source.expect_change_days:
+        return None
+    read = last_read(store, source.id)
+    if read is None:
+        return None
+    moments = [m for m in (_moment(read.data.get("last_change_seen")),) if m is not None]
+    for run in reversed(store.read().find("watch_run", {"source": source.id})):
+        if run.data["outcome"] in ("ok", "baseline") and (run.data.get("new") or run.data.get("changed")):
+            if (made := _moment(run.data["started_at"])) is not None:
+                moments.append(made)
+            break
+    if not moments:
+        return None
+    latest = max(moments)
+    if now - latest <= timedelta(days=source.expect_change_days):
+        return None
+    return latest.isoformat()
+
+
+@dataclass(frozen=True)
+class RemovalHold:
+    """A folder read that was held instead of taken as removals: how many files it lacked, how many it held before,
+    since when, and whether the person chose to wait for them to come back."""
+
+    count: int
+    known: int
+    since: str
+    waiting: bool
+    run: str
+
+
+def removal_hold(view: Any, source: Any) -> RemovalHold | None:
+    """What a source's latest read held back, if anything, for a source that is on."""
+    if not source.enabled:
+        return None
+    read = worked_latest(view).get(source.id)
+    held = (read.data.get("removal_hold") if read is not None else None) or None
+    if not held or not held.get("keys"):
+        return None
+    return RemovalHold(
+        len(held["keys"]),
+        int(held.get("known") or 0),
+        str(held.get("since") or read.data["started_at"]),
+        held.get("answered") == "wait",
+        read.id,
+    )
+
+
+def confirm_removals(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None = None) -> list[str]:
+    """The person's answer "They were removed": hand in the removals a read held back, now. Returns the requests made.
+    Nothing happens when nothing is held. The files that came back since stay as they are."""
+    now = now or datetime.now(UTC)
+    source = next((s for s in cfg.watch.sources if s.id == source_id), None)
+    if source is None:
+        raise StoreError(_said("sources.no_source", source=source_id))
+    with _read_lock(ws, source_id):
+        held = removal_hold(store.read(), source)
+        if held is None:
+            return []
+        run = store.read().get("watch_run", held.run)
+        keys = list(run.data["removal_hold"]["keys"])
+        seen = {
+            s.data["key"]: s
+            for s in store.read().find("snapshot", {"source": source_id})
+            if not s.data["gone"] and s.data["key"] in keys
+        }
+        made = _conclude_removals(ws, store, cfg, source, seen, [k for k in keys if k in seen], now, False)
+        with store.transaction() as tx:
+            tx.update(
+                "watch_run",
+                run.id,
+                {"removal_hold": None, "removed": int(run.data.get("removed") or 0) + len(made)},
+                WriteContext(actor="pm", trust="trusted", op="watch.removals_confirmed"),
+                read_version=store.read().get("watch_run", run.id).version,
+            )
+        return made
+
+
+def wait_for_files(store: Any, cfg: Any, source_id: str) -> bool:
+    """The person's answer "Wait for them to come back": the hold stays and says no more. Returns whether one was
+    held."""
+    source = next((s for s in cfg.watch.sources if s.id == source_id), None)
+    if source is None:
+        raise StoreError(_said("sources.no_source", source=source_id))
+    held = removal_hold(store.read(), source)
+    if held is None:
+        return False
+    run = store.read().get("watch_run", held.run)
+    with store.transaction() as tx:
+        tx.update(
+            "watch_run",
+            run.id,
+            {"removal_hold": {**run.data["removal_hold"], "answered": "wait"}},
+            WriteContext(actor="pm", trust="trusted", op="watch.removals_wait"),
+            read_version=run.version,
+        )
+    return True
 
 
 def due(store: Any, cfg: Any, now: datetime) -> list[str]:
@@ -336,10 +587,10 @@ def refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None 
     the same moment: when another read of it is under way this one does nothing and says so (outcome "busy"). The
     router makes the assistant's sorting run for mail the rules can't place; left out, one is made when it is needed."""
     if not any(s.id == source_id for s in cfg.watch.sources):
-        raise StoreError(f"there is no source {source_id}")
+        raise StoreError(_said("sources.no_source", source=source_id))
     lock = _read_lock(ws, source_id)
     if not lock.acquire(blocking=False):
-        return Result(source_id, "busy", note=ALREADY_READING)
+        return Result(source_id, "busy", note=_said("sources.busy"))
     try:
         result = _refresh(ws, store, cfg, source_id, now, router)
     finally:
@@ -364,7 +615,7 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
     clock = time.monotonic()
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
-        raise StoreError(f"there is no source {source_id}")
+        raise StoreError(_said("sources.no_source", source=source_id))
     worked = [
         r for r in store.read().find("watch_run", {"source": source.id}) if r.data["outcome"] in ("ok", "baseline")
     ]
@@ -380,15 +631,16 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
             first = err.errors()[0]
             where = ".".join(str(p) for p in first["loc"]) or "settings"
             raise AddonMissing(
-                f"its settings don't fit: {where}: {reason_of(first)}. {advice_for('no_access')}"
+                _said("sources.settings_dont_fit", where=where, reason=reason_of(first), advice=advice_for("no_access"))
             ) from None
-        poll = _poll(store, connector, settings, state, ws, cfg, now, source.account)
+        window = _first_window(source, now) if not worked else None
+        poll = _poll(store, connector, settings, state, ws, cfg, now, source.account, window)
     except ConnectorError as err:
         return _failed_read(store, cfg, source, err, now, clock)
     if source.holds == "absence":
         return _read_absence(store, cfg, source, poll, settings, now, clock)
     if _served_older_copy(worked, poll.generated_at):
-        return _record_older_copy(store, source, worked, now, clock)
+        return _record_older_copy(store, source, worked, poll, now, clock)
     if worked and _is_old(source, poll.generated_at, now):
         return _record_stale_copy(store, source, worked, poll, now, clock)
     read_before = any(
@@ -424,16 +676,23 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         result.new.extend(taken.new)
         result.changed.extend(taken.changed)
     else:
-        result = _compare(ws, store, cfg, source, poll, now, baseline, recent, router, catching_up)
+        from engine import source_intake as _intake
+
+        late = None if baseline else _intake.first_window_of(store, source.id)
+        result = _compare(ws, store, cfg, source, poll, now, baseline, recent, router, catching_up, late)
     from engine import source_entries, source_intake
 
     source_entries.keep(store, cfg, source, poll.items, now)
 
+    covers = source_intake.from_now_covers(ws, store, cfg, source) if taking_in else None
+    from_now = covers is not None
     back_to = (
         source_intake.looked_back_to(source, poll.items, now, poll.capped or bool(poll.state.get("capped")))
         if taking_in
         else None
     )
+    if from_now and back_to is not None:
+        back_to = now.astimezone(UTC).date()  # nothing older than this read was looked at
     _record(
         store,
         source.id,
@@ -448,12 +707,17 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
         skipped=skipped_counts(poll.unreadable),
         state=poll.state,
         generated_at=poll.generated_at,
+        **_read_facts(poll, old),
+        removal_hold=_hold_of(store, source, result, now),
         old_data=old,
         looked_back_to=back_to.isoformat() if back_to else None,
         asks_full_read=bool(back_to),
+        **({"from_now": back_to.isoformat(), "from_now_covers": covers} if from_now and back_to and covers else {}),
     )
     if taking_in:
-        result.taken_in = source_intake.take_in(ws, store, cfg, source, now, router, back_to)
+        result.taken_in = source_intake.take_in(ws, store, cfg, source, now, router, back_to, from_now)
+    elif result.late_window:
+        result.taken_in = source_intake.take_late(ws, store, cfg, source, now, router)
     _close_question(store, source.id)
     _tell_unreadable(store, cfg, source, poll.unreadable)
     if baseline:
@@ -479,24 +743,62 @@ def _moment(value: Any) -> datetime | None:
     return made if made.tzinfo is not None else None
 
 
-def _newest_copy(worked: list[Any]) -> datetime | None:
-    """The newest time a source's own data was made, over the reads that worked."""
-    seen = [m for r in worked if (m := _moment(r.data.get("generated_at"))) is not None]
-    return max(seen) if seen else None
+def _read_facts(poll: Any, old: bool) -> dict[str, Any]:
+    """Three facts a read keeps apart: `readable` (it listed everything the source holds), `last_change_seen` (the
+    newest time on any item it found) and `freshness_verified` (the source gave its own time, and the data was not
+    old). Sync failure is never inferred from the age of the items alone."""
+    seen = [m for i in poll.items if (m := _moment(i.changed_at)) is not None]
+    return {
+        "readable": bool(poll.complete),
+        "last_change_seen": max(seen).isoformat() if seen else None,
+        "freshness_verified": bool(poll.generated_at) and not old,
+    }
+
+
+def _hold_of(store: Any, source: Any, result: Result, now: datetime) -> dict[str, Any] | None:
+    """What a folder read holds back: the items it lacked that were not taken as removed, with how many items the
+    folder held, since when it was held and whether the person chose to wait. None when nothing is held."""
+    if not result.held:
+        return None
+    before = last_read(store, source.id)
+    prior = (before.data.get("removal_hold") if before is not None else None) or {}
+    same = bool(prior) and set(result.held) <= set(prior.get("keys") or [])
+    return {
+        "keys": sorted(result.held),
+        "known": result.known,
+        "since": prior["since"] if same and prior.get("since") else now.isoformat(),
+        "answered": prior.get("answered") if same else None,
+    }
+
+
+def newest_copy_mark(worked: list[Any]) -> datetime | None:
+    """The newest time a source's own data was made, over the reads that worked, in the order they were made. A read
+    the person accepted as the copy to use from now on (`copy_baseline`) sets the mark to that copy's time, whatever it
+    was before; the reads after it count from there."""
+    mark: datetime | None = None
+    for r in worked:
+        accepted = _moment(r.data.get("copy_baseline"))
+        if accepted is not None:
+            mark = accepted
+            continue
+        made = _moment(r.data.get("generated_at"))
+        if made is not None and (mark is None or made > mark):
+            mark = made
+    return mark
 
 
 def _served_older_copy(worked: list[Any], generated_at: str | None) -> bool:
     """Whether the source says its data was made before the newest copy it has served: a restore or a cache. A source
     that says no time is read at the time of the read, which never goes back."""
-    made, newest = _moment(generated_at), _newest_copy(worked)
+    made, newest = _moment(generated_at), newest_copy_mark(worked)
     return made is not None and newest is not None and made < newest
 
 
-def _record_older_copy(store: Any, source: Any, worked: list[Any], now: datetime, clock: float) -> Result:
+def _record_older_copy(store: Any, source: Any, worked: list[Any], poll: Any, now: datetime, clock: float) -> Result:
     """Keep the read as one that compared nothing: the newest copy's state and time stay as they were, so the older copy
     is never compared, stored or filed, and the next read of the newest copy compares with what it did before."""
     last = worked[-1].data
-    newest = _newest_copy(worked)
+    newest = newest_copy_mark(worked)
     _record(
         store,
         source.id,
@@ -504,10 +806,12 @@ def _record_older_copy(store: Any, source: Any, worked: list[Any], now: datetime
         clock,
         "ok",
         older_copy=True,
+        copy_made_at=poll.generated_at,
         state=dict(last.get("state") or {}),
         generated_at=newest.isoformat() if newest else None,
         old_data=bool(last.get("old_data")),
     )
+    _close_question(store, source.id)  # the source was read, so the question that it can't be is closed
     return Result(source.id, "ok", note=word(None, "read.older_copy"))
 
 
@@ -527,6 +831,7 @@ def _record_stale_copy(store: Any, source: Any, worked: list[Any], poll: Any, no
         unreadable=unreadable_dicts(poll.unreadable),
         skipped=skipped_counts(poll.unreadable),
     )
+    _close_question(store, source.id)  # the source was read, so the question that it can't be is closed
     return Result(source.id, "ok")
 
 
@@ -670,6 +975,20 @@ def _own_key(seen: dict[str, Any], item: SourceItem) -> SourceItem:
     return item if key == item.key else replace(item, key=key)
 
 
+def _first_window(source: Any, now: datetime) -> FirstWindow | None:
+    """The window a first read that takes in quietly is limited to, as the core applies it (`source_intake`); None for
+    a source read in another first-read mode, or a folder of the person's own words, which is taken in whole."""
+    from engine import capture
+    from engine.config.schema import MAIL_IMPORT_MAX_DAYS, MAIL_IMPORT_MAX_ITEMS
+
+    if source.first_run != "intake" or capture.is_capture(source):
+        return None
+    days = min(int(source.first_run_days), MAIL_IMPORT_MAX_DAYS)
+    return FirstWindow(
+        since=now - timedelta(days=days), days=days, max_days=MAIL_IMPORT_MAX_DAYS, max_items=MAIL_IMPORT_MAX_ITEMS
+    )
+
+
 def _poll(
     store: Any,
     connector: Connector,
@@ -679,6 +998,7 @@ def _poll(
     cfg: Any,
     now: datetime,
     account: str | None = None,
+    first_window: FirstWindow | None = None,
 ) -> Any:
     context = ConnectorContext(
         workspace_root=ws.root,
@@ -686,6 +1006,7 @@ def _poll(
         timezone=cfg.workspace.user.timezone,
         hosted=cfg.server.mode == "hosted",
         fetch_deadline_seconds=cfg.steward.fetch_deadline_minutes * 60.0,
+        first_window=first_window,
     )
     if "/" not in connector.name:
         return connector.poll(settings, state, context)
@@ -754,15 +1075,23 @@ def _held_by_twins(store: Any, cfg: Any, source: Any) -> set[str]:
     return {snap.data["key"] for sid in twins for snap in store.read().find("snapshot", {"source": sid})}
 
 
-def _held_message_ids(store: Any, source: Any) -> set[str]:
-    """The Message-IDs of the messages another source already holds, whatever its account: a message sent to several
-    mailboxes of one person (or sent by them to themselves) is held by each under that mailbox's own key but with one
-    Message-ID, and is one message, taken in once by whichever source read it first."""
-    return {
-        str(snap.data["message"]["message_id"])
-        for snap in store.read().list("snapshot")
-        if snap.data.get("source") != source.id and (snap.data.get("message") or {}).get("message_id")
-    }
+class _HeldMessageIds:
+    """Whether another source already holds a message, by its Message-ID, whatever its account: a message sent to
+    several mailboxes of one person (or sent by them to themselves) is held by each under that mailbox's own key but
+    with one Message-ID, and is one message, taken in once by whichever source read it first. Each Message-ID asked
+    about is looked up through its index, so a read of a few new messages never goes over every saved one."""
+
+    def __init__(self, store: Any, source: Any) -> None:
+        self.view, self.source = store.read(), source.id
+        self.known: dict[str, bool] = {}
+
+    def __contains__(self, message_id: object) -> bool:
+        if not message_id:
+            return False
+        key = str(message_id)
+        if key not in self.known:
+            self.known[key] = self.view.message_held_apart_from(key, self.source)
+        return self.known[key]
 
 
 class MessageIndex:
@@ -888,8 +1217,9 @@ def _compare(
     recent: timedelta | None = None,
     router: Any = None,
     catching_up: bool = False,
+    window: Any = None,
 ) -> Result:
-    from engine import capture
+    from engine import capture, source_intake
 
     result = Result(source.id, "ok")
     # Mail handed in as the person's own capture is not this comparison's: it isn't outside content to compare again.
@@ -903,7 +1233,7 @@ def _compare(
     own_ids: set[str] | None = None
     unplaced: dict[str, dict[str, Any]] = {}
     held_by_twins = _held_by_twins(store, cfg, source)
-    held_ids = _held_message_ids(store, source)
+    held_ids = _HeldMessageIds(store, source)
     plain = entry_rules.Plain(store.read(), cfg, source.id)
     folder = source.connector in versions.FOLDER_CONNECTORS and cfg.watch.versions.enabled
     asking = People(store, cfg).pm if folder else None
@@ -922,8 +1252,6 @@ def _compare(
             found,
             cfg.watch.versions,
             source.id,
-            give_up=version_choices.given_up(store.read(), source.id),
-            ask=asking is not None,
             followed=followed,
         )
     for listed_item in poll.items:
@@ -972,6 +1300,13 @@ def _compare(
             closed = {"rule": VERSION_RULE, "reason": older}
         replaces = families.replaces(item.key) if families and not older else None
         handed = not baseline or (recent is not None and is_recent(details, item.changed_at, now, recent))
+        if handed and before is None and item.message is not None and window is not None:
+            # Mail dated before this source's first read belongs to its first import, never to what is new: inside
+            # the window it is handed in under the first window's go and cap, before the window it is only noted.
+            where = source_intake.window_kind(window, item)
+            if where is not None:
+                handed = False
+                result.late_window = result.late_window or where == "window"
         if handed and before is None and item.message is not None and item.key in held_by_twins:
             handed = False  # another source of this account took this message in already: one message, one item
         if handed and before is None and item.message is not None and item.message.message_id in held_ids:
@@ -1040,7 +1375,48 @@ def _compare(
         (result.new if entry.change == "new" else result.changed).append(request)
     result.new.extend(_hand_in_burst(ws, store, cfg, source, burst, now, home, personal_keys, save, catching_up))
     gone_keys = [k for k in seen if k not in listed] if poll.complete else [k for k in poll.removed if k in seen]
-    for key in gone_keys:
+    # Something the read listed but couldn't read is still there.
+    unreadable = {u.key for u in poll.unreadable}
+    gone_keys = [k for k in gone_keys if k not in unreadable]
+    if not baseline and poll.complete and _doubtful(store, cfg, source, len(seen), gone_keys):
+        # What a read lacks is not concluded gone when it is nearly all the folder held (a drive that disconnected
+        # lists nothing): the last trusted baseline stays and the person chooses.
+        result.held, result.known = gone_keys, len(seen)
+        return result
+    result.removed.extend(_conclude_removals(ws, store, cfg, source, seen, gone_keys, now, baseline, families))
+    return result
+
+
+def _doubtful(store: Any, cfg: Any, source: Any, known: int, gone: list[str]) -> bool:
+    """Whether the removal of `gone` of the `known` items of a folder is too much to take on trust: every item it held
+    (one file included), at least `watch.mass_removal_share` of them and at least five, or any of what an earlier read
+    already held for the person while that hold stands."""
+    if not gone or source.connector not in versions.FOLDER_CONNECTORS:
+        return False
+    if len(gone) >= known:
+        return True
+    if len(gone) >= 5 and len(gone) / known >= cfg.watch.mass_removal_share:
+        return True
+    before = last_read(store, source.id)
+    prior = (before.data.get("removal_hold") if before is not None else None) or {}
+    return bool(prior) and set(gone) <= set(prior.get("keys") or [])
+
+
+def _conclude_removals(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    source: Any,
+    seen: dict[str, Any],
+    keys: list[str],
+    now: datetime,
+    baseline: bool,
+    families: Any = None,
+) -> list[str]:
+    """Mark each of these saved items gone and, when the source reports removals, hand each in as removed. Returns the
+    requests made."""
+    made: list[str] = []
+    for key in keys:
         snapshot = seen[key]
         with store.transaction() as tx:
             tx.update("snapshot", snapshot.id, {"gone": True}, _WATCHER, read_version=snapshot.version)
@@ -1054,8 +1430,8 @@ def _compare(
             older = families.older_than_current(key, snapshot.data.get("changed_at"), gone=True) if families else None
             if older and closed is None:
                 closed = {"rule": VERSION_RULE, "reason": older}
-            result.removed.append(_hand_in(ws, store, tx, cfg, source, gone, "removed", text, now, closed))
-    return result
+            made.append(_hand_in(ws, store, tx, cfg, source, gone, "removed", text, now, closed))
+    return made
 
 
 def _assistant_sorted(
@@ -1079,6 +1455,8 @@ def _assistant_sorted(
         [mail_sorting.header_of(key, facts, cfg.watch.mail_kinds, cfg) for key, facts in unplaced.items()],
         data_level_of(cfg, source),
         go,
+        provenance.sides_of_source(store.read(), cfg, source.id),
+        source.id,
     )
     marks = {
         key: {
@@ -1199,7 +1577,16 @@ def first_go_sorting_range(
     for source_id, items in found.items():
         headers = [mail_sorting.header_of(item.key, facts, cfg.watch.mail_kinds, cfg) for _, _, item, facts in items]
         level = data_level_of(cfg, sources[source_id])
-        soon, most, missing = mail_sorting.estimate_range(ws, cfg, router, headers, level, store.read())
+        soon, most, missing = mail_sorting.estimate_range(
+            ws,
+            cfg,
+            router,
+            headers,
+            level,
+            store.read(),
+            provenance.sides_of_source(store.read(), cfg, source_id),
+            source_id,
+        )
         runs += -(-len(headers) // cfg.watch.sorting_batch)
         likely += soon
         at_most += most
@@ -1539,7 +1926,7 @@ def _hand_in(
         if item.event is not None and entry_rules.carries_invitation(item.event, *entry_rules.identity(tx, cfg)):
             data["source_invitation"] = True
     if extra:
-        data.update({k: v for k, v in extra.items() if not closed or k == "intake"})
+        data.update({k: v for k, v in extra.items() if not closed or k in ("intake", "scope")})
     request = tx.create("request", data, ctx)
     for older in folded:
         tx.update(
@@ -1555,8 +1942,8 @@ def _hand_in(
 def _waiting_for(tx: Any, source: str, key: str) -> list[Any]:
     """Requests for earlier changes to this item that the assistant hasn't started, oldest first."""
     found = []
-    for request in tx.list("request"):
-        if request.data["state"] != "queued" or not request.data.get("source"):
+    for request in tx.find("request", {"state": "queued"}):
+        if not request.data.get("source"):
             continue
         record = tx.get("source", request.data["source"])
         watched = record.data.get("watched") if record else None
@@ -1603,34 +1990,12 @@ def _record(store: Any, source: str, now: datetime, clock: float, outcome: str, 
         )
 
 
-WHAT_TO_DO = {
-    "auth": "Sign in to it again, then it is read on its next turn.",
-    "no_access": "Check what it reads (Change, on Connections), or sign in again and allow access to it.",
-    "not_found": "Check that it is still there and that its settings on Connections name it right (Change).",
-    "outage": "The service it is on seems to be failing; it is tried again on its schedule.",
-    "unreadable": "Something it holds stopped the read, so it is tried again on its schedule.",
-}
-
-
-#: What went wrong, by kind of failure, in the app's own words. A connector's detail is shown behind "Show details" and
-#: never as the sentence, since it may carry a service's own reply; only a failure the app itself found (`addon`) is its
-#: own detail.
-WHAT_WENT_WRONG = {
-    "auth": "Its sign-in stopped working.",
-    "no_access": "It isn't allowed to read that.",
-    "not_found": "It couldn't find what it reads.",
-    "outage": "The service it reads from isn't answering.",
-    "unreadable": "Something it holds couldn't be read.",
-}
-WENT_WRONG_GENERIC = "It couldn't be read."
-
-
 def plain_what(kind: str, detail: str | None, own: bool = False) -> str:
     """The first sentence of a problem: the detail when it is in the app's own words (it found the fault itself, or a
     connector it ships wrote it), else the kind's usual sentence."""
     if (own or kind == "addon") and detail:
         return detail
-    return WHAT_WENT_WRONG.get(kind, WENT_WRONG_GENERIC)
+    return advice_sentence("sources.what." + kind) or advice_sentence("sources.what.generic")
 
 
 ADVICE_FILE = Path(__file__).parent / "defaults" / "source_advice.yaml"
@@ -1671,7 +2036,7 @@ def advice_for(kind: str, advice_key: str | None = None) -> str:
     one. The screen words the same key from its own sheet."""
     if advice_key and advice_key in _advice():
         return _advice()[advice_key]
-    return WHAT_TO_DO.get(kind, "")
+    return advice_sentence("sources.todo." + kind)
 
 
 def advice_sentence(key: str) -> str:
@@ -1679,11 +2044,16 @@ def advice_sentence(key: str) -> str:
     return _advice().get(key, "")
 
 
+def _said(key: str, /, **values: Any) -> str:
+    """A sentence of the advice sheet with its places filled in."""
+    return advice_sentence(key).format(**values)
+
+
 def _problem(what: str, advice: str) -> str:
     """What went wrong and what to do, as sentences (no second full stop when the words already end one)."""
     what = what if what.endswith((".", "!", "?")) else what + "."
     what = what[:1].upper() + what[1:]  # a service's own words begin lower case; a sentence begins with a capital
-    return f"{what} {advice}".strip()
+    return " ".join([what, advice]).strip()
 
 
 def _own_words(source: Any, err: ConnectorError) -> bool:
@@ -1696,7 +2066,11 @@ def _maybe_ask(store: Any, cfg: Any, source: Any, err: ConnectorError) -> str:
     """The problem in words; at the configured count of failures in a row, one question to the person."""
     where = source.label or source.id
     own = _own_words(source, err)
-    what = f"{where} can't be read: {err.detail}" if own else f"{where} can't be read"
+    what = (
+        _said("sources.cant_read_why", where=where, detail=err.detail)
+        if own
+        else _said("sources.cant_read", where=where)
+    )
     problem = _problem(what, advice_for(err.kind, err.advice_key))
     if failures_in_a_row(store, source.id) != cfg.watch.failures_before_asking:
         return problem
@@ -1712,7 +2086,7 @@ def _maybe_ask(store: Any, cfg: Any, source: Any, err: ConnectorError) -> str:
             "question",
             {
                 "to": pm,
-                "title": f"{where} can't be read",
+                "title": _said("sources.cant_read", where=where),
                 "text": problem,
                 "kind": "decision",
                 "resolves": {"kind": "watch", "source": source.id},
@@ -1748,12 +2122,9 @@ def _tell_unreadable(store: Any, cfg: Any, source: Any, unreadable: Sequence[Any
         return
     where = source.label or source.id
     count = len(items)
-    title = f"Look at the {count} item{'s' if count != 1 else ''} in {where} that couldn't be read"
-    text = (
-        "These weren't read, so nothing in them has been looked at: "
-        + "; ".join(f"{i['key']} ({i['reason']})" for i in items)
-        + f". The rest of {where} was read. Open them in the service itself."
-    )
+    title = _said("sources.unreadable.title." + ("one" if count == 1 else "other"), count=count, where=where)
+    listed = "; ".join(_said("sources.unreadable.item", key=i["key"], reason=i["reason"]) for i in items)
+    text = _said("sources.unreadable.text", items=listed, where=where)
     resolves = {"kind": "watch_unreadable", "source": source.id, "items": items}
     with store.transaction() as tx:
         if open_one is None:
@@ -1784,7 +2155,7 @@ def record_crash(store: Any, source_id: str, now: datetime, err: BaseException) 
         time.monotonic(),
         "failed",
         error_kind="unreadable",
-        error="something in it couldn't be read",
+        error=_said("sources.crash"),
     )
 
 
@@ -1921,7 +2292,7 @@ def _hand_in_recent(
     now = now or datetime.now(UTC)
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
-        raise StoreError(f"there is no source {source_id}")
+        raise StoreError(_said("sources.no_source", source=source_id))
     window = timedelta(hours=source.first_run_hours)
     return _hand_in_window(
         ws, store, cfg, source_id, now, router, lambda data: is_recent(data, data.get("changed_at"), now, window)
@@ -1947,7 +2318,7 @@ def _hand_in_window(
 
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
-        raise StoreError(f"there is no source {source_id}")
+        raise StoreError(_said("sources.no_source", source=source_id))
     handed = {
         (s.data.get("watched") or {}).get("key")
         for s in store.read().list("source")

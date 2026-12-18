@@ -12,10 +12,11 @@ that builds over days). A line is held only when its kind is in `HELD_KINDS`."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from engine import reminder_lines
+from engine import reminder_lines, sides
 from engine.plugin_api import TODAY_GROUPS
 from engine.reminders import release_at
 
@@ -70,12 +71,20 @@ def _from_request(req: Any, sources: dict[str, Any]) -> datetime | None:
 def causes(
     lines: list[Any],
     reader: Any,
-    requests: dict[str, Any],
-    by_changeset: dict[str, Any],
+    requests: Any,
+    by_changeset: Any,
     sources: dict[str, Any],
+    mine: Callable[[], set[str]] | None = None,
 ) -> dict[str, datetime]:
-    """The moment each line's cause came in, by the line's key, for the lines the assistant added on its own."""
-    mine = {r.data["source"] for r in requests.values() if r.data.get("origin") == "pm" and r.data.get("source")}
+    """The moment each line's cause came in, by the line's key, for the lines the assistant added on its own. `mine`
+    gives the sources the person's own notes made, when the caller can say them without reading every request."""
+
+    def own_notes() -> set[str]:
+        if mine is not None:
+            return mine()
+        return {r.data["source"] for r in requests.values() if r.data.get("origin") == "pm" and r.data.get("source")}
+
+    found_mine: set[str] | None = None
     found: dict[str, datetime] = {}
     for line in lines:
         if line.kind not in HELD_KINDS:
@@ -94,13 +103,29 @@ def causes(
                 if not source and (data.get("resolves") or {}).get("action"):
                     action = reader.get("action", data["resolves"]["action"])
                     source = action.data.get("source") if action is not None else None
-            if source in mine:
+            if found_mine is None:
+                found_mine = own_notes()
+            if source in found_mine:
                 continue
             received = _moment((sources.get(source or "") or {}).get("received_at")) if source else None
             at = received or _moment(line.since)
         if at is not None:
             found[line.key] = at
     return found
+
+
+def hours_of(view: Any, cfg: Any, side: str | None) -> str:
+    """Which hours a side keeps: `working` (the person's working hours, outside quiet hours) or `any` (any time outside
+    quiet hours). A line on no side keeps the working hours, unless the workspace has no side but Personal, when
+    it is the person's own life."""
+    project = cfg.workspace.project
+    personal = sides.personal_project(view, cfg)
+    if side is None:
+        return project.personal_hours if personal and len(sides.side_ids(view, cfg)) == 1 else "working"
+    if side == personal:
+        return project.personal_hours
+    entry = next((e for e in project.sides if e.project == side), None)
+    return entry.hours if entry is not None else "working"
 
 
 def keep_hours(
@@ -110,12 +135,17 @@ def keep_hours(
     now: datetime,
     make_row: Callable[..., Any],
     held: list[datetime] | None = None,
+    reader: Any | None = None,
+    held_sides: list[str | None] | None = None,
 ) -> list[Any]:
     """The lines whose hours have come, and one `away` row counting those that waited and were released today (the
     person's day, so the row goes with it). A line is held while its cause's release moment is still ahead; when `held`
     is given, the release moment of each line still held is added to it. The row's `at` is when the first of them came
-    in, so the screen can show what came in from then until the hours began."""
+    in, so the screen can show what came in from then until the hours began. Each line keeps the hours of its side
+    (`reader` finds it; `held_sides` gets the side of each line added to `held`, in the same order): Personal's by
+    default any time outside quiet hours, a work side's the working hours."""
     r = reminder_lines.rules(cfg)
+    own = replace(r, working=None)
     today = now.astimezone(r.tz).date()
     shown: list[Any] = []
     arrived: list[datetime] = []
@@ -126,10 +156,14 @@ def keep_hours(
         if cause is None:
             shown.append(line)
             continue
-        released = release_at(cause, r.tz, r.quiet, r.working)
+        side = sides.side_of_line(reader, cfg, line) if reader is not None else None
+        rules = own if reader is not None and hours_of(reader, cfg, side) == "any" else r
+        released = release_at(cause, rules.tz, rules.quiet, rules.working)
         if released > now:
             if held is not None:
                 held.append(released)
+                if held_sides is not None:
+                    held_sides.append(side)
             continue
         shown.append(line)
         if released > cause and released.astimezone(r.tz).date() == today:

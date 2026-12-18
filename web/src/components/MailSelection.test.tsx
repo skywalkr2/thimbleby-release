@@ -40,7 +40,7 @@ const READ: S["HandledView"] = {
   item: null,
   kept_days: 30,
   page_rows: 25,
-  counts: { set_aside: 0, read: 3 },
+  counts: { set_aside: 0, read: 3, work: 0 },
   kinds: [{ item: "mail", count: 3 }],
   groups: [{ key: "kind:other", label: null, count: 3, items: [row("a"), row("b"), row("c", { saved: null })] }],
 };
@@ -62,7 +62,7 @@ function open(extra: Routes = {}, view: S["HandledView"] = READ) {
     "GET silent-closes": () => NO_CLOSES,
     ...extra,
   });
-  renderApp(<Handled />);
+  renderApp(<Handled start="set_aside" />);
   return calls;
 }
 const posts = (calls: ReturnType<typeof fakeApi>, route: string) => calls.filter((c) => c.route === route);
@@ -118,7 +118,7 @@ test("Archive drafts one act for each message and shows each exactly, with nothi
   expect(lines[1]).toContain("Subject b");
   expect(posts(calls, "POST acts/batch")[0].body).toEqual({ action: "archive", about: ["SRC-a", "SRC-b"] });
   expect(posts(calls, "POST acts/batch/send")).toHaveLength(0);
-  expect(within(panel).getByRole("button", { name: "Approve and send all 2" })).toBeEnabled();
+  expect(within(panel).getByRole("button", { name: "Approve all 2 changes" })).toBeEnabled();
 });
 
 test("the one yes approves each act on the fingerprint shown, says how many went, and Undo takes back each sent one", async () => {
@@ -141,7 +141,7 @@ test("the one yes approves each act on the fingerprint shown, says how many went
   });
   await tick(user, ["Subject a", "Subject b"]);
   await user.click(within(screen.getByRole("region", { name: "Selected mail" })).getByRole("button", { name: "Archive" }));
-  await user.click(await screen.findByRole("button", { name: "Approve and send all 2" }));
+  await user.click(await screen.findByRole("button", { name: "Approve all 2 changes" }));
   await waitFor(() => expect(posts(calls, "POST acts/batch/send")).toHaveLength(1));
   expect(posts(calls, "POST acts/batch/send")[0].body).toEqual({
     acts: [
@@ -189,7 +189,7 @@ test("a message nothing was drafted for is named with why, never left out silent
   const panel = await screen.findByRole("group", { name: "Your yes on each of these" });
   expect(within(panel).getByText("Subject b: Home mail isn't switched on for acting. Turn it on in Settings.")).toBeInTheDocument();
   expect(within(panel).getByText("A message: it isn't saved any more.")).toBeInTheDocument();
-  expect(within(panel).getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+  expect(within(panel).getByRole("button", { name: "Approve the change" })).toBeInTheDocument();
 });
 
 test("when nothing could be drafted the panel says so and has no yes to give", async () => {
@@ -198,7 +198,7 @@ test("when nothing could be drafted the panel says so and has no yes to give", a
   await tick(user, ["Subject a"]);
   await user.click(within(screen.getByRole("region", { name: "Selected mail" })).getByRole("button", { name: "Archive" }));
   expect(await screen.findByRole("heading", { name: "Nothing could be drafted for what you selected." })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Approve and send/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Approve (the|all \d+)/ })).toBeNull();
 });
 
 test("Move to picks from the one account's own folders and drafts the move for each message", async () => {

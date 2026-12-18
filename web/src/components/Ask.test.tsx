@@ -1,9 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
+import { setSideChoice } from "../lib/sides";
 import { Ask } from "./Ask";
+import { onPasteIt, type PasteIt } from "../lib/paste-it";
 
 type AskItem = S["AskView"];
 
@@ -440,4 +442,389 @@ test("the toast that says the assistant is on it goes once the answer to that qu
   expect(screen.getByText("It is due Friday.")).toBeInTheDocument();
   // And Today holds no line to read the answer that is on the screen (X25).
   await waitFor(() => expect(calls.some((c) => c.route === "POST asks/r1/read")).toBe(true));
+});
+
+describe("the side the person picked", () => {
+  const DAY = "PRJ-day";
+  const business = {
+    "GET setup/business": () => ({
+      business: true,
+      name: "Example Works",
+      personal: "PRJ-personal",
+      sides: [
+        { project: "PRJ-shop", kind: "business", name: "Example Works" },
+        { project: DAY, kind: "job", name: "Example Studio" },
+      ],
+    }),
+  };
+  afterEach(() => setSideChoice("all"));
+
+  test("a question asked under a side's tab names that side, so the answer draws only on its items", async () => {
+    setSideChoice(DAY);
+    const { calls } = open([], { ...business, "POST ask": () => ({ id: "r1" }) });
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Your question"), "What is open?");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled());
+    await waitFor(() => expect(calls.some((c) => c.route === "GET setup/business")).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(sent(calls, "POST ask")).toEqual({ question: "What is open?", side: DAY }));
+  });
+
+  test("a question asked under All names no side", async () => {
+    setSideChoice("all");
+    const { calls } = open([], { ...business, "POST ask": () => ({ id: "r1" }) });
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Your question"), "What is open?");
+    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(sent(calls, "POST ask")).toEqual({ question: "What is open?" }));
+  });
+});
+
+test("an answer's quoted line opens the saved input at its quote, read-only, and Close puts the cursor back on that line", async () => {
+  const user = userEvent.setup();
+  const text = "The venue is booked for the second Thursday. Please confirm the headcount by Friday.";
+  const quote = "confirm the headcount by Friday";
+  open(
+    [
+      ask("a", {
+        state: "done",
+        answer: {
+          text: "It is booked.",
+          cites: [
+            { quote, source: "SRC-4" },
+            { quote: "Backups run on a schedule", source: "help" },
+            { quote: "what you wrote in your note", source: "note" },
+          ],
+        },
+      }),
+    ],
+    {
+      "GET sources/SRC-4": () => ({ id: "SRC-4", title: "Venue booking", kind: "pasted", trust: "untrusted", received_at: "2026-10-09T14:00:00Z", url: null, text }),
+    },
+  );
+  const row = await item("Question a");
+  // Only a line resting on a saved input is a control; the guide's and the person's own note say there is nothing to open.
+  expect(within(row).getAllByRole("button", { name: /^“/ })).toHaveLength(1);
+  expect(within(row).getByText("“Backups run on a schedule”").closest("button")).toBeNull();
+  expect(within(row).getAllByText(/nothing to open/)).toHaveLength(2);
+  const line = within(row).getByRole("button", { name: `“${quote}”` });
+  await user.click(line);
+  const dialog = await screen.findByRole("dialog", { name: "Where it came from" });
+  expect(await within(dialog).findByText(/Quoted at line 1 of 1/)).toBeInTheDocument();
+  expect(dialog.querySelector("mark")).toHaveTextContent(quote);
+  expect(dialog.querySelector("textarea, input")).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Where it came from" })).toBeNull());
+  await waitFor(() => expect(line).toHaveFocus());
+});
+
+const SITE = "https://" + "example.com";
+
+const pointedGap = (extra: Partial<S["PointedUnread"]> = {}): S["PointedUnread"] => ({
+  words: `${SITE}/pages/never-saved`,
+  reason: "unreadable",
+  limit: null,
+  choices: [],
+  ...extra,
+});
+
+test("an answer that could not read a part names it and Paste it opens Hand in on the same side", async () => {
+  const heard: PasteIt[] = [];
+  const stop = onPasteIt((request) => heard.push(request));
+  open([
+    ask("p", {
+      state: "done",
+      answer: { text: "I could not judge that page.", cites: [] },
+      pointed: { read: [], unread: [pointedGap()], side: "PRJ-21", project: null },
+    }),
+  ]);
+  const row = await item("Question p");
+  expect(within(row).getByText(`“${SITE}/pages/never-saved”`)).toBeInTheDocument();
+  expect(within(row).getByText("couldn't be read here")).toBeInTheDocument();
+  await userEvent.setup().click(within(row).getByRole("button", { name: /Paste it/ }));
+  expect(heard).toEqual([{ project: "PRJ-21", words: `${SITE}/pages/never-saved` }]);
+  stop();
+});
+
+test("two files with the same name are offered as a choice beside Paste it, and picking one asks again with that file", async () => {
+  const asks: AskItem[] = [
+    ask("f", {
+      question: "What does report.docx say?",
+      pointed: {
+        read: [],
+        side: "PRJ-21",
+        project: null,
+        unread: [
+          pointedGap({
+            words: "report.docx",
+            reason: "ambiguous",
+            choices: [
+              { file: "FILE-1", source: "SRC-1", name: "report.docx", sender: "Sender A", received: "2026-10-01" },
+              { file: "FILE-2", source: "SRC-2", name: "report.docx", sender: "Sender B", received: "2026-10-05" },
+            ],
+          }),
+        ],
+      },
+    }),
+  ];
+  const { calls } = open(asks, { "POST ask": () => ({ id: "f2" }) });
+  const row = await item("What does report.docx say?");
+  expect(within(row).getByText("more than one file has this name")).toBeInTheDocument();
+  expect(within(row).getByText("From Sender A, received Thu, Oct 1")).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: /Paste it/ })).toBeInTheDocument();
+  await userEvent.setup().click(within(row).getByRole("button", { name: /Use this one: From Sender B/ }));
+  await waitFor(() =>
+    expect(sent(calls, "POST ask")).toEqual({
+      question: "What does report.docx say?",
+      side: "PRJ-21",
+      again: "f",
+      picked: [{ words: "report.docx", file: "FILE-2" }],
+    }),
+  );
+});
+
+test("a part that was read opens in the reader and one past the limit says the limit", async () => {
+  open([
+    ask("r", {
+      pointed: {
+        read: [{ source: "SRC-7", title: "A saved page", name: null }],
+        unread: [pointedGap({ words: `${SITE}/p/9`, reason: "limit", limit: 3 })],
+        side: null,
+        project: null,
+      },
+    }),
+  ]);
+  const row = await item("Question r");
+  expect(within(row).getByRole("button", { name: "A saved page" })).toBeInTheDocument();
+  expect(within(row).getByText("more than the limit of 3 parts")).toBeInTheDocument();
+});
+
+// ---- before submit, where Ask came from, a question back ----
+
+const disclosure = (over: Partial<S["DisclosureView"]> = {}): S["DisclosureView"] => ({
+  kind: "ask",
+  side: null,
+  side_name: null,
+  spans_every_side: false,
+  record: null,
+  account: "main",
+  data_path: "remote",
+  price_state: "priced",
+  confirm_above_usd: 0.5,
+  go_needed: false,
+  level: "internal",
+  blocked_accounts: [],
+  history_results: 0,
+  parts: 0,
+  ...over,
+});
+
+const sidesRoutes = {
+  "GET setup/business": () => ({
+    business: true,
+    name: "Example Works",
+    personal: "PRJ-personal",
+    sides: [{ project: "PRJ-shop", kind: "business", name: "Example Works" }],
+  }),
+};
+
+test("the line before Ask names the side, the account, where its data goes and the limit", async () => {
+  const calls = fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ side: "PRJ-shop", side_name: "Example Works" }),
+    "GET ai/accounts": () => [{ name: "main", label: "Work account", kind: null, adapter: "stub" }],
+    "GET ai/endpoints": () => [],
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText("Example Works")).toBeInTheDocument();
+  expect(await within(line).findByText("Work account: goes to another computer")).toBeInTheDocument();
+  expect(within(line).getByText("Priced per use.")).toBeInTheDocument();
+  expect(within(line).getByText("You are asked first above $0.50.")).toBeInTheDocument();
+  // Only the line was read: nothing was asked.
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+});
+
+test("a flat plan's line before Ask says the spending limits do not apply, never that the person is asked above an amount", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ price_state: "flat", confirm_above_usd: 0.1 }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText("A flat plan: no charge per use.")).toBeInTheDocument();
+  expect(within(line).getByText(/count only money charged, which this is not/)).toBeInTheDocument();
+  expect(within(line).queryByText(/asked first above/)).toBeNull();
+});
+
+test("a price or a data path that is not known is said as not known, and an ask with no account says so", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ data_path: "unknown", price_state: "unknown", go_needed: true }),
+  });
+  const first = renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText(/where it goes is not known/)).toBeInTheDocument();
+  expect(within(line).getByText("Not known.")).toBeInTheDocument();
+  expect(within(line).getByText("Each run waits for your go.")).toBeInTheDocument();
+  first.unmount();
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ account: null, data_path: null, price_state: null, spans_every_side: true }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const none = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(none).getByText("Every side")).toBeInTheDocument();
+  expect(within(none).getByText("No AI account is set up for this yet.")).toBeInTheDocument();
+});
+
+test("an account that may not see the material is named as kept from it, never as no account set up (S-1136)", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure({ account: null, data_path: null, price_state: null, level: "restricted", blocked_accounts: ["main"] }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText(/isn't allowed to see private material yet/)).toBeInTheDocument();
+  expect(within(line).queryByText("No AI account is set up for this yet.")).toBeNull();
+});
+
+test("a form that stops for a level says why the material is at that level, in the level's one word (S-1196)", async () => {
+  fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () =>
+      disclosure({ account: null, data_path: null, price_state: null, level: "restricted", blocked_accounts: ["main"], level_because: "side", level_side_name: "Personal" }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText(/isn't allowed to see private material yet\..*It counts as private because it is on the Personal side\./)).toBeInTheDocument();
+  expect(line).not.toHaveTextContent("confidential");
+});
+
+test("Ask opened from a project names the project and side and Return restores it", async () => {
+  const user = userEvent.setup();
+  setSideChoice("PRJ-shop");
+  const calls = fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => disclosure(),
+    "GET record-pages/PRJ-9": () => ({ kind: "project", id: "PRJ-9", name: "Move to the new office" }),
+    "POST ask": () => ({ id: "r1" }),
+    ...sidesRoutes,
+  });
+  const onClose = vi.fn();
+  const onOpenRecord = vi.fn();
+  renderApp(<Ask onClose={onClose} from={{ kind: "project", id: "PRJ-9" }} onOpenRecord={onOpenRecord} />);
+  expect(await screen.findByText("Opened from Move to the new office")).toBeInTheDocument();
+  // The side it covers is shown, and the person can change it for this question alone.
+  expect(await screen.findByRole("combobox", { name: "Side" })).toHaveTextContent("Example Works");
+  await user.type(screen.getByLabelText("Your question"), "What is left?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() =>
+    expect(sent(calls, "POST ask")).toEqual({ question: "What is left?", side: "PRJ-shop", opened_from: { kind: "project", id: "PRJ-9" } }),
+  );
+  await user.click(screen.getByRole("button", { name: "Return to Move to the new office" }));
+  expect(onClose).toHaveBeenCalled();
+  expect(onOpenRecord).toHaveBeenCalledWith("project", "PRJ-9");
+  setSideChoice("all");
+});
+
+test("an answer that asks back offers Continue in a conversation, which opens the thread with the question and asks nothing", async () => {
+  const user = userEvent.setup();
+  const asked = ask("a", { state: "done", answer: { text: "Part of it.", cites: [], asks: "Which printer?" } });
+  let rows: AskItem[] = [asked];
+  const calls = fakeApi({
+    "GET asks": () => rows,
+    "POST asks/a/continue": () => {
+      rows = [{ ...asked, thread: "a", follow_ups: [] }];
+      return { about: null, thread: "a" };
+    },
+    "POST ask": () => ({ id: "r2" }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const row = await item("Question a");
+  // What it asks is shown apart from the answer, and nothing is offered on an answer that asks nothing.
+  expect(within(row).getByText("Part of it.")).toBeInTheDocument();
+  expect(within(row).getByText("Which printer?").closest("[data-ask-back]")).not.toBeNull();
+  await user.click(within(row).getByRole("button", { name: "Continue in a conversation" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST asks/a/continue")).toBe(true));
+  // Continuing sent nothing; the thread is one row with a box for the reply, which is the next message of the same thread.
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+  const thread = await item("Question a");
+  expect(within(thread).queryByRole("button", { name: "Continue in a conversation" })).toBeNull();
+  await user.type(within(thread).getByLabelText("Your reply"), "The one upstairs.");
+  await user.click(within(thread).getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(sent(calls, "POST ask")).toEqual({ question: "The one upstairs.", thread: "a" }));
+});
+
+test("continuing an ask opened from a record opens that record's conversation and closes Ask", async () => {
+  const user = userEvent.setup();
+  const asked = ask("b", { state: "done", opened_from: { kind: "project", id: "PRJ-9" }, answer: { text: "Part.", cites: [], asks: "Which one?" } });
+  fakeApi({ "GET asks": () => [asked], "POST asks/b/continue": () => ({ about: { kind: "project", id: "PRJ-9" }, thread: null }) });
+  const onClose = vi.fn();
+  const onOpenRecord = vi.fn();
+  renderApp(<Ask onClose={onClose} onOpenRecord={onOpenRecord} />);
+  await user.click(within(await item("Question b")).getByRole("button", { name: "Continue in a conversation" }));
+  await waitFor(() => expect(onOpenRecord).toHaveBeenCalledWith("project", "PRJ-9"));
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("an answer that asks nothing offers no Continue", async () => {
+  open([ask("c", { state: "done", answer: { text: "Done.", cites: [] } })]);
+  const row = await item("Question c");
+  expect(within(row).queryByRole("button", { name: "Continue in a conversation" })).toBeNull();
+  expect(row.querySelector("[data-ask-back]")).toBeNull();
+});
+
+test("the line before Ask names the saved parts its question points at so far", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET asks": () => [],
+    // The server counts the parts the typed words point at, by the rule that reads them when the work runs.
+    "GET disclosure": (_body, query) => disclosure({ parts: query?.get("words")?.includes(`${SITE}/p/1`) ? 1 : 0 }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText("Your question")).toBeInTheDocument();
+  await user.type(screen.getByLabelText("Your question"), `What does ${SITE}/p/1 say?`);
+  expect(await within(line).findByText("Your question and 1 saved part it names")).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+});
+
+test("a reply in a thread kept in Ask shows the line too, for the side the thread was started on", async () => {
+  const user = userEvent.setup();
+  const asked = ask("t", { state: "done", thread: "t", follow_ups: [], side: "PRJ-shop", answer: { text: "Part.", cites: [], asks: "Which printer?" } });
+  const calls = fakeApi({
+    "GET asks": () => [asked],
+    "GET disclosure": (_body, query) => disclosure({ side: query?.get("side") ?? null, side_name: "Example Works" }),
+    ...sidesRoutes,
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const row = await item("Question t");
+  const line = await within(row).findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText("Example Works")).toBeInTheDocument();
+  await user.type(within(row).getByLabelText("Your reply"), "The one upstairs.");
+  await waitFor(() => expect(calls.some((c) => c.route.startsWith("GET disclosure") && c.route.includes("side=PRJ-shop") && c.route.includes("words="))).toBe(true));
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+});
+
+test("Ask sends nothing while the line before it is still being worked out, or when it could not be shown (S-1072)", async () => {
+  const user = userEvent.setup();
+  let show: (view: S["DisclosureView"]) => void = () => {};
+  const calls = fakeApi({
+    "GET asks": () => [],
+    "GET disclosure": () => new Promise<S["DisclosureView"]>((resolve) => (show = resolve)),
+    "POST ask": () => ({ id: "r1" }),
+  });
+  renderApp(<Ask onClose={() => undefined} />);
+  const box = await screen.findByLabelText("Your question");
+  await user.type(box, "What is due?");
+  const go = screen.getByRole("button", { name: "Ask" });
+  expect(go).toBeDisabled();
+  await user.click(go);
+  await user.type(box, "{Enter}");
+  expect(calls.filter((c) => c.route === "POST ask")).toHaveLength(0);
+  await act(async () => show(disclosure()));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST ask")).toHaveLength(1));
 });

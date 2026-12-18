@@ -4,13 +4,15 @@
 // 1024px) and stack on a phone, so the table is never wider than the window. While a pane stands beside the table only the
 // columns marked `core` stay; the column picker shows or hides any column. A column empty for every row is not drawn. No word is ever broken: a value too long for its
 // column ends in an ellipsis, with the whole value as its title.
-import { useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRowKeys } from "../lib/keys";
 import { useIsNarrow } from "../lib/media";
 import { useWords } from "../lib/wording";
+import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 import { MenuButton } from "./MenuButton";
 import { usePane } from "./paneContext";
+import { Icon } from "./Icon";
 import styles from "./RecordsTable.module.css";
 
 export interface TableColumn<T> {
@@ -35,11 +37,10 @@ export interface TableGroup<T> {
 
 export function RecordsTable<T>(props: {
   label: string;
-  /** The first column: the record's name, usually a link to its page. `open` is the link's click handler: a plain click opens
-   * the row's pane, a modified one (a new tab) is left to the browser. */
+  /** The first column: the record's name, usually a link to its page, which the browser follows as it does any link. */
   name: {
     header: string;
-    cell: (row: T, open: (event: MouseEvent) => void) => ReactNode;
+    cell: (row: T) => ReactNode;
     /** The whole name, as the cell's title, for when a name too long for its column ends in an ellipsis. */
     title?: (row: T) => string;
   };
@@ -48,8 +49,11 @@ export function RecordsTable<T>(props: {
   rowKey: (row: T) => string;
   selected?: string | null;
   onSelect?: (row: T) => void;
-  /** The row's menu, at the end (a row has no primary button when a click on it opens its pane). */
+  /** The row's menu, at the end (beside the row's Preview button when rows open a pane). */
   actions?: (row: T) => ReactNode;
+  /** A row's one primary button, when it has one: drawn first, before Preview and the menu, so when the column is
+   * narrow it keeps a line of its own and Preview and the menu share the next. */
+  lead?: (row: T) => ReactNode;
   actionsHeader?: string;
   /** What a group's heading shows in place of its plain title (a link, say); a group that has one is headed even alone. */
   groupHead?: (group: TableGroup<T>) => ReactNode | undefined;
@@ -67,7 +71,9 @@ export function RecordsTable<T>(props: {
   const allRows = props.groups.flatMap((g) => g.rows);
   const emptyForAll = (c: TableColumn<T>) => allRows.every((row) => !hasContent(c.cell(row)));
   const visible = props.columns.filter((c) => (narrow || shown(c)) && (picked[c.id] || !emptyForAll(c)));
-  const span = visible.length + 1 + (props.actions ? 1 : 0);
+  // The last cell holds the row's Preview button when rows open a pane, and its menu when it has one.
+  const endCell = !!props.actions || !!props.onSelect || !!props.lead;
+  const span = visible.length + 1 + (endCell ? 1 : 0);
   // A column the person asked for stays whatever the window width; the others drop out by rank.
   const rank = (c: TableColumn<T>) => (picked[c.id] ? "" : c.rank === 2 ? styles.rank2 : c.rank === 3 ? styles.rank3 : "");
   const optional = hasCore && !narrow;
@@ -75,7 +81,7 @@ export function RecordsTable<T>(props: {
   // others: the columns that drop out by rank are not counted where they are hidden.
   const weight = (c: TableColumn<T>) => c.weight ?? 1;
   const hidden = (rank: 2 | 3) => visible.filter((c) => !picked[c.id] && c.rank === rank).reduce((n, c) => n + weight(c), 0);
-  const shares = (props.actions ? 3 : 2) + visible.reduce((n, c) => n + weight(c), 0);
+  const shares = (endCell ? 3 : 2) + visible.reduce((n, c) => n + weight(c), 0);
   const widths = {
     "--cols-all": shares,
     "--cols-mid": shares - hidden(2),
@@ -100,7 +106,7 @@ export function RecordsTable<T>(props: {
   const headHidden = visible.length === 0;
   return (
     <div className={styles.wrap}>
-      {picker && !props.actions && <div className={styles.tools}>{picker}</div>}
+      {picker && !endCell && <div className={styles.tools}>{picker}</div>}
       <table className={styles.table} style={widths}>
         <caption className="sr">{props.label}</caption>
         <thead className={headHidden ? styles.headHidden : undefined}>
@@ -111,7 +117,7 @@ export function RecordsTable<T>(props: {
                 {c.header}
               </th>
             ))}
-            {props.actions && (
+            {endCell && (
               <th scope="col" className={styles.acts}>
                 <span className="sr">{props.actionsHeader}</span>
                 {picker && <span className={styles.actsInner}>{picker}</span>}
@@ -145,22 +151,19 @@ const hasContent = (content: ReactNode) => content !== null && content !== undef
 
 function TableRow<T>(props: { row: T; table: Parameters<typeof RecordsTable<T>>[0]; columns: TableColumn<T>[]; rank: (c: TableColumn<T>) => string }) {
   const { row, table, rank } = props;
+  const { t } = useWords();
   const ref = useRef<HTMLTableRowElement>(null);
   const key = table.rowKey(row);
   // Enter on the row chooses it, as it does in every list.
   const choose = table.onSelect ? () => table.onSelect!(row) : undefined;
   useRowKeys(ref, { toggle: choose, primary: choose });
-  // The name link: a plain click opens the pane; a click for a new tab or window is the browser's.
-  const open = (event: MouseEvent) => {
-    if (!table.onSelect || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    table.onSelect(row);
-  };
+  const whole = table.name.title?.(row);
   return (
     <tr
       ref={ref}
       className={styles.row}
       data-row=""
+      data-row-key={key}
       data-selected={table.selected === key ? "" : undefined}
       aria-selected={table.onSelect ? table.selected === key : undefined}
       tabIndex={-1}
@@ -170,7 +173,7 @@ function TableRow<T>(props: { row: T; table: Parameters<typeof RecordsTable<T>>[
       }}
     >
       <td className={styles.name} title={table.name.title?.(row) || undefined}>
-        <div className={styles.nameBox}>{table.name.cell(row, open)}</div>
+        <div className={styles.nameBox}>{table.name.cell(row)}</div>
       </td>
       {props.columns.map((c) => {
         const content = c.cell(row);
@@ -184,9 +187,18 @@ function TableRow<T>(props: { row: T; table: Parameters<typeof RecordsTable<T>>[
           </td>
         );
       })}
-      {table.actions && (
+      {(table.actions || table.onSelect || table.lead) && (
         <td className={styles.acts}>
-          <div className={styles.actsInner}>{table.actions(row)}</div>
+          <div className={styles.actsInner}>
+            {table.lead?.(row)}
+            {table.onSelect && (
+              <Button size="sm" variant="quiet" data-preview="" aria-label={whole ? t("table.preview_named", { name: whole }) : undefined} title={whole ? t("table.preview_named", { name: whole }) : t("table.preview")} onClick={() => table.onSelect!(row)}>
+                <span className={styles.previewText}>{t("table.preview")}</span>
+                <Icon name="chevron" size={16} className={styles.previewIcon} />
+              </Button>
+            )}
+            {table.actions?.(row)}
+          </div>
         </td>
       )}
     </tr>

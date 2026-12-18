@@ -5,20 +5,33 @@ signing out."""
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import time
 from html import escape
+from typing import Literal
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
-from api.schemas import Ok, SignInAccount, SignInApp, SignInOutcome, SignInStarted, SignInStep, SignInView
+from api.schemas import (
+    Ok,
+    SignInAccount,
+    SignInApp,
+    SignInOutcome,
+    SignInStarted,
+    SignInStep,
+    SignInStopActing,
+    SignInView,
+)
+from api.scoped import read_scoped
 from engine import act_accounts, audit
 from engine import sign_in as flow
-from engine.config import Config
+from engine.config import Config, load_config
 from engine.connectors import ConnectorError
 from engine.legacy_names import private_dir
+from engine.route_words import said
 from engine.sides import word
 from engine.sign_in_sources import not_read, refused_accounts, start_sources
 from engine.storage import Store
@@ -36,7 +49,7 @@ outcomes: dict[str, tuple[float, SignInOutcome]] = {}
 
 
 def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
     host = store.plugins
     prefix = "" if cfg.server.base_path == "/" else cfg.server.base_path
 
@@ -46,7 +59,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
     def find(name: str) -> flow.SignIn:
         found = host.sign_ins().get(name)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"there is no sign-in {name}")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_signin_name", name=name))
         return found
 
     local = cfg.server.mode == "local"
@@ -56,12 +69,14 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         if had:
             audit.record(store, "sign_out", s.name, label=s.label, detail="The app registration it used was changed.")
 
-    def acting_of(s: flow.SignIn, a: flow.Account) -> dict:
-        """What an account says about acting: the switch, its id and any acting scope not granted when it is on."""
+    def acting_of(s: flow.SignIn, a: flow.Account, now_cfg: Config) -> dict:
+        """What an account says about acting: the switch, its id and any acting scope not granted when it is on.
+        The switch is read from the settings as they are now (`now_cfg`), not from the config the router was built
+        with, which a Settings save does not update."""
         if not a.address or not s.acting_scopes:
             return {}
         account = act_accounts.account_id(s.name, a.address)
-        on = act_accounts.acting_on(cfg, account)
+        on = act_accounts.acting_on(now_cfg, account)
         return {
             "acting": on,
             "acting_id": account,
@@ -70,6 +85,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
 
     def view(s: flow.SignIn) -> SignInView:
         refused_ids = refused_accounts(store, cfg)
+        now_cfg = load_config(ws.config_dir, env=dict(os.environ)) if s.acting_scopes else cfg
         client_id, _, source = host.sign_in_app(s, ws.root)
         status = flow.status(keys(s.plugin), s)
         accounts = flow.list_accounts(keys(s.plugin), s)
@@ -97,7 +113,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
                     if flow.account_status(a) == "expired" or (a.address and flow.account_key(a.address) in refused)
                     else "signed_in",
                     missing=flow.missing(s, flow.allowed_scopes(s, a.tokens)),
-                    **acting_of(s, a),
+                    **acting_of(s, a, now_cfg),
                 )
                 for a in accounts
             ],
@@ -123,7 +139,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         reads with that connector yet: one click instead of filling in a source by hand."""
         s = find(name)
         if flow.status(keys(s.plugin), s) != "signed_in":
-            raise HTTPException(status_code=409, detail=f"Sign in to {s.label} first.")
+            raise HTTPException(status_code=409, detail=said("routes.sign_in_to_label_first", label=s.label))
         from engine.settings import SettingsConflict, SettingsError
 
         try:
@@ -140,13 +156,14 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         if not local:
             raise HTTPException(
                 status_code=400,
-                detail="On a hosted app, the registration is set in the workspace's settings, as references to "
-                "where its values are kept.",
+                detail=said("routes.on_a_hosted_app_the_registration_is"),
             )
         if host.sign_in_app(s, ws.root)[2] == "workspace":
-            raise HTTPException(status_code=409, detail="The workspace's settings already set this registration.")
+            raise HTTPException(
+                status_code=409, detail=said("routes.the_workspaces_settings_already_set_this_registration")
+            )
         if s.client_secret and not (body.client_secret or "").strip():
-            raise HTTPException(status_code=400, detail="This service also gives a client secret: paste it too.")
+            raise HTTPException(status_code=400, detail=said("routes.this_service_also_gives_a_client_secret"))
         had = flow.kept(keys(s.plugin), s) is not None
         flow.paste_app(keys(s.plugin), s, body.client_id, body.client_secret if s.client_secret else None)
         lost_with_registration(s, had)
@@ -158,7 +175,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         s = find(name)
         had = flow.kept(keys(s.plugin), s) is not None
         if not flow.set_aside_app(keys(s.plugin), s):
-            raise HTTPException(status_code=404, detail="No registration was pasted for this sign-in.")
+            raise HTTPException(status_code=404, detail=said("routes.no_registration_was_pasted_for_this_signin"))
         lost_with_registration(s, had)
         return view(s)
 
@@ -167,7 +184,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         s = find(name)
         had = flow.kept(keys(s.plugin), s) is not None
         if not flow.bring_back_app(keys(s.plugin), s):
-            raise HTTPException(status_code=404, detail="There is no registration to bring back.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_registration_to_bring_back"))
         lost_with_registration(s, had)
         return view(s)
 
@@ -186,7 +203,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         with, and the browser is told only how it went."""
         s = find(name)
         if acting and not s.acting_scopes:
-            raise HTTPException(status_code=409, detail=f"{s.label} has no acting access to ask for.")
+            raise HTTPException(status_code=409, detail=said("routes.label_has_no_acting_access_to_ask", label=s.label))
         try:
             url = flow.start(
                 s, host.sign_in_app(s, ws.root)[0] or "", flow.redirect_uri(cfg.server), acting=acting, expected=account
@@ -203,6 +220,59 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
             away[state] = ticket
         outcomes[ticket] = (now, SignInOutcome(outcome="waiting", name=s.name))
         return SignInStarted(url=url, ticket=ticket)
+
+    @r.post("/sign-ins/{name:path}/stop-acting")
+    def stop_acting(name: str, account: str, away_from_app: bool = False) -> SignInStopActing:
+        """Acting was turned off for an account (`account` is its id as `watch.acting` names it): ask the service to
+        drop the wider access (RFC 7009, when it offers a way), forget the account's tokens so its sources wait with the
+        usual line to sign in again, and start a sign-in that asks for the reading access only. An account that never
+        had the wider access is left as it is."""
+        s = find(name)
+        if act_accounts.kind_of(account) != s.name or not s.acting_scopes:
+            raise HTTPException(
+                status_code=409, detail=said("routes.label_has_no_acting_access_to_drop", label=s.label)
+            )
+        # Read at call time: the settings save writes the files, and the config this router was built with is older.
+        if act_accounts.acting_on(load_config(ws.config_dir, env=dict(os.environ)), account):
+            raise HTTPException(status_code=409, detail=said("routes.acting_is_still_on_for_that_account"))
+        address = act_accounts.name_of(account)
+        held = next(
+            (a for a in flow.list_accounts(keys(s.plugin), s) if (a.address or "").lower() == address.lower()), None
+        )
+        if held is None:
+            raise HTTPException(status_code=404, detail=said("routes.that_account_isnt_signed_in"))
+        if len(flow.missing_acting(s, flow.allowed_scopes(s, held.tokens))) == len(s.acting_scopes):
+            return SignInStopActing(revoke="reading_only")
+        revoked: Literal["withdrawn", "failed", "unsupported"] = "unsupported"
+        if s.revoke_url:
+            from engine.net import WebClient
+
+            web = WebClient(list(host.manifests[s.plugin].requires.network))
+            try:
+                ok = flow.revoke(web, s, held.tokens, host.sign_in_app(s, ws.root)[0])
+            finally:
+                web.close()
+            revoked = "withdrawn" if ok else "failed"
+        flow.forget(keys(s.plugin), s, held.key)
+        audit.record(
+            store,
+            "sign_out",
+            s.name,
+            label=s.label,
+            detail=" ".join(
+                x
+                for x in (
+                    held.address,
+                    "Acting was turned off; the service was told to withdraw the wider access."
+                    if revoked == "withdrawn"
+                    else "Acting was turned off.",
+                )
+                if x
+            ),
+        )
+        worker.read_account_soon(s, held.address)  # its sources fail at once, so Today says to sign in again
+        started = start(name, acting=False, account=held.address, away_from_app=away_from_app)
+        return SignInStopActing(revoke=revoked, url=started.url, ticket=started.ticket)
 
     @r.get("/sign-ins/outcome/{ticket}")
     def outcome(ticket: str) -> SignInOutcome:
@@ -310,7 +380,7 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         s = find(name)
         accounts = [a for a in flow.list_accounts(keys(s.plugin), s) if account is None or a.key == account]
         if account is not None and not accounts:
-            raise HTTPException(status_code=404, detail="That account isn't signed in.")
+            raise HTTPException(status_code=404, detail=said("routes.that_account_isnt_signed_in"))
         withdrawn_all = {}
         if s.revoke_url:
             from engine.net import WebClient

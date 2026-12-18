@@ -327,11 +327,11 @@ def _two_models(ws):
 
 def _needed(ws, kind="notes"):
     from engine.ai import matrix
-    from engine.shipped import DEMOS, demo
+    from engine.shipped import TEST_DATA, made_up_workspace
 
     found = []
-    for name in DEMOS:
-        found += [s for s in matrix.skills_by_kind(demo(name), ws.root).get(kind, []) if s not in found]
+    for name in TEST_DATA:
+        found += [s for s in matrix.skills_by_kind(made_up_workspace(name), ws.root).get(kind, []) if s not in found]
     return found
 
 

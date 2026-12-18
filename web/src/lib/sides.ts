@@ -29,7 +29,8 @@ const isChoice = (v: unknown): v is SideChoice => typeof v === "string" && v !==
 let session: SideChoice = "all";
 const listeners = new Set<() => void>();
 
-function stored(): SideChoice {
+/** The pick as it stands now, for a plain function that keeps and restores a place. */
+export function stored(): SideChoice {
   try {
     const saved = window.localStorage.getItem(KEY);
     if (isChoice(saved)) return saved;
@@ -106,6 +107,14 @@ export interface ViewOption {
 
 /** The choice for what came from a connection that serves no side: counted once as not assigned (the side the server gives it). */
 export const UNASSIGNED: SideChoice = "unassigned";
+
+/** What the server is asked for when the queue is read under a choice: nothing for every side, the side's id for a side, a view's
+ * own side for a view, and "unassigned" for work on no side. The server ranks and words a row from that side's work only. */
+export function sideOfChoice(choice: SideChoice): string | undefined {
+  if (choice === "all") return undefined;
+  const view = viewOf(choice);
+  return view === null ? choice : viewSides.get(view);
+}
 
 export interface SideFilter {
   /** Whether the person has a side beside their own life, so the filter is offered at all. */

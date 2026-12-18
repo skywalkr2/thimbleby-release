@@ -12,6 +12,8 @@ import { useMoney } from "../lib/money";
 import { inOrder, useActSaved, useFreshFingerprint } from "../lib/settings-save";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
+import { MenuButton } from "../ui/MenuButton";
 import { Pill } from "../ui/Pill";
 import styles from "./HeldLines.module.css";
 
@@ -137,10 +139,22 @@ export function ModelWatchLine(props: { line: Line }) {
     if (reason === "check_cost") return line.estimate_usd == null ? t("queue.model_watch.sub.check_cost_unknown") : t("queue.model_watch.sub.check_cost", { cost: money(line.estimate_usd) });
     return change(line.usd_per_day, "queue.model_watch.sub.asks_more", "queue.model_watch.sub.asks_less", "queue.model_watch.sub.asks_same") ?? t("queue.model_watch.sub.price_unknown");
   })();
-  const switchNow = async () => {
+  const switchNow = async (always = false) => {
     const account = accounts.data?.find((a) => a.name === accountId);
     if (!account) return;
     setBusy("switch");
+    // The always choice is the setting itself, saved first, so Settings shows it and the person can turn it off there.
+    if (always) {
+      const saved = await actSaved(
+        async () => inOrder(async () => api.saveSettings({ changes: { "ai.models.follow_newest": true }, fingerprint: await fingerprint() })),
+        (done) => done,
+        () => ({ message: t("queue.model_watch.always_saved") }),
+      );
+      if (!saved) {
+        setBusy(null);
+        return;
+      }
+    }
     const models = { ...account.models };
     const use: Record<string, string> = {};
     for (const [tier, model] of Object.entries(candidates)) {
@@ -181,6 +195,12 @@ export function ModelWatchLine(props: { line: Line }) {
         <Button size="sm" variant={price ? "primary" : "secondary"} data-key={price ? "primary" : undefined} loading={busy === "not_now"} disabled={busy !== null} aria-label={t(price ? "queue.model_watch.got_it_named" : "queue.model_watch.not_now_named", { work })} onClick={() => void notNow()}>
           {t(price ? "queue.model_watch.got_it" : "queue.model_watch.not_now")}
         </Button>
+        {!price && (
+          <MenuButton
+            groups={[{ id: "model-watch", entries: [{ id: "always", label: t("queue.model_watch.always"), note: t("queue.model_watch.always_note"), disabled: busy !== null || !accounts.data, run: () => void switchNow(true) }] }]}
+            trigger={<IconButton icon="more" size="sm" label={t("menu.more", { what: t("queue.model_watch.what") })} tooltip={false} />}
+          />
+        )}
       </div>
     </section>
   );

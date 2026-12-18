@@ -4,12 +4,13 @@ Projects and People tables show beside each row. Reads only."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 from engine import agenda as agenda_module
-from engine import entry_ties, repeats, sides
+from engine import entry_ties, person_facts, repeats, sides
 from engine.followups import ABOUT_THE_APP, ROUTING
 from engine.history import changes_for_person
 from engine.local_day import day_text
@@ -101,9 +102,10 @@ def page(
         target = view.get(ref_kind, ref_id, include_deleted=True)
         return target is None or target.deleted
 
-    def owner_of(entry: dict[str, Any]) -> str:
+    def owner_of(entry: dict[str, Any], item: dict[str, Any] | None = None) -> str:
         person = view.get("person", entry["person"], include_deleted=True)
-        team = entry.get("team") or (person.data.get("team") if person is not None else None)
+        side = person_facts.side_of(view, item) if item is not None else None
+        team = entry.get("team") or (person_facts.value(person.data, "team", side) if person is not None else None)
         return render_owner(owner_format, name_of("person", entry["person"]), name_of("team", team) if team else None)
 
     refs = ref_fields(model)
@@ -149,7 +151,7 @@ def page(
                 "id": a.id,
                 "text": a.data["text"],
                 "due": str(a.data["due"]) if a.data.get("due") else None,
-                "owners": [owner_of(o) for o in a.data.get("owners") or []],
+                "owners": [owner_of(o, a.data) for o in a.data.get("owners") or []],
                 "project": a.data.get("project"),
                 "project_name": place(a.data.get("project"))[0],
                 "side_name": place(a.data.get("project"))[1],
@@ -188,9 +190,9 @@ def page(
 def facts_about(view: Any, kind: str, record_id: str) -> list[dict[str, Any]]:
     """The facts recorded about this record (a fact's `about` names it), that no newer fact replaces: the ones that
     matter most first, then the newest."""
-    facts = view.list("fact")
-    replaced = {f.data["supersedes"] for f in facts if f.data.get("supersedes")}
-    mine = [f for f in facts if f.data.get("about") == record_id and f.id not in replaced]
+    # The record's own facts, and for each the facts that replace it, matched in the database: the other facts are
+    # never parsed.
+    mine = [f for f in view.find("fact", {"about": record_id}) if not view.find("fact", {"supersedes": f.id})]
     mine.sort(
         key=lambda f: (
             not f.data.get("key"),
@@ -351,6 +353,8 @@ def _open_with(view: Any, kind: str, record_id: str, pm: str | None = None) -> t
     person themselves, what the app asks about its own connections is left out (it is a line on Today, not a question
     for them), and so is a question that holds an item until they say who (it is answered on the item, and is not in
     the Questions tab either), so the page and the tab count the same questions."""
+    if kind not in ("person", "organization", "project"):
+        return [], []
     people = {record_id} if kind == "person" else set()
     if kind == "organization":
         people = {p.id for p in view.list("person") if p.data.get("org") == record_id}
@@ -474,6 +478,29 @@ def open_count(view: Any, person_id: str, pm: str | None) -> int:
     return len(actions) if person_id == pm else len(actions) + len(questions)
 
 
+def open_counts(view: Any, pm: str | None, person_ids: Iterable[str]) -> dict[str, int]:
+    """`open_count` for each of these people at once: one pass over the open actions and questions, in place of one
+    pass for each person."""
+    wanted = set(person_ids)
+    found = dict.fromkeys(wanted, 0)
+    for action in view.shared_valued("action", "status", ("open", "held")):
+        d = action.data
+        if d.get("status") not in ("open", "held"):
+            continue
+        reached = {o.get("person") for o in d.get("owners") or []}
+        if pm and pm in reached:
+            # What the person promised someone, or a reply someone asked for, is open with that someone too.
+            reached = reached | set(d.get("promised_to") or []) | {d.get("asker")}
+        for pid in reached & wanted:
+            found[pid] += 1
+    for question in view.shared_valued("question", "status", ("open", "sent")):
+        d = question.data
+        # The person's own page counts only their actions (their questions are a tab of their own).
+        if d.get("status") in ("open", "sent") and d.get("to") in wanted and d.get("to") != pm:
+            found[d["to"]] += 1
+    return found
+
+
 def counts(view: Any, here: Any = None) -> dict[str, dict[str, Any]]:
     """For the tables: per person, open items with them and when they were last contacted; per project, open
     actions, open questions and when it last changed."""
@@ -486,7 +513,7 @@ def counts(view: Any, here: Any = None) -> dict[str, dict[str, Any]]:
     def project(pid: str) -> dict[str, Any]:
         return projects.setdefault(pid, {"open_actions": 0, "open_questions": 0, "last_change": None})
 
-    for a in view.list("action"):
+    for a in view.shared_valued("action", "status", ("open", "held")):
         d = a.data
         if d.get("status") not in ("open", "held"):
             continue
@@ -498,7 +525,7 @@ def counts(view: Any, here: Any = None) -> dict[str, dict[str, Any]]:
                 entry["last_contact"] = str(told)
         if d.get("project"):
             project(d["project"])["open_actions"] += 1
-    for q in view.list("question"):
+    for q in view.shared_list("question"):
         d = q.data
         if d.get("status") in ("open", "sent") and d.get("to"):
             person(d["to"])["open_items"] += 1

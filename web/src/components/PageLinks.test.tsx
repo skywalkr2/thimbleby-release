@@ -81,6 +81,9 @@ test("removing a page saves at once with Undo, and leaves the others", async () 
   await user.click(await screen.findByRole("button", { name: "Remove Planning board" }));
   await waitFor(() => expect(sent(calls)).toEqual([{ "ui.links": [schedule] }]));
   expect(await screen.findByText(/Planning board removed from your quick links/)).toBeInTheDocument();
+  // Undo puts the page back.
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(sent(calls)).toEqual([{ "ui.links": [schedule] }, { "ui.links": [board, schedule] }]));
 });
 
 test("an address that is not a web address is told in plain words and nothing is saved", async () => {

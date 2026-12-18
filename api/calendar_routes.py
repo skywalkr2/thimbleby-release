@@ -18,10 +18,12 @@ from api.schemas import (
     MeetingAdded,
     MeetingIn,
 )
+from api.scoped import read_scoped
 from engine import add_meeting, called_off
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.records import canonical_time, entry_time
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -41,7 +43,7 @@ def _same_moment(a: str, b: object) -> bool:
 
 
 def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.post("/calendar/meetings")
     def add(body: MeetingIn) -> MeetingAdded:
@@ -72,16 +74,16 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         account's acts, never here."""
         found = store.read().get("event", event_id)
         if found is None:
-            raise HTTPException(status_code=404, detail="There is no such calendar entry.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_such_calendar_entry"))
         if found.data.get("source") or found.data.get("key"):
-            raise HTTPException(status_code=409, detail="That entry is on a connected calendar.")
+            raise HTTPException(status_code=409, detail=said("routes.that_entry_is_on_a_connected_calendar"))
         return found
 
     def moment(text: str) -> datetime:
         try:
             return datetime.fromisoformat(text)
         except ValueError:
-            raise HTTPException(status_code=409, detail="That isn't a time.") from None
+            raise HTTPException(status_code=409, detail=said("routes.that_isnt_a_time")) from None
 
     def applied(ops: list[dict], summary: str, note: str) -> EventChanged:
         try:
@@ -97,11 +99,11 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         rule had at `occurrence`, which replaces one already there for that date. The other dates stay as they are."""
         data = found.data  # type: ignore[attr-defined]
         if not data.get("repeat"):
-            raise HTTPException(status_code=409, detail="That entry doesn't repeat.")
+            raise HTTPException(status_code=409, detail=said("routes.that_entry_doesnt_repeat"))
         try:
             was = canonical_time(occurrence)
         except ValueError:
-            raise HTTPException(status_code=409, detail="That isn't a date of the entry.") from None
+            raise HTTPException(status_code=409, detail=said("routes.that_isnt_a_date_of_the_entry")) from None
         wanted = entry_time(was)
         kept = [e for e in data.get("exceptions") or [] if _same_moment(e["was"], wanted) is False]
         exception = {
@@ -127,7 +129,7 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
             return EventChanged(refused="changed")
         start = moment(body.start)
         if body.end is not None and moment(body.end) <= start:
-            raise HTTPException(status_code=409, detail="It has to end after it starts.")
+            raise HTTPException(status_code=409, detail=said("routes.it_has_to_end_after_it_starts"))
         note = f"Moved to {body.start}" + (f" until {body.end}" if body.end else "")
         if body.occurrence is not None:
             return one_date(event_id, found, body.occurrence, {"start": body.start, "end": body.end}, note)
@@ -189,14 +191,14 @@ def build_calendar_router(ws: Workspace, cfg: Config, store: Store, events: Even
         own_entry(event_id)
         start = moment(body.start)
         if body.end is not None and moment(body.end) <= start:
-            raise HTTPException(status_code=409, detail="It has to end after it starts.")
+            raise HTTPException(status_code=409, detail=said("routes.it_has_to_end_after_it_starts"))
         return held(called_off.new_date, event_id, body.start, body.end)
 
     @r.post("/events/{event_id}/drop")
     def drop(event_id: str, body: EventDropIn) -> EventChanged:
         """Drop a called-off entry with a reason: closed, never done or missed; its held to-dos are asked about."""
         if store.read().get("event", event_id) is None:
-            raise HTTPException(status_code=404, detail="There is no such calendar entry.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_such_calendar_entry"))
         return held(called_off.drop, event_id, body.reason)
 
     @r.post("/events/{event_id}/keep-todos")

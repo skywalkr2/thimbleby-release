@@ -143,12 +143,15 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
           row(
             "basis",
             t("promise.basis"),
-            <>
-              {t(`promise.basis.${view.basis}`)}
-              {view.basis === "said" && view.said_by && <> ({t("promise.said_by", { name: view.said_by })})</>}
-            </>,
+            t(`promise.basis.${view.basis}`),
             <PickBasis value={view.basis} onPick={(basis) => void done({ basis })} onCancel={() => setEditing(null)} />,
           )}
+        {view.basis === "said" && view.said_by && (
+          <Definition data-promise="said_by">
+            <dt>{t("promise.said_by_label")}</dt>
+            <dd>{view.said_by}</dd>
+          </Definition>
+        )}
         {(!view.quote || props.omitQuote) && !props.omitOrigin && (
           <Definition>
             <dt />

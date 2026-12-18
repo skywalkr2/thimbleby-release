@@ -47,7 +47,6 @@
 .column { min-width: 0; }
 .inlineAdd input::placeholder { text-overflow: ellipsis; }
 /* The line that says where older ones are, set in from the list's edge like its rows. */
-.older { margin: var(--space-3) 0 0; padding: 0 var(--row-px); }
 /* What the assistant read, shown only when a Done row is opened: the quoted words, whose they are, and the way to the message. */
 .why { padding: var(--space-2) 0 var(--space-1); display: grid; gap: var(--space-1); min-width: 0; }
 .quote { margin: 0; overflow-wrap: anywhere; }

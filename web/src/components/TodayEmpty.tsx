@@ -3,6 +3,7 @@
 // it say that nothing needs them: as the all-clear card when every source was read, otherwise in one line with what was read.
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { readinessOf } from "../lib/ai-ready";
 import { useNextSetupStep } from "../lib/setup-next";
 import { useWords } from "../lib/wording";
 import { EmptyState } from "../ui/EmptyState";
@@ -28,7 +29,7 @@ export function TodayEmpty(props: { className?: string; onContinueSetup?: (step:
       />
     );
   }
-  const noAi = status.data.ai.state === "not_set_up" || status.data.ai.state === "stand_in";
+  const noAi = readinessOf(status.data.ai) === "none";
   if (noAi) {
     return (
       <EmptyState

@@ -2,7 +2,7 @@
 // widths with accessibility checks, how much of the screen the content uses, a header that never wraps, views that are links,
 // the offline state, and the phone's bottom bar. Screenshots go to the folder named by E2E_SHOTS, when it is set.
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { test } from "./test";
 import { choicesOf, choose } from "./choose";
 import { pressStart, showSteps, FIRST_SCREEN } from "./journey-helpers";
@@ -621,10 +621,10 @@ test.describe("screen use and the shell", () => {
     await expect(chip).not.toContainText("Connecting");
     await expect(chip).not.toContainText("Offline");
     // The chip shows a state to act on before it shows "connecting", so it cannot say that the event stream has said hello. Its
-    // list says it ("Updated <time>"); going offline before then would let the stream's first answer, already on its way, arrive
+    // list says it ("Last refreshed <time>"); going offline before then would let the stream's first answer, already on its way, arrive
     // after the app had said offline and put it back to live, which is the right thing for an answer that arrived.
     await chip.click();
-    await expect(page.locator('[data-state="updates"]')).toContainText("Updated");
+    await expect(page.locator('[data-state="updates"]')).toContainText("Last refreshed");
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-state="updates"]')).toHaveCount(0);
     await context.setOffline(true);
@@ -736,6 +736,126 @@ async function mockAccounts(page: Page) {
   await page.route("**/api/ai/skills", (route) => route.fulfill({ json: SKILLS }));
   await page.route("**/api/ai/skills/*/estimate", (route) => route.fulfill({ json: ESTIMATE }));
 }
+
+/** Where each part of the header is, and where the page's first row is: the status may change its words, never these. */
+async function headerParts(page: Page) {
+  return page.evaluate(() => {
+    const box = (el: Element | null) => {
+      const r = el?.getBoundingClientRect();
+      return r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null;
+    };
+    const header = document.querySelector("header")!;
+    const parts = Array.from(header.children).map((el, i) => ({
+      name: el.hasAttribute("data-header-status") ? "status" : el.hasAttribute("data-header-spacer") ? "spacer" : el.hasAttribute("data-header-ask") || el.querySelector("[data-header-ask]") ? "ask" : `${i}:${el.tagName.toLowerCase()}`,
+      box: box(el),
+    }));
+    const status = header.querySelector("[data-header-status]")!;
+    const chip = status.querySelector("[data-status]");
+    return {
+      parts,
+      chip: { ...box(chip), text: chip?.textContent ?? "" },
+      first: box(document.querySelector("#main h1")),
+      scrollsSideways: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+}
+
+/** Everything that is not the status group (the brand, the buttons, the person's menu) and the page's first row keep their place and size. The
+ * search field is the part that gives up width, as the header's design says: it keeps its place and height, and the spacer is only space. */
+function expectNothingMoved(before: Awaited<ReturnType<typeof headerParts>>, during: Awaited<ReturnType<typeof headerParts>>, where: string) {
+  const fixed = (all: typeof before) => all.parts.filter((p) => !["status", "spacer", "ask"].includes(p.name));
+  const ask = (all: typeof before) => all.parts.filter((p) => p.name === "ask").map((p) => ({ x: p.box?.x, y: p.box?.y, h: p.box?.h }));
+  expect(fixed(during), where).toEqual(fixed(before));
+  expect(ask(during), where).toEqual(ask(before));
+  expect(during.first, where).toEqual(before.first);
+  expect(during.scrollsSideways, where).toBe(false);
+}
+
+test.describe("one status and a Refresh button in the header (S-1207)", () => {
+  for (const width of [1440, 1024, 390]) {
+    test(`at ${width}: opening, checking and refreshing change the status's words and move nothing, and the button says Refreshing at once`, async ({ page }) => {
+      await page.setViewportSize({ width, height: HEIGHT });
+      // Open once and wait, so what follows is measured against the same screen at rest.
+      await signIn(page);
+      const chip = page.locator("header [data-status]").first();
+      await expect(chip).toHaveAttribute("data-status", /^(live|spend|backup|assistant_held|reading_behind)$/);
+      const rest = await headerParts(page);
+      expect(rest.chip.text).not.toMatch(/Checking|Opening|Getting your day ready|Refreshing/);
+
+      // The status read held back: the chip says it is checking, never All good, and the header does not move.
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const statusRead = async (route: Route) => {
+        await held;
+        await route.continue();
+      };
+      await page.route("**/api/status", statusRead);
+      await page.route("**/api/today/queue**", statusRead);
+      await page.reload();
+      // Today's own first read is held too: after half a second the chip says Getting your day ready, and never All good.
+      await expect(chip).toHaveAttribute("data-status", "opening");
+      await expect(chip).toContainText("Getting your day ready…");
+      expect(await chip.textContent()).not.toContain("All good");
+      await expect(page.locator("header [data-status-note]")).toHaveText("Getting your day ready…");
+      // The assistant's own line says nothing until the status is read.
+      await expect(page.locator("header [data-line-slot]")).toHaveCount(0);
+      const checking = await headerParts(page);
+      expectNothingMoved({ ...rest, first: checking.first }, checking, `checking at ${width}`);
+      release();
+      await screenReady(page);
+      await page.unroute("**/api/status", statusRead);
+      await page.unroute("**/api/today/queue**", statusRead);
+      await expect(chip).toHaveAttribute("data-status", /^(live|spend|backup|assistant_held|reading_behind)$/);
+
+      // The person's own Refresh: the button says Refreshing at once and cannot be pressed again; the status says it too.
+      await page.route(/\/api\/(?!events)/, async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        return route.continue();
+      });
+      const refresh = page.locator("header [data-header-refresh]");
+      await expect(refresh).toBeVisible();
+      await refresh.click();
+      await expect(refresh).toHaveAccessibleName("Refreshing…");
+      // From 1024 it is a button with words (busy, and pressing it does nothing); below, an icon that is disabled.
+      if (width >= 1024) await expect(refresh).toHaveAttribute("aria-busy", "true");
+      else await expect(refresh).toBeDisabled();
+      // Problems come first: with one standing (this workspace has no backup yet) the chip keeps saying it; otherwise it says Refreshing.
+      const standing = rest.chip.text.includes("All good") ? null : await chip.getAttribute("data-status");
+      if (standing === null) {
+        await expect(chip).toHaveAttribute("data-status", "refreshing");
+        await expect(chip).toContainText("Refreshing…");
+      } else {
+        await expect(chip).toHaveAttribute("data-status", standing);
+      }
+      const refreshing = await headerParts(page);
+      expectNothingMoved(rest, refreshing, `refreshing at ${width}`);
+      await expect(refresh).toHaveAccessibleName("Refresh", { timeout: 20_000 });
+      await page.unroute(/\/api\/(?!events)/);
+      const after = await headerParts(page);
+      expectNothingMoved(rest, after, `after the refresh at ${width}`);
+    });
+  }
+
+  test("the header says Last refreshed with the time once the screen's reads have answered, and the status menu says it at every width", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await signIn(page);
+    await expect(page.locator("header [data-last-refreshed]")).toHaveText(/^Last refreshed \d{1,2}:\d{2}/);
+    await page.setViewportSize({ width: 390, height: HEIGHT });
+    await page.locator("header [data-status]").first().click();
+    await expect(page.locator('[data-state="updates"]')).toContainText(/Last refreshed \d{1,2}:\d{2}/);
+  });
+
+  test("a screen reader hears one polite note on opening and nothing for a background refresh", async ({ page }) => {
+    await signIn(page);
+    const note = page.locator("header [data-status-note]");
+    await expect(note).toHaveAttribute("aria-live", "polite");
+    await expect(note).toHaveText("");
+    // A refresh of the screen's own reads that runs under 3 seconds says nothing at all.
+    await page.locator("header [data-header-refresh]").click();
+    await expect(note).toHaveText("");
+  });
+});
 
 test.describe("AI accounts as one place, what each can do, and the follow-ups table", () => {
   test("Settings: the summary line, a row with a role pill, a state line and one next step each, and the add drawer opens in place", async ({ page }) => {

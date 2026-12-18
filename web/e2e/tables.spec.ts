@@ -42,12 +42,14 @@ for (const [name, hash] of [
     await open(page, hash);
     expect(await brokenWords(page)).toEqual([]);
     const table = page.getByRole("main").getByRole("table").first();
-    // No row has a filled (primary) button: its menu is the only button, and a project whose status disagrees with its data has Update status
-    // before it (S-0735), drawn as an outline.
+    // No row has a filled (primary) button: its menu and its own Preview are the only buttons, and a project whose status disagrees with its
+    // data has Update status before them (S-0735), drawn as an outline.
     const rows = table.locator("tbody tr[data-row]");
     await expect(rows.first()).toBeVisible();
     for (const row of await rows.all()) {
-      const buttons = row.getByRole("button");
+      // Preview is the row's own labeled control for its pane.
+      await expect(row.getByRole("button", { name: /^Preview / })).toHaveCount(1);
+      const buttons = row.locator("button:not([data-preview])");
       const count = await buttons.count();
       expect(count === 1 || (count === 2 && /^Update status/.test((await buttons.first().getAttribute("aria-label")) ?? ""))).toBe(true);
     }
@@ -84,4 +86,26 @@ test("at 1280px the pane overlays the Projects table instead of squeezing it", a
   const after = (await table.boundingBox())!.width;
   if ((await page.locator("[data-split]").getAttribute("data-pane")) === "overlay") expect(after).toBeGreaterThanOrEqual(before - 1);
   expect(await brokenWords(page)).toEqual([]);
+});
+
+// S-1139: at 724x750 with the side menu open, a person's name is shown whole before any optional column takes room.
+test("People at 724px wide shows every full name, none cut to an ellipsis", async ({ page }) => {
+  await page.setViewportSize({ width: 724, height: 750 });
+  await open(page, "records/people");
+  // The menu is closed by default below 1280px, so it is opened as the person does and checked open before anything is measured.
+  const menu = page.getByRole("navigation", { name: "Views" });
+  await expect.poll(async () => (await menu.boundingBox())!.width).toBeLessThan(80);
+  await menu.getByRole("button", { name: "Keep the side menu open" }).click();
+  await expect(menu.getByRole("button", { name: "Hide the side menu" })).toBeVisible();
+  await expect.poll(async () => (await menu.boundingBox())!.width).toBeGreaterThan(200);
+  const names = page.getByRole("main").getByRole("table").first().locator("tbody tr[data-row] td:first-child a");
+  const count = await names.count();
+  expect(count).toBeGreaterThan(0);
+  const cut: string[] = [];
+  for (const link of await names.all()) {
+    const m = await link.evaluate((el) => ({ text: el.textContent ?? "", scroll: el.scrollWidth, client: el.clientWidth }));
+    if (m.scroll > m.client) cut.push(m.text);
+  }
+  expect(cut).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });

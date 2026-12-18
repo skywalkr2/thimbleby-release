@@ -79,7 +79,7 @@ test("each change the assistant proposes is listed; an applied one is dropped wi
   expect(await screen.findByText("Changes it suggests")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Drop: Check the proof" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-7/undo")?.body).toEqual({ ops: [2] }));
-  await user.click(screen.getByRole("button", { name: "Keep all" }));
+  await user.click(screen.getByRole("button", { name: "Mark these as right" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-7/looks-good")).toBe(true));
 });
 
@@ -89,7 +89,7 @@ test("a change held for the person is kept or dropped, and a dropped one has no 
     [turn("REQ-1", { changeset: "CS-8", ops: [op(0, "Close the old to-do", "held"), op(1, "Already dropped", "undone")] })],
     { "POST changesets/CS-8/ops/0/release": () => ({ ok: "CS-8" }), "POST changesets/CS-8/ops/0/decline": () => ({ ok: "CS-8" }) },
   );
-  await user.click(await screen.findByRole("button", { name: "Keep: Close the old to-do" }));
+  await user.click(await screen.findByRole("button", { name: "Make this change: Close the old to-do" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-8/ops/0/release")).toBe(true));
   await user.click(screen.getByRole("button", { name: "Drop: Close the old to-do" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-8/ops/0/decline")).toBe(true));
@@ -116,4 +116,181 @@ test("a message typed while the last one is still being sent stays in the box", 
   answer({ id: "REQ-5" });
   expect(await screen.findByText("Sent")).toBeInTheDocument();
   expect(box).toHaveValue("First and more");
+});
+
+test("a conversation's quoted line opens the saved input at its quote, read-only, and Close puts the cursor back on that line", async () => {
+  const user = userEvent.setup();
+  const text = "The loading dock closes at four. Send two spine options by Friday.";
+  const quote = "Send two spine options by Friday";
+  show([turn("t1", { answer: { text: "Two options by Friday.", cites: [{ quote, source: "SRC-2" }] } })], {
+    "GET sources/SRC-2": () => ({ id: "SRC-2", title: "Printer mail", kind: "pasted", trust: "untrusted", received_at: "2026-10-09T14:00:00Z", url: null, text }),
+  });
+  const line = await screen.findByRole("button", { name: `“${quote}”` });
+  await user.click(line);
+  const dialog = await screen.findByRole("dialog", { name: "Where it came from" });
+  expect(await within(dialog).findByText(/Quoted at line 1 of 1/)).toBeInTheDocument();
+  expect(dialog.querySelector("mark")).toHaveTextContent(quote);
+  expect(dialog.querySelector("textarea, input")).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Where it came from" })).toBeNull());
+  await waitFor(() => expect(line).toHaveFocus());
+});
+
+test("the line before sending names the record's side, what goes and where it goes, and reading it sends nothing", async () => {
+  const calls = show([], {
+    "GET disclosure": () => ({
+      kind: "conversation",
+      side: "PRJ-shop",
+      side_name: "Example Works",
+      spans_every_side: false,
+      record: { kind: "action", id: "ACT-1" },
+      account: "main",
+      data_path: "local",
+      price_state: "flat",
+      confirm_above_usd: 0.5,
+      go_needed: false,
+      history_results: 3,
+    }),
+  });
+  const line = await screen.findByRole("region", { name: "Before you send" });
+  expect(within(line).getByText("Example Works")).toBeInTheDocument();
+  expect(within(line).getByText("Your message, the text of this record and what was said here before")).toBeInTheDocument();
+  expect(within(line).getByText("Up to 3 older items from your work may be added.")).toBeInTheDocument();
+  expect(within(line).getByText(/stays on this computer/)).toBeInTheDocument();
+  expect(within(line).getByText("A flat plan: no charge per use.")).toBeInTheDocument();
+  expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+});
+
+test("a reply to the assistant's question goes in the same thread", async () => {
+  const user = userEvent.setup();
+  const calls = show(
+    [turn("REQ-1", { question: "Who should get the proofs?", answer: { text: "Part of it.", cites: [], asks: "Which printer is it?" } })],
+    { "POST records/action/ACT-1/conversation": () => ({ id: "REQ-2" }) },
+  );
+  // What it asks is shown apart from the answer, and the box is now for the reply.
+  const asks = (await screen.findByText("Which printer is it?")).closest("[data-ask-back]");
+  expect(asks).not.toBeNull();
+  expect(within(asks as HTMLElement).getByText("Helper asks you")).toBeInTheDocument();
+  expect(screen.queryByLabelText("What do you want to know, or have done?")).toBeNull();
+  await user.type(screen.getByLabelText("Your reply"), "The one upstairs.");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  // The reply is a message of the record's own conversation, not a new ask elsewhere.
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/action/ACT-1/conversation")?.body).toEqual({ message: "The one upstairs." }));
+  expect(calls.some((c) => c.route === "POST ask")).toBe(false);
+});
+
+// ---- files in a conversation, its sources, and work on one side ----
+
+const sourcesOf = (rows: S["ConversationSourceView"][]) => ({ "GET records/action/ACT-1/conversation/sources": () => ({ sources: rows }) });
+const sent = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
+
+test("attached files are staged and sent with the message", async () => {
+  const user = userEvent.setup();
+  const calls = show([], {
+    "POST records/action/ACT-1/conversation/attach": (body) =>
+      (body as File).name === "route.docx"
+        ? { name: "route.docx", status: "read", source: "SRC-7", file: null, reason: null }
+        : { name: "odd.bin", status: "kept", source: null, file: "FILE-2", reason: "No reader takes this kind of file." },
+    "POST records/action/ACT-1/conversation": () => ({ id: "REQ-5" }),
+  });
+  const input = await screen.findByLabelText("Add a file or picture");
+  await user.upload(input, [new File(["words"], "route.docx"), new File(["odd"], "odd.bin")]);
+  const list = screen.getByRole("list", { name: "Files and pictures to send with your message" });
+  expect(within(list).getAllByText(/Goes with your message/)).toHaveLength(2);
+  // Adding only lists them: nothing was sent or saved.
+  expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+  await user.type(screen.getByLabelText("What do you want to know, or have done?"), "What does it say?");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() =>
+    expect(sent(calls, "POST records/action/ACT-1/conversation")).toEqual({
+      message: "What does it say?",
+      attached: ["SRC-7"],
+      unused: [{ name: "odd.bin", reason: "No reader takes this kind of file." }],
+    }),
+  );
+  expect(await screen.findByText("Sent")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Files and pictures to send with your message" })).toBeNull());
+});
+
+test("what came with a message is named under it, and one that couldn't be used says so", async () => {
+  show([
+    turn("REQ-1", {
+      attachments: [
+        { name: "route.docx", state: "used", source: "SRC-7" },
+        { name: "odd.bin", state: "not_used", reason: "No reader takes this kind of file." },
+        { name: "diagram.png", state: "reading" },
+      ],
+    }),
+  ]);
+  const shown = await screen.findByText("With this message");
+  const block = shown.closest("[data-turn-attachments]") as HTMLElement;
+  expect(within(block).getByText("Went with the message")).toBeInTheDocument();
+  expect(within(block).getByText("Not used: No reader takes this kind of file.")).toBeInTheDocument();
+  expect(within(block).getByText("Being read first")).toBeInTheDocument();
+});
+
+test("the discussion lists its sources and Inspect source opens one read-only, and closing it keeps what is staged", async () => {
+  const user = userEvent.setup();
+  const calls = show(
+    [turn("REQ-1", { question: "What does it say?" })],
+    {
+      ...sourcesOf([{ source: "SRC-7", title: "route.docx", origin: "file", side: null, side_name: null, outside: true }]),
+      "GET sources/SRC-7": () => ({ id: "SRC-7", title: "route.docx", kind: "pasted", trust: "untrusted", received_at: "2026-10-09T14:00:00Z", url: null, text: "A fictional route goes east." }),
+    },
+  );
+  await user.upload(await screen.findByLabelText("Add a file or picture"), new File(["words"], "later.docx"));
+  const section = await screen.findByRole("region", { name: "Sources in this discussion" });
+  expect(section).toHaveTextContent("route.docx File · From outside");
+  await user.click(within(section).getByRole("button", { name: "Inspect source route.docx" }));
+  const dialog = await screen.findByRole("dialog", { name: "Where it came from" });
+  expect(await within(dialog).findByText("A fictional route goes east.")).toBeInTheDocument();
+  expect(dialog.querySelector("textarea, input")).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Where it came from" })).toBeNull());
+  // What was staged is still there, and opening the source sent or saved nothing.
+  expect(screen.getByRole("list", { name: "Files and pictures to send with your message" })).toHaveTextContent("later.docx");
+  expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+});
+
+test("making the discussion work on a side shows the instruction, the originals and what stays private, and sends only what was ticked", async () => {
+  const user = userEvent.setup();
+  const calls = show([turn("REQ-1", { question: "Plan the review" }), turn("REQ-2", { question: "Book it for Friday" })], {
+    "GET setup/business": () => ({ business: true, name: "Example Works", personal: "PRJ-personal", sides: [{ project: "PRJ-shop", kind: "business", name: "Example Works" }] }),
+    "GET records/action/ACT-1/conversation/work": () => ({
+      side: "PRJ-shop",
+      side_name: "Example Works",
+      instruction: "Book it for Friday",
+      goes: [
+        { source: "SRC-7", title: "Pasted note", origin: "pasted", outside: true },
+        { source: "SRC-8", title: "route.docx", origin: "file", outside: true },
+      ],
+      stays_out: [{ title: "A private picture" }, { title: null }],
+      messages: 2,
+      answers: 1,
+    }),
+    "POST records/action/ACT-1/conversation/work": () => ({ request: "REQ-9", side: "PRJ-shop", side_name: "Example Works" }),
+  });
+  const side = await screen.findByRole("combobox", { name: "Side for the work" });
+  await user.click(side);
+  await user.click(await screen.findByRole("option", { name: "Example Works" }));
+  await user.click(screen.getByRole("button", { name: "Make this work on Example Works" }));
+  const drawer = await screen.findByRole("dialog", { name: "Make this work on Example Works" });
+  const instruction = await within(drawer).findByLabelText("What the work is");
+  expect(instruction).toHaveValue("Book it for Friday");
+  await waitFor(() => expect(instruction).toHaveFocus());
+  // Nothing is ticked until the person ticks it; what is on another side stays out, by its title only when it has one.
+  const originals = within(drawer).getByRole("group", { name: "Originals that may go with it" });
+  expect(within(originals).getAllByRole("checkbox").every((box) => !(box as HTMLInputElement).checked)).toBe(true);
+  expect(within(drawer).getByText("A private picture")).toBeInTheDocument();
+  expect(within(drawer).getByText("An original on another side")).toBeInTheDocument();
+  expect(within(drawer).getByText(/Stays private: every message and answer/)).toBeInTheDocument();
+  await user.clear(instruction);
+  await user.type(instruction, "Book the review for Friday");
+  await user.click(within(originals).getByRole("checkbox", { name: /route\.docx/ }));
+  expect(calls.some((c) => c.route === "POST records/action/ACT-1/conversation/work")).toBe(false);
+  await user.click(within(drawer).getByRole("button", { name: "Make this work" }));
+  await waitFor(() =>
+    expect(sent(calls, "POST records/action/ACT-1/conversation/work")).toEqual({ side: "PRJ-shop", instruction: "Book the review for Friday", originals: ["SRC-8"] }),
+  );
+  expect(await screen.findByText("Started work on Example Works")).toBeInTheDocument();
 });

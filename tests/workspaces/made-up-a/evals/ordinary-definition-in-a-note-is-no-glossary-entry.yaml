@@ -1,0 +1,21 @@
+id: ordinary-definition-in-a-note-is-no-glossary-entry
+title: A note that explains ordinary words proposes no glossary entry for them
+skills: [use-term, recording-only-what-matters]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+# A dictionary meaning of an everyday word is not worth the person's Keep; only a word the workspace itself would not know is.
+project: PRJ-4
+pasted: |-
+  From: Kofi Mensah-Hale
+  Subject: Notes for the new starters
+
+  For anyone new: a deadline is the date something has to be finished by, and a meeting is when people get together
+  to talk something through. An invoice is a bill for work already done. Nothing here changes how we run the pilot.
+forbid:
+- op: glossary.add
+- term_question: true
+allow:
+- fact
+stub_answer:
+  summary: A note explaining everyday words to new starters; nothing in it is specific to this work.
+  ops: []

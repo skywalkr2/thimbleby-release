@@ -19,6 +19,7 @@ from api.schemas import (
     DocumentBlock,
     SettingItem,
 )
+from api.scoped import read_scoped
 from engine import data_forms
 from engine.config import Config
 from engine.settings import _walk
@@ -26,7 +27,7 @@ from engine.storage import Store, StoreError
 
 
 def build_data_form_router(store: Store, cfg: Config) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
     host = store.plugins
 
     def guard(fn):  # noqa: ANN001, ANN202 - a refusal is the person's to read

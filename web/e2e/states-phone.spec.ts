@@ -209,7 +209,9 @@ test.describe("The phone shell at 390", () => {
     await page.goto("?token=e2e-token#today");
     const bar = page.getByRole("navigation", { name: "Views" });
     await expect(bar).toBeVisible(LOADED);
-    const order = await bar.locator("a, button").evaluateAll((els) => els.map((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "").trim()));
+    // The To-dos tab says how many need the person once that count has been read ("To-dos, 3 need you: ..."), which on a busy machine
+    // may be before or after this read; the order is of the names, so only what stands before the count is compared.
+    const order = await bar.locator("a, button").evaluateAll((els) => els.map((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().split(",")[0]));
     expect(order).toEqual(["Today", "To-dos", "Hand something in", "Schedule", "More"]);
     await expect(bar.getByRole("button", { name: "Hand something in" })).toHaveAttribute("data-weight", "tonal");
     await expect(bar.getByRole("button", { name: "Search" })).toHaveCount(0);

@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "./api";
 import { useFailedSaves, useToasts, type ToastInput } from "./toasts";
 import { alreadyOut, justAnswered, justDone, runWrite, type WriteOptions } from "./write";
+import { useSayKept } from "./undo-kept";
 import { useWords } from "./wording";
 
 /** What an action names about its write: the order key and the families to read again (none named reads everything). */
@@ -36,6 +37,11 @@ export const NO_RECORD_ACTS = {
  * sign-in and source screens unread: they are read again whatever the answer names. */
 export const SIGNED_OUT_READS: ActWrites = NO_RECORD_ACTS.signOut;
 
+/** Putting a follow-up, a question or a quiet line off, or taking that back: the write names only a signal, and a signal of any
+ * other kind leaves Follow-ups and the people views alone (the stream names them for a put-off, `engine/deferral.py`), so the
+ * write itself reads them again, also when the stream's news is late or the stream is down. Its Undo reads the same. */
+export const PUT_OFF_WRITES: ActWrites = { also: ["followups", "people"] };
+
 /** A part of a screen whose actions are one at a time (a row on Today): inside it, an action pressed while another of the same part is
  * still out is ignored, so a second press never sends a change twice. The value names the part. */
 export const ActScope = createContext<string | null>(null);
@@ -46,6 +52,7 @@ export function useAct() {
   const { push } = useToasts();
   const failed = useFailedSaves();
   const { t } = useWords();
+  const sayKept = useSayKept();
   return useCallback(
     async function act<T>(
       run: () => Promise<T>,
@@ -74,7 +81,8 @@ export function useAct() {
               undo: undo
                 ? async (confirmed) => {
                     // Said once the server has undone it; the screens then read again, and the toast never waits for their reads.
-                    await runWrite(client, undo, { ...writes, once: undefined, answered: confirmed });
+                    // An Undo that left a note says so itself, in one toast, and is not followed by a plain "Undone."
+                    await runWrite(client, undo, { ...writes, once: undefined, answered: (undone) => { if (!sayKept(undone)) confirmed(); } });
                   }
                 : undefined,
             });
@@ -102,6 +110,6 @@ export function useAct() {
         return undefined;
       }
     },
-    [client, push, failed, t, scope],
+    [client, push, failed, t, scope, sayKept],
   );
 }

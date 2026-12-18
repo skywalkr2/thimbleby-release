@@ -25,6 +25,7 @@ from api.schemas import (
     OpenQuestionView,
     OwnerNameView,
 )
+from api.scoped import read_scoped
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.open_items import (
@@ -37,6 +38,7 @@ from engine.open_items import (
     open_questions,
     waits_on_person,
 )
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -88,7 +90,7 @@ def _question(r: OpenQuestion) -> OpenQuestionView:
 
 
 def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def guard(fn: Any) -> Any:
         try:
@@ -126,10 +128,12 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         assistant learns that the kind of work was too wide for this item. The person's own change, with Undo."""
         found = store.read().get("action", action_id)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         mark = found.data.get("by_kind")
         if not mark or not mark.get("owners_before"):
-            raise HTTPException(status_code=409, detail="there is no guess on this to-do to take back")
+            raise HTTPException(status_code=409, detail=said("routes.there_is_no_guess_on_this_todo"))
         op = {"op": "action.owners", "id": action_id, "owners": mark["owners_before"]}
         done = guard(lambda: apply_as_person(store, cfg, [op], "Took back a guess"))
         events.changed()
@@ -140,7 +144,9 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         """Keep this action and close the one it nearly repeats, as one change with one Undo. Its notes gain the other's
         words, it takes the earlier date, and the other is dropped, which is a correction the assistant learns from."""
         if store.read().get("action", action_id) is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         done = guard(lambda: merge_actions(store, cfg, action_id, body.other, body.read_version, body.other_version))
         events.changed()
         return Applied(changeset=done)

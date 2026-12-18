@@ -8,9 +8,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import ViewAddIn, ViewApplied, ViewProjectsIn, ViewProjectView, ViewRenameIn, WorkViewView
+from api.scoped import read_scoped
 from engine import sides
 from engine.applier import apply_as_person
 from engine.config import Config
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.views import live_projects, view_records
 from engine.worker import Events, Worker
@@ -18,7 +20,7 @@ from engine.workspace import Workspace
 
 
 def build_view_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def shown() -> list[WorkViewView]:
         read = store.read()
@@ -46,7 +48,7 @@ def build_view_router(ws: Workspace, cfg: Config, store: Store, events: Events, 
 
     def need(view_id: str) -> None:
         if store.read().get("view", view_id) is None:
-            raise HTTPException(status_code=404, detail="not found")
+            raise HTTPException(status_code=404, detail=said("routes.not_found"))
 
     @r.get("/views")
     def views() -> list[WorkViewView]:

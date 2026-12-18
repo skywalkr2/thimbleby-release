@@ -296,10 +296,10 @@ test("an account's card says what its latest reads skipped in plain words, and s
 
 test("an account's card says what a stopped read of older mail took in and when the rest continues, and says nothing when none waits", async () => {
   const at = inHours(2);
-  open([part("a", ALEX, { label: "Your inbox", older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 } }), part("b", BLAKE, {})]);
+  open([part("a", ALEX, { label: "Your inbox", older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 }, reading: { phase: "held", why: "throttled", until: at, taken: 412, check: "ok", window: "partial" } }), part("b", BLAKE, {})]);
   const alex = await screen.findByRole("region", { name: ALEX });
   const said = alex.querySelector("[data-older-read]");
-  expect(said?.textContent).toMatch(/^Taking in 412 older items from Your inbox\. The rest continues around \d{1,2}:42[^,]*, after the mail service asked to slow down/);
+  expect(said?.textContent).toMatch(/^Taking in 412 older items from Your inbox\. The mail service asked to slow down, so the older mail isn't fully read\. Next try around \d{1,2}:42/);
   const blake = await screen.findByRole("region", { name: BLAKE });
   expect(blake.querySelector("[data-older-read]")).toBeNull();
 });
@@ -322,12 +322,12 @@ test("an account's card says how often it is read, and Change picks another from
 });
 
 test.each([
-  ["seconds", 40_000, "in a minute or so"],
+  ["seconds", 40_000, "in about a minute"],
   ["minutes", 150_000, "in a few minutes"],
   ["longer", 2 * 3_600_000, "around"],
 ])("an account's card says a wait of %s as %s (H5-07)", async (_name, ms, words) => {
   const at = new Date(Date.now() + ms).toISOString();
-  open([part("a", ALEX, { label: "Your inbox", older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 } })]);
+  open([part("a", ALEX, { label: "Your inbox", older_read: { kind: "throttled", at, gave_up: false, taken: 412, tries: 1 }, reading: { phase: "held", why: "throttled", until: at, taken: 412, check: "ok", window: "partial" } })]);
   const alex = await screen.findByRole("region", { name: ALEX });
-  expect(alex.querySelector("[data-older-read]")?.textContent).toContain(`The rest continues ${words}`);
+  expect(alex.querySelector("[data-older-read]")?.textContent).toContain(`Next try ${words}`);
 });

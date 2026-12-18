@@ -10,14 +10,25 @@
    squeezed strip beside it), at one width. The header, the filters, the queue and the rail share the
    content area's left and right edges at every width. */
 @media (min-width: 1100px) {
-  .rail { grid-template-columns: minmax(0, 1fr); grid-column: 2; grid-row: 2 / span 2; }
+  /* The center (the notice, then the queue) is one column of its own and the rail another, each in its own cell of the one row
+     under the header: neither spans the other's rows, so a tall rail never pushes the queue down. */
+  .rail { grid-template-columns: minmax(0, 1fr); grid-column: 2; grid-row: 2; }
   /* The rail stays in view while the page scrolls, only while all of it fits (a taller one would hide its bottom with nothing to
      scroll it by, so it moves with the page), and has no height of its own: never a second scroll area. */
   .rail[data-sticky] { position: sticky; top: calc(var(--header-h) + var(--gutter)); }
   /* Each column ends at its own last row: a card never stretches to the other column's height. */
   .inspector { align-self: start; }
 }
-@media (min-width: 1680px) { .rail { grid-column: 3; } }
+/* The center holds the notice above the queue. Under 1100px it is no box, so the queue's and the rail's cards are ordered together. */
+.center { display: grid; gap: var(--space-3); align-content: start; align-items: start; min-width: 0; grid-column: 1; grid-row: 2; }
+@media (min-width: 1680px) {
+  .rail { grid-column: 3; }
+  /* The inspector gets its own column inside the center, beside the notice and the queue, and the queue stays in the first. */
+  .center { grid-column: 1 / span 2; grid-template-columns: minmax(560px, 1fr) var(--detail-w); grid-template-rows: auto minmax(0, 1fr); column-gap: var(--gutter); row-gap: 0; }
+  .center > :global([data-learning-notice]) { grid-column: 1; grid-row: 1; margin-bottom: var(--space-3); }
+  .center > .queue { grid-column: 1; grid-row: 2; }
+  .center > :global([data-queue-inspector]) { grid-column: 2; grid-row: 1 / span 2; }
+}
 @media (max-width: 1099.98px) {
   .today { grid-template-columns: minmax(0, 1fr); }
   /* Under 1100px the cards stack at one width, under the queue: two beside each other left a blank block under the shorter one. */
@@ -25,6 +36,17 @@
 }
 :global([data-narrow]) .rail { grid-template-columns: minmax(0, 1fr); }
 
+
+/* An open review is wide (design 7.7, the review panel): from 1280px it takes the rail's column (the rail's cards give way) and is
+   wide enough for long titles and full action labels; from 1680px it is the inspector's column, widened, beside the rail. */
+@media (min-width: 1280px) and (max-width: 1679.98px) {
+  .today[data-review-open] { grid-template-columns: minmax(0, 1fr) var(--review-w); }
+}
+@media (min-width: 1680px) {
+  .today[data-review-open] { --detail-w: var(--review-w); grid-template-columns: minmax(480px, 1fr) var(--review-w) var(--rail-w); }
+  .today[data-review-open] > .center { grid-template-columns: minmax(480px, 1fr) var(--review-w); }
+}
+.today { --review-w: 480px; }
 
 .head { grid-column: 1 / -1; display: grid; gap: var(--space-1); min-width: 0; }
 .head p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -42,8 +64,8 @@
 .full:empty { display: none; }
 
 /* The queue */
-.queue { min-width: 0; --row-py: var(--space-2); } /* a line's padding is the 8px step, so rows are 16px apart; the gap between its lines is the 4px step, and a group starts 24px below the one above */
-.queue [data-row] > div > p { margin-top: var(--space-1); }
+.queue { min-width: 0; } /* a line's padding, the gap between its lines and their heights are the row's density tokens (tokens.css), so Compact reaches the queue too; a group starts 24px below the one above */
+.queue [data-row] > div > p { margin-top: var(--row-meta-gap); }
 .group { min-width: 0; }
 /* The group's label is the shared one (ui/GroupLabel); here it only sits against the queue's rows. */
 .groupHead { padding-top: var(--space-6); padding-bottom: var(--space-2); }
@@ -60,10 +82,6 @@
 .heavyEnd { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--row-px, var(--space-4)); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); }
 .item { min-width: 0; margin: 0; padding: 0; }
 /* "N new · Show" sticks to the top of the queue while the list scrolls under it, so it is always in reach. */
-.newbar {
-  position: sticky; top: var(--header-h); z-index: 2; display: flex; justify-content: center;
-  padding: var(--space-2) var(--row-px); border-bottom: 1px solid var(--border); background: var(--surface);
-}
 /* A line settled somewhere else: muted and struck through, with nothing to press, until the person moves on. */
 .item [data-ghost] { background: var(--surface-sunk); color: var(--text-muted); }
 .item [data-ghost] s { color: var(--text-muted); }
@@ -81,7 +99,13 @@
 @media (max-width: 639.98px) { .detail[data-inset] { margin-inline-start: 0; } }
 :global([data-narrow]) .detail[data-inset] { margin-inline-start: 0; }
 .detailEnd { display: flex; justify-content: flex-end; }
-.inspector { position: sticky; top: calc(var(--header-h) + var(--gutter)); max-height: calc(100dvh - var(--header-h) - 2 * var(--gutter)); overflow-y: auto; min-width: 0; }
+/* The pane keeps its heading (and Close) at the top; its body is the one scroll area, so what it holds (a review of many items) keeps its
+   own bar and footer in view. */
+.inspector { position: sticky; top: calc(var(--header-h) + var(--gutter)); max-height: calc(100dvh - var(--header-h) - 2 * var(--gutter)); min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.inspector > section { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.inspector > section > :first-child { flex: none; }
+.inspector > section > :last-child { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scroll-padding-block: 3.5rem 6.5rem; }
+.inspector > section > :last-child:has([data-batch-end]) { padding-bottom: 0; }
 .inspectorBody { padding: var(--space-3) var(--space-4); }
 .inspectorEmpty { margin: 0; padding: var(--space-6) var(--space-4); color: var(--text-muted); font-size: var(--text-sm); }
 
@@ -192,13 +216,13 @@
 /* In one column (under 1100px and on the phone) the order is: the list, then the schedule and what came in, then "Finish setting up",
    then the briefing. The queue's and the rail's own boxes stop being boxes so their cards can be placed against each other. */
 @media (max-width: 1099.98px) {
-  .queue, .rail { display: contents; }
+  .center, .queue, .rail { display: contents; }
   .queue > * { order: 1; }
   .rail > * { order: 2; }
   .queue > :global([data-setup-card]) { order: 3; }
   .rail > :global([data-brief]) { order: 4; }
 }
-:global([data-narrow]) .queue, :global([data-narrow]) .rail { display: contents; }
+:global([data-narrow]) .center, :global([data-narrow]) .queue, :global([data-narrow]) .rail { display: contents; }
 :global([data-narrow]) .queue > * { order: 1; }
 :global([data-narrow]) .rail > * { order: 2; }
 :global([data-narrow]) .queue > :global([data-setup-card]) { order: 3; }
@@ -206,3 +230,9 @@
 
 /* The one line of the week under the date, drawn when the rail is below the queue. */
 .weekLine { display: block; }
+/* "N new" in Today's count line is a word of that line: inline, at the line's own height, so the line never grows (an inline
+   link in a sentence keeps the text's size, WCAG 2.2's inline exception). */
+.newInLine { display: inline; min-height: 0; line-height: inherit; white-space: nowrap; }
+/* The room "N new" takes, held unseen while nothing new waits, so the count line is the same height before and after. */
+.newHeld { visibility: hidden; }.newHeldWord { font-weight: var(--weight-semibold); }
+

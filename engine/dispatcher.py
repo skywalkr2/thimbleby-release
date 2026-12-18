@@ -26,6 +26,7 @@ from engine import (
     new_terms,
     pack_tiers,
     person_look,
+    provenance,
     quality,
     read_image,
     transcribe,
@@ -33,7 +34,7 @@ from engine import (
     week_goals,
 )
 from engine import search as workspace_search
-from engine.ai import pricing
+from engine.ai import pricing, spending
 from engine.ai.pauses import when_text
 from engine.ai.router import (
     LEVELS,
@@ -71,7 +72,8 @@ from engine.moments import localize_ops
 from engine.money import usd
 from engine.names import People
 from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange
-from engine.packet import PacketRefused, build, reads_of, target_of
+from engine.packet import PacketRefused, build, target_of
+from engine.packet_helpers import build_packet
 from engine.plain_text import is_data
 from engine.projects import budget_problem
 from engine.rule_use import record_applied, record_named
@@ -210,6 +212,26 @@ def hidden_words(cfg: Config) -> list[str]:
     return words
 
 
+class _Step:
+    """What one `process` call spends its time on: building the packet, the assistant's answer, the screens' turn
+    (`before_in_app`, asked for after each answer) and the rest, which is the work in the app."""
+
+    def __init__(self, before_in_app: Callable[[], None] | None):
+        self.before_in_app = before_in_app
+        self.task: str | None = None
+        self.build = self.answer = self.waited = 0.0
+
+    def answered(self, seconds: float) -> None:
+        """The assistant's answer (or its failure) is in: what follows is work in the app, which waits for its turn."""
+        self.answer += seconds
+        if self.before_in_app is not None:
+            began = time.monotonic()
+            try:
+                self.before_in_app()
+            finally:
+                self.waited += time.monotonic() - began
+
+
 def process(
     ws: Workspace,
     store: Store,
@@ -219,13 +241,51 @@ def process(
     *,
     now: datetime | None = None,
     started: Callable[[], None] | None = None,
+    pool: Any = None,
+    before_in_app: Callable[[], None] | None = None,
+    timings: dict[str, Any] | None = None,
 ) -> str | None:
     """Run one queued request through the assistant. Returns the changeset id, or None if it needs the PM. `started`
-    is called once the request is marked running, so a caller can tell the screens the assistant is at work."""
+    is called once the request is marked running, so a caller can tell the screens the assistant is at work. `pool`,
+    when given, builds the packet in a helper process (read-only); every write stays here. `before_in_app`, when
+    given, is called after each answer of the assistant and before the checks and the apply that follow it, so a
+    caller can let the screens go first there instead of before the whole step. `timings`, when given, is filled with
+    the task kind and the seconds spent building, waiting for the answer, waiting for the screens and working in the
+    app."""
+    step = _Step(before_in_app)
+    began = time.monotonic()
+    try:
+        return _process(ws, store, cfg, router, request_id, step, now=now, started=started, pool=pool)
+    finally:
+        if timings is not None:
+            total = time.monotonic() - began
+            timings.clear()
+            timings.update(
+                task=step.task,
+                build_seconds=round(step.build, 4),
+                answer_seconds=round(step.answer, 4),
+                waited_seconds=round(step.waited, 4),
+                in_app_seconds=round(max(total - step.build - step.answer - step.waited, 0.0), 4),
+            )
+
+
+def _process(
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    router: Router,
+    request_id: str,
+    step: _Step,
+    *,
+    now: datetime | None,
+    started: Callable[[], None] | None,
+    pool: Any,
+) -> str | None:
     now = now or datetime.now(UTC)
     req = store.read().get("request", request_id)
     if req is None:
         raise KeyError(request_id)
+    step.task = req.data["task"]
     if req.data.get("superseded_by") or req.data["state"] in ("done", "review"):
         return None  # a try is only run while its request is open: not applied, finished or replaced
     if learn.is_learning(req.data["task"]) and (why := learn.skip_reason(store, cfg, req.data)) is not None:
@@ -282,12 +342,31 @@ def process(
     if started is not None:
         started()
 
-    known = store.read().versions()  # read before the packet, so an edit meanwhile is never taken as seen
+    # The versions are held from before the packet, so an edit meanwhile is never taken as seen; only the records the
+    # packet names are looked up in them, once it is built. Today in the person's time zone, as the received date
+    # beside it is, so the two never disagree by a day.
+    today = now.astimezone(zone(cfg)).date()
+    built = time.monotonic()
     try:
-        # Today in the person's time zone, as the received date beside it is, so the two never disagree by a day.
-        packet = build(ws, store, cfg, request_id, now.astimezone(zone(cfg)).date())
+        if pool is None:
+            packet, packet_reads = build_packet(ws, store, cfg, request_id, today)
+        else:
+            packet, packet_reads = pool.build(
+                request_id,
+                today,
+                None,
+                lambda: build_packet(ws, store, cfg, request_id, today),
+                cfg,
+                {n: st.reason or "" for n, st in store.plugins.status.items() if st.state == "disabled"},
+            )
     except PacketRefused as err:
+        # An add-on a helper turned off while it built is turned off here, where the person's screens read it.
+        for plugin, reason in (getattr(err, "turned_off", None) or {}).items():
+            if store.plugins.active(plugin):
+                store.plugins.disable(plugin, reason)
+        step.build = time.monotonic() - built
         return needs_you(store, request_id, str(err))
+    step.build = time.monotonic() - built
     if req.data["task"] == week_ahead.TASK:
         week_ahead.keep_held(store, request_id, packet)  # the reading is checked against the lines this packet held
     if packet.too_long:
@@ -307,11 +386,30 @@ def process(
     saved = store.read().get("source", req.data["source"]) if req.data.get("source") else None
     outside = bool(req.data.get("source")) and (saved is None or saved.data["trust"] != "trusted")
     trust = "untrusted" if outside or scheduled or packet.untrusted_material else "trusted"
-    inputs = Inputs(request_id, req.data.get("source"), packet.raw_input, packet.note, trust, cites=packet.cites)
-    allowed = store.plugins.task_kind(req.data["task"]).ops
+    inputs = Inputs(
+        request_id,
+        req.data.get("source"),
+        packet.raw_input,
+        packet.note,
+        trust,
+        cites=packet.cites,
+        parts=packet.pointed.texts() if packet.pointed is not None else (),
+    )
+    allowed = provenance.offered_ops(
+        store, cfg, req.data, req.data["task"], store.plugins.task_kind(req.data["task"]).ops
+    )
     learns = request_learns(store, req.data)
+    if packet.provenance is not None:
+        _set(store, request_id, provenance=_with_record_level(store, req.data, packet.provenance.as_dict()))
+    if packet.pointed is not None and packet.pointed.any:
+        # What this run read of what the person pointed at, and what it couldn't, as it stands when the work runs.
+        _set(store, request_id, pointed=packet.pointed.as_record())
     if req.data["task"] == "notes":
-        allowed = offered_ops(ops_for_level(store, allowed, _data_level(store, req.data)), learns)
+        # The ops offered follow the most private of the level the packet carries and the request's own, never lower.
+        own = _data_level(store, req.data)
+        carried = packet.data_level or own
+        level_for_ops = carried if LEVELS.index(carried) > LEVELS.index(own) else own
+        allowed = offered_ops(ops_for_level(store, allowed, level_for_ops), learns)
     people = People.for_input(
         store,
         cfg,
@@ -320,7 +418,7 @@ def process(
         learns=learns,
     )
     ctx = Context(store, cfg, people, allowed, inputs, hidden_words(cfg), searched=False)
-    ctx.reads = reads_of(store, packet, known)  # what the run was shown, held against at apply (design 6.7)
+    ctx.reads = packet_reads
 
     previous_ops = _previous_ops(store, req.data.get("previous"))
     level = _data_level(store, req.data)
@@ -486,6 +584,7 @@ def process(
         budget=budget,
         unpriced_ok=unpriced_ok,
         trail=trail,
+        step=step,
     )
     if first.abandoned:
         return None
@@ -525,6 +624,7 @@ def process(
             budget=budget,
             unpriced_ok=unpriced_ok,
             trail=trail,
+            step=step,
         )
         if second.abandoned:
             return None
@@ -541,7 +641,15 @@ def process(
     if outcome.cause and outcome.cause.get("kind") == "no_work":
         # The run did nothing (a program that only printed a banner, or a call the computer's sleep cut off): no
         # attempt and no automatic retry is used, and it is tried again after a wait, a few times before the person.
-        return wait_after_no_work(store, cfg, request_id, now, before, attempts=attempts_before)
+        return wait_after_no_work(
+            store,
+            cfg,
+            request_id,
+            now,
+            before,
+            attempts=attempts_before,
+            not_noted=bool(outcome.cause.get("not_noted")),
+        )
     if outcome.cause and outcome.cause.get("kind") == "identity":
         # An agent's sign-in changed (or isn't set for the material's level): the work waits in line, untouched, until
         # the person answers; Keep, a check that finds the sign-in back, or a change of the settings lets it go.
@@ -652,6 +760,9 @@ def _apply_outcome(
             read_version=cur.version,
         )
         tx.redact_ledger("request", request_id, ["held_answer"])  # the kept answer leaves no copy in the history
+        # A run on the person's answer that settled nothing reopens its question in this same transaction, so a stop
+        # after the change is kept can't leave the question answered.
+        answer_effect.reopen_with(tx, request_id, cs_id)
 
     try:
         cs_id = apply_changeset(
@@ -737,10 +848,26 @@ def _data_level(store: Store, request: dict) -> str:
     about = target_of(store, request)
     model = store.plugins.records.get(about[0]) if about else None
     level = model.data_level if model is not None else "internal"
-    for said in (_target_level(store, about), request.get("sensitivity"), _source_level(store, request)):
+    for said in (
+        _target_level(store, about),
+        request.get("sensitivity"),
+        _source_level(store, request),
+        provenance.level_of(request),
+    ):
         if said in LEVELS and LEVELS.index(said) > LEVELS.index(level):
             level = said
     return level
+
+
+def _with_record_level(store: Store, request: dict, kept: dict) -> dict:
+    """The provenance a packet kept, raised to the level of the record the work is about when that is higher, so a run
+    held at the data-level gate on a restricted record never shows the level of what the packet happened to carry."""
+    if target_of(store, request) is None:
+        return kept
+    level = _data_level(store, {**request, "provenance": None})
+    if kept.get("level") in LEVELS and LEVELS.index(level) > LEVELS.index(kept["level"]):
+        return {**kept, "level": level}
+    return kept
 
 
 def _target_level(store: Store, about: tuple[str, str] | None) -> str | None:
@@ -1095,10 +1222,12 @@ def _call(
     offline_known: bool,
     budget: _Budget | None = None,
     unpriced_ok: bool = True,
+    step: _Step | None = None,
 ) -> object | None:
     """One call, recording its run id on `out`. Returns the result, or None when the call ended the work: `out` then
     holds why. A call the request's remaining amount can't cover stops it for another go."""
     spend_limit = budget.limit(store) if budget is not None else None
+    asked = time.monotonic()
     try:
         result, choice, out.run_id = router.call(
             task,
@@ -1118,6 +1247,9 @@ def _call(
     except NetworkOffline:
         # No account could be reached at all: the work waits for the network, which is no failure and no try.
         out.stop, out.cause = OFFLINE_WAITING, {"kind": "offline"}
+    except spending.NotNoted:
+        # The call couldn't be noted durably, so it never started: a wait like a run that did no work, no try counted.
+        out.stop, out.cause = NOT_NOTED, {"kind": "no_work", "not_noted": True}
     except (BudgetReached, NoProvider) as err:
         if isinstance(err, BudgetReached) and budget is not None and budget.reached(store):
             out.stop, out.cause = budget.stop(store), {"kind": "spend_cap"}
@@ -1139,11 +1271,15 @@ def _call(
                 out.stop = f"{out.stop.rstrip('.')}. {TIMEOUT_HINT}"
             out.retry = failure_in_words(err) if err.kind in RETRIED else None
     else:
+        if step is not None:
+            step.answered(time.monotonic() - asked)
         tier_account = router.cfg.ai.tiers[choice.tier].use if choice.tier in router.cfg.ai.tiers else ""
         out.fallback = (
             choice.provider if use is None and f"{choice.provider}/{choice.model_key}" != tier_account else None
         )
         return result
+    if step is not None:
+        step.answered(time.monotonic() - asked)
     return None
 
 
@@ -1175,6 +1311,11 @@ def _record_refusals(store: Store, run_id: str | None, problems: list) -> None:
         tx.update("run", run_id, {"knowledge": {**log_, "refused_checks": seen}}, _ENGINE, read_version=run.version)
 
 
+def _request_data(store: Store, request_id: str) -> dict:
+    found = store.read().get("request", request_id)
+    return dict(found.data) if found is not None else {}
+
+
 def _rounds(
     store: Store,
     cfg: Config,
@@ -1194,6 +1335,7 @@ def _rounds(
     budget: _Budget | None = None,
     unpriced_ok: bool = True,
     trail: _Trail | None = None,
+    step: _Step | None = None,
 ) -> _Outcome:
     """Ask on one tier, sending a failing answer back up to `dispatch.fix_rounds` times with what was wrong. A refusal
     stops at once: no fix round, no other account, no escalation. An answer that asks to search the workspace is
@@ -1227,6 +1369,7 @@ def _rounds(
             offline_known,
             budget,
             unpriced_ok,
+            step,
         )
         if result is None:
             return _Outcome(
@@ -1242,20 +1385,31 @@ def _rounds(
             if query is None or searches >= cfg.dispatch.knowledge.search_rounds:
                 break
             limits = cfg.dispatch.knowledge
-            before = store.read().versions()
-            hits = workspace_search.search(
-                ws,
-                store,
-                query,
-                limit=limits.search_results,
-                level=data_level,
-                exclude_sources=[ctx.inputs.source] if ctx.inputs.source else (),
-            )
+            before = store.version_snapshot()  # the versions before the search, looked up for the records it finds
+            try:
+                hits = workspace_search.search(
+                    ws,
+                    store,
+                    query,
+                    limit=limits.search_results,
+                    level=data_level,
+                    exclude_sources=[ctx.inputs.source] if ctx.inputs.source else (),
+                    sides=provenance.search_sides(store, cfg, _request_data(store, request_id)),
+                )
+                held = {
+                    key: before[key] for hit in hits if (key := (hit.record_kind, hit.id)) in before
+                }  # a record the run found is one it read: its overwrite is held like any other
+            finally:
+                before.close()
             _record_search(store, out.run_id, query, len(hits))
             searches += 1
-            for hit in hits:  # a record the run found is one it read: its overwrite is held like any other
-                if (key := (hit.record_kind, hit.id)) in before:
-                    ctx.reads.setdefault(key, before[key])
+            # what the round added is part of what the request carries, before the next call is admitted
+            folded = provenance.fold_hits(store, cfg, _request_data(store, request_id).get("provenance"), hits)
+            _set(store, request_id, provenance=folded)
+            if LEVELS.index(folded["level"]) > LEVELS.index(data_level):
+                data_level = folded["level"]
+            for key, version in held.items():
+                ctx.reads.setdefault(key, version)
             if any(hit.untrusted for hit in hits):
                 ctx.inputs.trust = "untrusted"  # what comes back from outside content keeps everything after it so
             shown = shown + "\n\n" + workspace_search.render(hits, query, searches, limits.search_rounds - searches)
@@ -1286,6 +1440,7 @@ def _rounds(
                 offline_known,
                 budget,
                 unpriced_ok,
+                step,
             )
             if result is None:
                 return _Outcome(
@@ -1490,6 +1645,12 @@ NO_WORK_STOPPED = (
     "The AI program started {times} times and did no work each time. It may be signed out, or the computer kept "
     "being cut off. Check the account on the AI accounts screen, then try again."
 )
+#: What a request waits on when a call couldn't be noted in the app's own folder, and what it says after several times.
+NOT_NOTED = "No AI call started: the app couldn't write to its own folder to keep track of what the call might cost"
+NOT_NOTED_STOPPED = (
+    "No AI call started, {times} times: the app couldn't write to its own folder. Check that the disk has room, then "
+    "try again."
+)
 #: What a run waits on while the workspace has no person set; the setup step that names them clears it.
 SAY_WHO_FIRST = "Say who you are first"
 UNPRICED_GO = "Its price isn't known on this account. Waiting for you to start it."
@@ -1592,7 +1753,8 @@ REPEATED = (
 DROPPED = (
     "Your corrected answer left out these ops, which had no problem: {ops}. A correction changes the ops that had "
     "problems and never drops one that was fine. Answer again with the complete JSON object: every op that had no "
-    "problem exactly as before, and the corrected ones."
+    'problem exactly as before, and the corrected ones. If you left one out on purpose, name it in "omitted" with '
+    "the reason."
 )
 #: Said with the first return round, so a correction knows from the start which ops it has to keep.
 KEEP = (
@@ -1830,7 +1992,36 @@ def retire_earlier_attempts(store: Store, request_id: str) -> list[str]:
             for record in tx.list(kind):
                 if record.data["request"] in ids and record.data["status"] == open_status:
                     tx.update(kind, record.id, {"status": "dismissed"}, _ENGINE, read_version=record.version)
+    _record_resolution(store, request_id, earlier)
     return earlier
+
+
+def _record_resolution(store: Store, request_id: str, earlier: list[str]) -> None:
+    """When a redo added no question and named an already open one as covering what a send back corrected, set that
+    question's id on the correction's signal (`resolved_by`), so what it resolved is data, not only words."""
+    reader = store.read()
+    request = reader.get("request", request_id)
+    redo = reader.get("changeset", request.data.get("changeset") or "") if request is not None else None
+    if redo is None:
+        return
+    applied = [o for o in redo.data["ops"] if o.get("status") == "applied"]
+    if any((o.get("op") or {}).get("op") == "question.add" for o in applied):
+        return
+    covering = [
+        q
+        for o in applied
+        if (o.get("op") or {}).get("op") == "note" and (q := (o["op"] or {}).get("question"))
+        for found in [reader.get("question", q)]
+        if found is not None and found.data["status"] == "open"
+    ]
+    if not covering:
+        return
+    earlier_changesets = [cs.id for request in earlier for cs in reader.find("changeset", {"request": request})]
+    with store.transaction() as tx:
+        for sig in (s for cs in earlier_changesets for s in tx.find("signal", {"kind": "sent_back", "changeset": cs})):
+            d = sig.data
+            if d.get("corrected") and not d.get("resolved_by") and covering[0] not in d["corrected"]:
+                tx.update("signal", sig.id, {"resolved_by": covering[0]}, _ENGINE, read_version=sig.version)
 
 
 def _close_held(tx: Tx, cs: Stored) -> None:
@@ -1902,7 +2093,13 @@ def process_through_outage(
 
 
 def wait_after_no_work(
-    store: Store, cfg: Config, request_id: str, now: datetime, before: dict, attempts: int | None = None
+    store: Store,
+    cfg: Config,
+    request_id: str,
+    now: datetime,
+    before: dict,
+    attempts: int | None = None,
+    not_noted: bool = False,
 ) -> None:
     """A run did no work (a program that only printed a banner, or a call cut off by the computer sleeping). It is no
     attempt and no automatic retry: `attempts` and `retries` stay as they were. The request waits, with a wait that
@@ -1912,14 +2109,14 @@ def wait_after_no_work(
     changes: dict[str, object] = {} if attempts is None else {"attempts": attempts}
     if idle > cfg.dispatch.no_work_tries:
         _set(store, request_id, **changes)
-        needs_you(store, request_id, NO_WORK_STOPPED.format(times=idle - 1))
+        needs_you(store, request_id, (NOT_NOTED_STOPPED if not_noted else NO_WORK_STOPPED).format(times=idle - 1))
         return None
     at = now + timedelta(seconds=cfg.dispatch.retry_wait_seconds * 2 ** (idle - 1))
     _set(
         store,
         request_id,
         state="queued",
-        waiting=f"{NO_WORK}. Trying again at {when_text(cfg, at, now)}.",
+        waiting=f"{NOT_NOTED if not_noted else NO_WORK}. Trying again at {when_text(cfg, at, now)}.",
         cause={"kind": "retry", "until": at.isoformat(), "idle": idle},
         **changes,
     )
@@ -2148,7 +2345,7 @@ def close_nothing_to_do(store: Store, changeset_id: str) -> None:
     Needs attention. Reopening it (Undo) puts it back for a look and is a signal."""
     with store.transaction() as tx:
         cs = tx.get("changeset", changeset_id)
-        tx.update("changeset", changeset_id, {"reviewed": True}, _ENGINE, read_version=cs.version)
+        tx.update("changeset", changeset_id, {"reviewed": True, "reviewed_by": "app"}, _ENGINE, read_version=cs.version)
         req = tx.get("request", cs.data["request"])
         tx.update("request", req.id, {"state": "done", "waiting": None}, _ENGINE, read_version=req.version)
 
@@ -2166,10 +2363,14 @@ def reopened_nothing_to_do(store: Store, changeset_id: str) -> None:
         )
 
 
-def looks_good(store: Store, changeset_id: str) -> None:
+def looks_good(store: Store, changeset_id: str, outcome: str | None = None) -> None:
+    """Mark a changeset reviewed by the person and its request done. `outcome` is how `changeset.reviewed` tells it
+    (`dismissed` for a batch let go); left out, it follows what the changeset holds."""
     with store.transaction() as tx:
         cs = tx.get("changeset", changeset_id)
-        tx.update("changeset", changeset_id, {"reviewed": True}, _PM, read_version=cs.version)
+        if outcome is not None:
+            tx.review_outcomes[changeset_id] = outcome
+        tx.update("changeset", changeset_id, {"reviewed": True, "reviewed_by": "person"}, _PM, read_version=cs.version)
         req = tx.get("request", cs.data["request"])
         if req is not None:
             tx.update("request", req.id, {"state": "done", "waiting": None}, _PM, read_version=req.version)
@@ -2186,42 +2387,76 @@ def signal(
     run: str | None = None,
     person: str | None = None,
     learned: list[str] | None = None,
+    corrected: list[str] | None = None,
 ) -> str:
     """Record a correction. `changeset` is the changeset it corrects, and `run` the AI run whose work that was; given
     a changeset, the run is the one that produced it. Both stay empty for a correction of something no run made.
     `person` is who it is counted for, for a kind that is counted for each person. `learned` names the knowledge the
     correction already made (so no learning run is queued for it)."""
-    now = now or datetime.now(UTC)
     with store.transaction() as tx:
-        if changeset is not None and run is None:
-            made = tx.get("changeset", changeset)
-            run = made.data.get("run") if made is not None else None
-        data = {"kind": kind, "refs": refs, "changeset": changeset, "run": run, "note": note, "at": now.isoformat()}
-        if person is not None:
-            data["person"] = person
-        if learned:
-            data["learned"] = learned
-        record_named(tx, run, refs)  # a correction that names a rule counts it as applied on the run it corrects
-        return learn.record(tx, store.plugins.cfg, data, _PM, now)  # and each one that teaches queues its learning
+        return signal_in(
+            tx,
+            store.plugins.cfg,
+            kind,
+            refs,
+            note,
+            now,
+            changeset=changeset,
+            run=run,
+            person=person,
+            learned=learned,
+            corrected=corrected,
+        )
+
+
+def signal_in(
+    tx: Tx,
+    cfg: Any,
+    kind: str,
+    refs: list[str],
+    note: str | None = None,
+    now: datetime | None = None,
+    *,
+    changeset: str | None = None,
+    run: str | None = None,
+    person: str | None = None,
+    learned: list[str] | None = None,
+    corrected: list[str] | None = None,
+) -> str:
+    """`signal` inside a transaction the caller already holds, so a correction and the change that goes with it are
+    written together or not at all."""
+    now = now or datetime.now(UTC)
+    if changeset is not None and run is None:
+        made = tx.get("changeset", changeset)
+        run = made.data.get("run") if made is not None else None
+    data = {"kind": kind, "refs": refs, "changeset": changeset, "run": run, "note": note, "at": now.isoformat()}
+    if person is not None:
+        data["person"] = person
+    if learned:
+        data["learned"] = learned
+    if corrected:
+        data["corrected"] = corrected
+    record_named(tx, run, refs)  # a correction that names a rule counts it as applied on the run it corrects
+    return learn.record(tx, cfg, data, _PM, now)  # and each one that teaches queues its learning
 
 
 def undo_changeset(store: Store, changeset_id: str, indices: list[int] | None = None):
     report = undo(store, changeset_id, indices)
-    corrected = [i for i in report.restored if _written_by_assistant(store, changeset_id, i)]
+    corrected = _written_by_assistant(store, changeset_id, report.restored)
     if corrected:
         signal(store, "undone", [changeset_id], note=f"ops {corrected}", changeset=changeset_id)
     return report
 
 
-def _written_by_assistant(store: Store, changeset_id: str, index: int) -> bool:
-    """Whether the op's changes were made by the assistant or a plugin. An op the person released or ran themselves
-    is their own decision, so undoing it is not a correction of the assistant's work."""
-    actors = {
-        e["actor"]
-        for e in store.read().ledger()
-        if e["changeset"] == changeset_id and e["op"].rpartition("#")[2] == str(index)
-    }
-    return not actors or bool(actors & {"assistant", "plugin"})
+def _written_by_assistant(store: Store, changeset_id: str, indices: list[int]) -> list[int]:
+    """The ops among `indices` whose changes were made by the assistant or a plugin (an op with no changes counts as
+    the assistant's). An op the person released or ran themselves is their own decision, so undoing it is not a
+    correction of the assistant's work. Reads only this change's own ledger entries, once, so an Undo's answer never
+    waits on a read of the whole ledger."""
+    actors: dict[str, set[str]] = {}
+    for entry in store.read().changes_of(changeset_id):
+        actors.setdefault(entry["op"].rpartition("#")[2], set()).add(entry["actor"])
+    return [i for i in indices if not actors.get(str(i)) or bool(actors[str(i)] & {"assistant", "plugin"})]
 
 
 def send_back(
@@ -2250,8 +2485,17 @@ def send_back(
     else:
         with store.transaction() as tx:
             current = tx.get("changeset", changeset_id)
-            tx.update("changeset", changeset_id, {"reviewed": True}, _PM, read_version=current.version)
-    signal(store, "sent_back", [changeset_id], note=note, now=now, changeset=changeset_id)
+            tx.update(
+                "changeset",
+                changeset_id,
+                {"reviewed": True, "reviewed_by": "person"},
+                _PM,
+                read_version=current.version,
+            )
+    made = [
+        str(r["id"]) for o in cs.data["ops"] if ops and o["index"] in ops for r in o.get("records") or [] if r.get("id")
+    ]
+    signal(store, "sent_back", [changeset_id], note=note, now=now, changeset=changeset_id, corrected=made)
     old = store.read().get("request", cs.data["request"])
     # Items of the change that were not sent back still wait for a look, so the change stays in the review.
     left = bool(ops) and any(

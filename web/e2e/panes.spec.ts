@@ -128,6 +128,89 @@ test.describe("Ask", () => {
     });
   }
 
+  for (const width of [1440, 1920]) {
+    test(`Ask stays open across a side-menu link at ${width}px, Back closes it once and stays on the screen, a second Back goes to the screen before`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await signIn(page);
+      const today = page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ });
+      await expect(today).toBeVisible();
+      await openAsk(page);
+      const pane = page.getByRole("complementary", { name: /^Ask / });
+      await expect(pane).toBeVisible();
+      await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^People/ }).click();
+      const people = page.getByRole("heading", { level: 1, name: "People" });
+      await expect(people).toBeVisible();
+      // The link is a move to another screen, not the browser's Back: Ask is still open beside it.
+      await expect(pane).toBeVisible();
+      await page.goBack();
+      await expect(pane).toHaveCount(0);
+      await expect(people).toBeVisible();
+      await page.goBack();
+      await expect(today).toBeVisible();
+      await expect(pane).toHaveCount(0);
+      expect(new URL(page.url()).hash).toBe("");
+    });
+
+    test(`Escape from the People heading after a side-menu link closes Ask at ${width}px, leaves People visible and the cursor on its heading`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await signIn(page);
+      await openAsk(page);
+      const pane = page.getByRole("complementary", { name: /^Ask / });
+      await expect(pane).toBeVisible();
+      await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^People/ }).click();
+      const people = page.getByRole("heading", { level: 1, name: "People" });
+      await expect(people).toBeVisible();
+      await expect(pane).toBeVisible();
+      // The cursor is placed on the heading (a screen opens with it there), then Escape is pressed from it.
+      await people.focus();
+      await expect(people).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(pane).toHaveCount(0);
+      await expect(people).toBeVisible();
+      await expect(people).toBeFocused();
+    });
+
+    test(`Escape from Settings with a topic of Advanced opened closes Ask at ${width}px: an open disclosure has no use for the key`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await signIn(page);
+      await openAsk(page);
+      const pane = page.getByRole("complementary", { name: /^Ask / });
+      await expect(pane).toBeVisible();
+      // Advanced always lists the same four topics, each a toggle that opens its group in place (the cursor stays on the button).
+      await page.evaluate(() => {
+        window.location.hash = "settings/advanced";
+      });
+      const toggle = page.locator(".settings-topic .topic-toggle").first();
+      await expect(toggle).toBeVisible();
+      await expect(pane).toBeVisible();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(pane).toBeVisible();
+      // The cursor is on the toggle that was just opened (Settings' heading takes no cursor), and Escape is pressed from there.
+      await expect(toggle).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(pane).toHaveCount(0);
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+
+    test(`a drawer opened over Ask closes first on Back, then Ask, at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await signIn(page);
+      await openAsk(page);
+      const pane = page.getByRole("complementary", { name: /^Ask / });
+      await expect(pane).toBeVisible();
+      await page.getByRole("button", { name: "Hand something in" }).first().click();
+      const drawer = page.getByRole("dialog", { name: "Hand something in" });
+      await expect(drawer).toBeVisible();
+      await page.goBack();
+      await expect(drawer).toHaveCount(0);
+      await expect(pane).toBeVisible();
+      await page.goBack();
+      await expect(pane).toHaveCount(0);
+    });
+  }
+
   test("Escape pressed the moment the pointer comes back from a side-menu link still closes the pane", async ({ page }) => {
     // An Escape sent as the pointer comes back from the side menu to the pane must reach the pane the cursor is in.
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -243,7 +326,7 @@ test.describe("the phone's review mode", () => {
     await openFresh(page, "work/changed");
     await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Review one at a time" })).toHaveCount(0);
-    for (const name of ["Try again", "Choose another account", "Dismiss", "Send back with a note"]) await expect(page.getByRole("main").getByRole("button", { name })).toHaveCount(0);
+    for (const name of ["Try again", "Choose another account", "Dismiss", "Correct"]) await expect(page.getByRole("main").getByRole("button", { name, exact: true })).toHaveCount(0);
     expect(await noSidewaysScroll(page)).toBeLessThanOrEqual(0);
   });
 

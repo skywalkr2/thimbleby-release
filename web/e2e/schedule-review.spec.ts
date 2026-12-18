@@ -36,6 +36,12 @@ async function openView(page: Page, key: "1" | "2" | "3" | "4" | "5", day: strin
   await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Schedule" })).toBeVisible();
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOAD);
   await page.locator("body").press(key);
+  // The view changes after the key: the loop below counts days in the view that was asked for, never in the one before it.
+  // On a weekend run the work week holds the whole week and its tab says "and weekend".
+  await expect(page.getByRole("tab", { selected: true })).toHaveText(new RegExp(`^${{ "1": "Day", "2": "Work week( and weekend)?", "3": "Week", "4": "Month", "5": "Timeline" }[key]}$`), LOAD);
+  // And its days are drawn before they are counted: a count made while the view loads reads none and moves the week on.
+  if (key !== "5") await expect(page.locator("main [data-day]").first()).toBeAttached(LOAD);
+  await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOAD);
   const here = key === "5" ? "main [data-timeline]" : key === "4" ? "main [data-month]" : "main [data-grid]";
   // A week with nothing in it (the current one, on a day off) shows the list, not the grid: the grid is waited for on the week of the day.
   if (key === "4" || key === "5") await expect(page.locator(here).first()).toBeVisible(LOAD);
@@ -208,7 +214,8 @@ test.describe("the Schedule, as the review used it", () => {
     // Today: one clash line, and no fold that counts the other pairs.
     await page.goto("?token=e2e-token");
     await expect(page.locator('[data-queue-line="clash"]')).toHaveCount(1, LOAD);
-    await expect.soft(page.locator('[data-queue-line="clash"]')).toContainText(/^4 meetings overlap · \w{3} /);
+    // The line's text starts with its type word (S-0933: "At risk"), so the title is read from the line's own name.
+    await expect.soft(page.locator('[data-queue-line="clash"]')).toHaveAttribute("aria-label", /^4 things overlap · \w{3} /);
     await expect.soft(page.locator("[data-clashes-fold]")).toHaveCount(0);
     // Opened, the one line lists every meeting of the group, not only the first two.
     await page.locator('[data-queue-line="clash"]').click();
@@ -225,7 +232,7 @@ test.describe("the Schedule, as the review used it", () => {
       await expect.soft(page.locator("[data-clash-count]")).toContainText("1 clash", LOAD);
     }
     await openView(page, "5", day);
-    await expect.soft(page.locator("[data-timeline-clashes]")).toContainText("1 clash: 4 meetings overlap", LOAD);
+    await expect.soft(page.locator("[data-timeline-clashes]")).toContainText("1 clash: 4 things overlap", LOAD);
     // Month shows the clash as a mark on its day, one mark.
     await openView(page, "4", day);
     await expect.soft(page.locator(`main [data-day="${day}"] [data-clash-mark]`)).toHaveCount(1);
@@ -381,6 +388,17 @@ test.describe("the Schedule, as the review used it", () => {
   ]) {
     test(`S-0338: where else: the rule is the same in Day, Work week and Week at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
+      // The meetings come from the earlier tests of this serial run; run alone (a single test picked by its title) the day holds none of
+      // them, so the same ones are added first and nothing is changed when they are there.
+      await page.goto("?token=e2e-token");
+      const week = await (await page.request.get(`api/schedule?from=${day}&days=1`)).text();
+      if (!week.includes("Roof inspection")) {
+        await add(page, "Roof inspection", day, "13:00", "14:00");
+        await add(page, "Tile delivery", day, "13:30", "14:30");
+        await add(page, "Dentist visit", day, "15:00", "15:30", { where: "Harbor Road" });
+        await add(page, "School pickup", day, "15:30", "16:00", { where: "Oak Street" });
+        await add(page, "Library return", day, "16:00", "16:30", { where: "Mill Lane" });
+      }
       for (const key of ["1", "2", "3"] as const) {
         await openView(page, key, day);
         const found = await clashes(page, day);
@@ -974,13 +992,13 @@ test.describe("the Schedule, as the review used it", () => {
     const rows = pane
       .getByRole("list", { name: "Meetings in this clash" })
       .getByRole("button");
-    // The card's name says how many meetings overlap ("Clash: 4 meetings overlap, 4:11 PM to 6:00 PM"); the pane lists each by its title.
+    // The card's name says how many meetings overlap ("Clash: 4 things overlap, 4:11 PM to 6:00 PM"); the pane lists each by its title.
     const label =
       (await page
         .locator(`main ul[data-day="${fresh}"] [data-group-card]`)
         .first()
         .getAttribute("aria-label")) ?? "";
-    const count = Number(/^Clash: (\d+) meetings overlap/.exec(label)?.[1] ?? 0);
+    const count = Number(/^Clash: (\d+) things overlap/.exec(label)?.[1] ?? 0);
     expect(count, "the card names how many meetings").toBeGreaterThan(2);
     const named = await rows.evaluateAll((els) => els.map((el) => (el.querySelector("[class*='name']")?.textContent ?? "").trim()));
     await expect(rows, "every meeting of the clash is listed").toHaveCount(
@@ -1093,5 +1111,39 @@ test.describe("the Schedule, as the review used it", () => {
         `view ${key}: a Clash tag overlaps no other entry or card`,
       ).toEqual([]);
     }
+  });
+  test("S-1112: a tour held twice and a parking window are no clash; the pair is asked about, and Same makes it one entry", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("?token=e2e-token");
+    const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
+    const on = (n: number) => {
+      const at = new Date(`${today}T12:00:00Z`);
+      at.setUTCDate(at.getUTCDate() + n);
+      return at.toISOString().slice(0, 10);
+    };
+    const seeded = (await (await page.request.post("/__e2e/clash-pair", { data: { day: on(5), then: on(6) } })).json()) as { tour: string; parking: string; entry: string };
+    // Today: no clash line names the tour or the parking; one line asks whether the two tours are the same.
+    await page.goto("?token=e2e-token");
+    const asked = page.locator('[data-queue-line="same"]');
+    await expect(asked).toHaveCount(1, LOAD);
+    await expect(asked).toContainText(`Are these the same? ${seeded.tour} and ${seeded.tour}`);
+    const clashLines = page.locator('[data-queue-line="clash"]');
+    for (const name of [seeded.tour, seeded.parking]) await expect(clashLines.filter({ hasText: name })).toHaveCount(0);
+    // The data beside the screens: the schedule's own clashes name neither.
+    const page7 = (await (await page.request.get(`api/schedule?from=${today}&days=7`)).json()) as { clashes: unknown[] };
+    expect(JSON.stringify(page7.clashes)).not.toContain(seeded.tour);
+    expect(JSON.stringify(page7.clashes)).not.toContain(seeded.parking);
+    // The Schedule's week shows the parking and both tours, and no clash card holds the tour.
+    await openView(page, "3", on(5));
+    const dayColumn = page.locator(`main [data-day="${on(5)}"]`).first();
+    await expect(page.locator("main")).toContainText(seeded.parking, LOAD);
+    await expect(page.locator("main li[data-clash]").filter({ hasText: seeded.tour })).toHaveCount(0);
+    expect(await dayColumn.count()).toBeGreaterThan(0);
+    // Same: one entry, and the question is gone.
+    await page.goto("?token=e2e-token");
+    await page.locator('[data-queue-line="same"]').getByRole("button", { name: "Same", exact: true }).click();
+    await expect(page.locator('[data-queue-line="same"]')).toHaveCount(0, LOAD);
+    const week = (await (await page.request.get(`api/schedule?from=${on(5)}&days=1`)).json()) as { days: { timed: { title: string }[] }[] };
+    expect(week.days.flatMap((d) => d.timed).filter((e) => e.title === seeded.tour)).toHaveLength(1);
   });
 });

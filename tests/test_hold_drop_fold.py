@@ -638,3 +638,24 @@ def test_the_persons_edit_of_any_kind_of_item_the_assistant_made_is_an_edited_co
     apply_as_person(store, cfg, [edit], "Edit", note="Edit")
     (signal,) = signals(store, "edited")
     assert signal["refs"] == [record_id] and field in signal["note"]
+
+
+def test_an_input_that_gives_the_day_a_hold_ends_keeps_it_as_the_start_of_that_day_on_the_persons_clock(env):
+    """S-1047: "on hold until <day>" from an input is the same hold the person's own would be, ending at the start of
+    that day in their time zone; a day that isn't after today is refused."""
+    from datetime import datetime, timedelta
+
+    from engine.local_day import zone_of
+
+    _, cfg, store = env
+    target = an_action(cfg, mine=False)
+    today = datetime.fromisoformat(store.clock()).astimezone(zone_of(cfg)).date()
+    back = today + timedelta(days=6)
+    cs_id, result = from_input(store, cfg, [{**hold_op(target), "until": back.isoformat()}])
+    assert result == ["applied"]
+    ends = datetime.fromisoformat(data(store, "action", target)["on_hold"]["until"])
+    assert ends == datetime.combine(back, datetime.min.time(), zone_of(cfg))
+    assert undo(store, cs_id).restored == [0]
+    _, refused = from_input(store, cfg, [{**hold_op(target), "until": today.isoformat()}])
+    assert refused == ["refused"]
+    assert data(store, "action", target)["on_hold"] is None

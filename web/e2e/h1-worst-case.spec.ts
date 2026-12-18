@@ -48,9 +48,14 @@ test("a double press on Close it closes once, says nothing odd, and Undo brings 
   await expect(toasts.getByText(/didn't work|changeset|ops/)).toHaveCount(0);
   await toasts.getByRole("button", { name: "Undo" }).click();
   await expect(toasts.getByText("Undone.")).toBeVisible();
-  await showAll(page);
-  await expect(page.locator(`main [data-line-key="${first!.key}"]`)).toBeVisible();
-  expect((await queue(page)).length).toBe(before);
+  // The restored review is drawn when Today has read again after the Undo, and a group that grows then closes its extra rows
+  // again: open every "Show N more" and look, until the line is there (the read is what is waited for, never a time).
+  const restored = page.locator(`main [data-line-key="${first!.key}"]`);
+  await expect(async () => {
+    await showAll(page);
+    await expect(restored).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: PAGE_LOAD.timeout });
+  await expect.poll(async () => (await queue(page)).length).toBe(before);
 });
 
 test("under a side's filter Today draws only that side's lines and the lines about every side (H1-03)", async ({ page }) => {

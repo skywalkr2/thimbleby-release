@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { fakeApi, Refuse, renderApp, type Routes } from "../test-utils";
+import { fakeApi, Refuse, renderApp, type Routes, taskDisclosure } from "../test-utils";
 import { Panel } from "./Panel";
 
 const WEB = "https" + "://";
@@ -38,7 +38,7 @@ function routes(view: S["PanelView"], extra: Routes = {}): Routes {
     ];
     perRow[`GET task-kinds?${offered(row.id)}`] = () => [{ name: "demo/summarize", label: "Summarize", on: KIND }];
   }
-  return { "GET panels": () => [view], "GET panels/demo/goals/rows": () => rows, ...perRow, ...extra };
+  return { "GET disclosure": () => taskDisclosure(), "GET panels": () => [view], "GET panels/demo/goals/rows": () => rows, ...perRow, ...extra };
 }
 
 test("a table has readable column headers, plain-text cells and the record's title as the first cell", async () => {
@@ -112,12 +112,13 @@ test("a person action as the primary action opens its review; the other actions 
   expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Close goal", "Summarize"]);
 });
 
-test("a kind of work in the menu starts at once with a toast", async () => {
+test("a kind of work in the menu shows where it goes, then starts with a toast", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(routes(panel(), { "POST task-kinds/demo/summarize/start": () => ({ request: "REQ-1" }) }));
   renderApp(<Panel name="demo/goals" onOpenRecord={() => {}} />);
   await user.click(await screen.findByRole("button", { name: "More actions for Plan the launch" }));
   await user.click(screen.getByRole("menuitem", { name: "Summarize" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Summarize" })).getByRole("button", { name: "Start" }));
   expect(await screen.findByText("Started: Summarize")).toBeInTheDocument();
   expect(calls.find((c) => c.route === "POST task-kinds/demo/summarize/start")?.body).toEqual({
     about: { kind: KIND, id: "G-2" },
@@ -125,7 +126,7 @@ test("a kind of work in the menu starts at once with a toast", async () => {
   });
 });
 
-test("a kind of work as the primary action starts at once", async () => {
+test("a kind of work as the primary action shows where it goes before it starts", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(
     routes(panel({ primary_action: "demo/summarize", row_actions: [] }), {
@@ -134,6 +135,7 @@ test("a kind of work as the primary action starts at once", async () => {
   );
   renderApp(<Panel name="demo/goals" onOpenRecord={() => {}} />);
   await user.click(await screen.findByRole("button", { name: "Summarize: Finish the draft <b>soon</b>" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Summarize" })).getByRole("button", { name: "Start" }));
   expect(await screen.findByText("Started: Summarize")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST task-kinds/demo/summarize/start")).toBe(true);
 });

@@ -65,7 +65,20 @@ export interface Placed<T> {
   /** A thing on one day carries its title beside the mark; `flip` puts the title on the mark's left, where the right has no room. */
   point?: boolean;
   flip?: boolean;
+  /** A range too short to hold its words: the pixels its bar takes at the end of the slot nearest its days; the title and dates sit beside it. */
+  stub?: number;
+  /** A range with no room for its words beside its bar on either side: its words go on a line of their own under the bar, so the item
+   * takes two rows and the whole width of the track, and `stubAt` is the pixels from the track's left to where its bar starts. */
+  below?: boolean;
+  stubAt?: number;
 }
+
+/** The least width, in pixels, a range's bar needs to carry its dates and title inside it; a shorter one has them beside it. */
+export const BAR_LABEL_MIN = 120;
+/** The room a range's dates take beyond a single day's, in pixels. */
+export const RANGE_DATES_EXTRA = 64;
+/** The least room, in pixels, beside a range's bar for its dates and the start of its title; with less, the words go under the bar. */
+export const BESIDE_MIN = RANGE_DATES_EXTRA + 48;
 
 /** Pixels a title beside a mark takes, at most. */
 export const LABEL_MAX = 172;
@@ -93,7 +106,22 @@ export function packLane<T extends { start: string; end: string }>(items: readon
     const span = (to - from + 1) * pitch;
     const w = Math.min(total, Math.max(TOUCH, span));
     const x = Math.min(total - w, Math.max(0, span >= TOUCH ? from * pitch : from * pitch + pitch / 2 - TOUCH / 2));
-    if (to !== from || !titleOf) return { item, x, w } as { item: T; x: number; w: number; point?: boolean; flip?: boolean };
+    if (to !== from && titleOf && span < BAR_LABEL_MIN) {
+      // A range too short for its words keeps its bar and carries the dates and the title beside it, on the right or, where that runs out, the left.
+      const bar = Math.max(TOUCH, span);
+      const occupied = bar + LABEL_PAD + RANGE_DATES_EXTRA + labelWidth(titleOf(item), labelMax);
+      const startX = Math.min(total - bar, Math.max(0, from * pitch));
+      // The right is the side the words go on; the left takes them when the right has less room for them, whichever side has more
+      // when neither holds them whole, so a title is never left a sliver beside a bar that sits nearer one edge.
+      const needs = occupied - bar;
+      const rightRoom = total - (startX + bar);
+      const leftRoom = startX;
+      if (Math.max(rightRoom, leftRoom) - LABEL_PAD < BESIDE_MIN) return { item, x: 0, w: total, below: true, stub: bar, stubAt: startX };
+      const flip = rightRoom < needs && (leftRoom >= needs || leftRoom > rightRoom);
+      const left = flip ? Math.max(0, startX + bar - occupied) : startX;
+      return { item, x: left, w: flip ? startX + bar - left : Math.min(occupied, total - startX), flip, stub: bar };
+    }
+    if (to !== from || !titleOf) return { item, x, w } as { item: T; x: number; w: number; point?: boolean; flip?: boolean; stub?: number; below?: boolean; stubAt?: number };
     // A mark on one day with its title beside it: the title goes on the right, or on the left when the right runs out.
     const dot = Math.min(total - TOUCH, Math.max(0, from * pitch + pitch / 2 - TOUCH / 2));
     const occupied = TOUCH + LABEL_PAD + labelWidth(titleOf(item), labelMax);
@@ -105,9 +133,11 @@ export function packLane<T extends { start: string; end: string }>(items: readon
   wanted.sort((a, b) => a.x - b.x || dateOf(a.item).localeCompare(dateOf(b.item)) || b.w - a.w);
   const ends: number[] = [];
   const placed = wanted.map((p) => {
-    let row = ends.findIndex((end) => end <= p.x);
-    if (row < 0) row = ends.length;
-    ends[row] = p.x + p.w;
+    // An item whose words are under its bar takes two rows, both free where it is.
+    const span = p.below ? 2 : 1;
+    let row = 0;
+    while (Array.from({ length: span }, (_, k) => ends[row + k] ?? 0).some((end) => end > p.x)) row++;
+    for (let k = 0; k < span; k++) ends[row + k] = p.x + p.w;
     return { ...p, row };
   });
   return { placed, rows: Math.max(1, ends.length) };

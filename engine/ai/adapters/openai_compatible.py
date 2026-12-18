@@ -248,8 +248,20 @@ def _error_body(response: httpx.Response) -> dict[str, Any]:
         body = response.json()
     except ValueError:
         return {}
-    error = body.get("error") if isinstance(body, dict) else None
-    return error if isinstance(error, dict) else {}
+    if not isinstance(body, dict):
+        return {}
+    error = body.get("error")
+    if isinstance(error, dict):
+        return error
+    # The sentence can be the error itself, with the code beside it rather than inside it.
+    if isinstance(error, str):
+        found: dict[str, Any] = {"message": error}
+        for key in ("code", "type"):
+            value = body.get(key)
+            if isinstance(value, str):
+                found[key] = value
+        return found
+    return {}
 
 
 def _error_message(response: httpx.Response) -> str:

@@ -250,3 +250,129 @@ test.describe("target sizes", () => {
     });
   }
 });
+
+// A whole-app keyboard walk (S-0121): every screen the menu lists is reached with the keyboard alone (Tab to its entry, Enter),
+// the cursor is on the screen's heading when it arrives, and one more Tab reaches a control of the screen itself, never a
+// control of the menu or nothing. The list is the menu's own, read from the page, so a screen added to the menu is walked too.
+test("every screen in the menu is reached by keyboard alone, opens with the cursor on its heading, and the next Tab reaches a control on the screen", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: HEIGHT });
+  await signIn(page);
+  const menu = page.getByRole("navigation", { name: "Views" });
+  const hrefs = await menu.locator("a[href]").evaluateAll((links) => links.map((a) => (a as HTMLAnchorElement).getAttribute("href") ?? ""));
+  expect(hrefs.length).toBeGreaterThan(5);
+  const visited: string[] = [];
+  for (const href of hrefs) {
+    // Each screen is reached from a different one: the page is moved to another screen first when it is on this one, or on
+    // no hash at all (the screen the app opens on), so Enter on the entry really opens a screen.
+    const at = await page.evaluate(() => location.hash);
+    const target = href.replace(/^.*#/, "#");
+    if (at === target || at === "" || at === "#") {
+      const other = hrefs.find((h) => h.replace(/^.*#/, "#") !== target)!.replace(/^.*#/, "");
+      await page.evaluate((h) => {
+        window.location.hash = h;
+      }, other);
+      await expect(page).toHaveURL(new RegExp(`#${other.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`));
+      await screenReady(page);
+    }
+    // Start from the top of the page, so the keyboard has to find the menu entry as a person's does.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    let found = false;
+    for (let presses = 0; presses < 150 && !found; presses++) {
+      await page.keyboard.press("Tab");
+      // The menu's own entry: a link of the screen with the same address (the Today rail's "Open the schedule", present once a
+      // meeting is on the calendar) is not the entry this walk is about.
+      found = await page.evaluate((h) => {
+        const at = document.activeElement;
+        return at?.getAttribute("href") === h && at.closest('nav[aria-label="Views"]') !== null;
+      }, href);
+    }
+    expect(found, `Tab reaches the menu entry ${href}`).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`${href.replace(/^.*#/, "#").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    await screenReady(page);
+    await expect(page.locator("main [data-skeleton]")).toHaveCount(0);
+    // The cursor is on the screen's heading (a screen of settings has its own section's heading), never in a field.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const at = document.activeElement;
+          const main = document.querySelector("main");
+          return !!at && !!main && main.contains(at) && (at.tagName === "H1" || at.tagName === "H2");
+        }),
+        { message: `the cursor is on the heading of ${href}` },
+      )
+      .toBe(true);
+    // One Tab on: a control of the screen. A screen with nothing to operate has none, and then the cursor leaves the screen.
+    const hasControl = await page.evaluate(
+      () => !!document.querySelector("main a[href], main button:not([disabled]), main input:not([type='hidden']):not([disabled]), main select, main textarea, main [tabindex='0']"),
+    );
+    if (hasControl) {
+      await page.keyboard.press("Tab");
+      const inMain = await page.evaluate(() => {
+        const at = document.activeElement;
+        const main = document.querySelector("main");
+        return !!at && !!main && main.contains(at) && at !== main;
+      });
+      expect(inMain, `the next Tab on ${href} reaches a control of the screen`).toBe(true);
+    }
+    visited.push(href);
+  }
+  expect(visited).toEqual(hrefs);
+});
+
+// S-1092: a link inside a screen (Today's "Open the schedule") opens the Schedule with the cursor on its heading, also
+// when the page reads again during the move: every read is slowed, and the page is told to read again (the window
+// regains focus, the tab shows again) while Enter is pressed, and for a moment after.
+test("Today's Open the schedule link, by keyboard, puts the cursor on the Schedule's heading while the page reads again", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: HEIGHT });
+  await signIn(page);
+  const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
+  const made = await page.request.post("api/calendar/meetings", { data: { what: "Keyboard walk meeting", day: today, time: "23:30" } });
+  expect(made.ok()).toBe(true);
+  // The meeting is taken back once the test ends, pass or fail: a meeting left on the shared server changes what the other
+  // specs on it see (S-1091's keyboard walk met one).
+  const { changeset } = (await made.json()) as { changeset: string | null };
+  try {
+    await page.route(/\/api\/.*/, async (route) => {
+      if (route.request().method() === "GET") await new Promise((done) => setTimeout(done, 120));
+      await route.continue();
+    });
+    for (let round = 0; round < 3; round++) {
+      await openScreen(page, "today");
+      const link = page.getByRole("main").getByRole("link", { name: "Open the schedule" });
+      await expect(link).toBeVisible();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      let found = false;
+      for (let presses = 0; presses < 200 && !found; presses++) {
+        await page.keyboard.press("Tab");
+        found = await page.evaluate(() => {
+          const at = document.activeElement;
+          return at?.getAttribute("aria-label") === "Open the schedule" || at?.textContent?.trim() === "Open the schedule";
+        });
+      }
+      expect(found, "Tab reaches the rail link Open the schedule").toBe(true);
+      await page.keyboard.press("Enter");
+      for (let again = 0; again < 4; again++) {
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("focus"));
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      }
+      await expect(page).toHaveURL(/#schedule$/);
+      await screenReady(page);
+      await expect(page.locator("main [data-skeleton]")).toHaveCount(0);
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.tagName + ":" + (document.activeElement?.textContent ?? "").trim().slice(0, 20)), {
+          message: `round ${round}: the cursor is on the Schedule's heading`,
+        })
+        .toBe("H1:Schedule");
+      // And it stays there once everything has settled.
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("H1");
+    }
+  } finally {
+    if (changeset) await page.request.post(`api/changesets/${changeset}/undo`, { data: {} });
+  }
+});

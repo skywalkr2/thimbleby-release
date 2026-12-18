@@ -296,6 +296,32 @@ def test_undoing_a_release_records_no_undone_signal_but_undoing_the_assistants_w
     assert undone["refs"] == [cs_id] and "[0]" in undone["note"]
 
 
+def test_an_undo_reads_only_its_own_changes_entries_and_names_only_the_assistants_ops_it_undid(env, monkeypatch):
+    # An Undo answers the person who pressed it, so it never reads the whole ledger to tell whose work each op was:
+    # on a busy workspace that read kept the answer, and with it "Undone.", waiting for seconds (S-0996).
+    from engine.storage.store import Tx
+
+    _, cfg, store = env
+    newcomer = "Mallory " + "Quince"
+    answers({"ops": [{"op": "note", "text": "Venue talk started."}, {"op": "person.add", "full_name": newcomer}]})
+    _, cs_id = run(env, f"{newcomer} will join the venue talks.")
+    release(store, cfg, cs_id, 1)
+    whole_reads: list[str] = []
+    plain = Tx.ledger
+
+    def watched(self, **filters):
+        if not filters:
+            whole_reads.append("the whole ledger")
+        return plain(self, **filters)
+
+    monkeypatch.setattr(Tx, "ledger", watched)
+    report = undo_changeset(store, cs_id)
+    assert sorted(report.restored) == [0, 1], report.skipped
+    assert whole_reads == []
+    (undone,) = _signals(store, "undone")
+    assert undone["refs"] == [cs_id] and undone["note"] == "ops [0]"
+
+
 def test_a_first_name_two_people_share_offers_both(env):
     _, _, store = env
     first = shared_first_name()
@@ -807,6 +833,7 @@ def _priced(cfg, *, input_per_million: float, output_per_million: float) -> None
 
     use = cfg.ai.tiers["routine"].use
     cfg.ai.prices[use] = Price(input_per_million=input_per_million, output_per_million=output_per_million)
+    cfg.ai.providers[use.split("/")[0]].flat_rate = False  # priced, so charged: a flat plan never counts
 
 
 def test_a_run_estimated_above_the_amount_to_confirm_waits_for_the_go(env):

@@ -125,7 +125,12 @@ def alpha_measures(view: Any, now: datetime, here: tzinfo) -> AlphaMeasures:
     corrections = 0
     for signal in view.list("signal"):
         when = gate_measures._moment(signal.data["at"])
-        if signal.data["kind"] in quality.CORRECTIONS and when is not None and win.start <= when <= win.end:
+        if (
+            signal.data["kind"] in quality.CORRECTIONS
+            and quality.counts(signal)
+            and when is not None
+            and win.start <= when <= win.end
+        ):
             corrections += 1
 
     written, edited = sent_split(view, ledger, win)

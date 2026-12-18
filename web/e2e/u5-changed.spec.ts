@@ -109,4 +109,29 @@ test.describe("batch U5: What changed and the shell", () => {
     await pressAt(page.getByRole("heading", { level: 1, name: "What changed" }));
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
+
+  test("S-1137: the hand-in's confirmation says where its result will appear, and its link opens What changed on that very hand-in's own row", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openScreen(page, "today");
+    const note = `Order the harbor posters from the print shop (${Date.now()})`;
+    await page.getByRole("button", { name: "Hand something in" }).first().click();
+    const drawer = page.getByRole("dialog", { name: "Hand something in" });
+    await drawer.getByLabel("Paste or type it here").fill(note);
+    const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin") && r.request().method() === "POST");
+    await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
+    const request = ((await (await sent).json()) as { request: string }).request;
+    const toasts = page.getByRole("region", { name: "Notifications" });
+    await expect(toasts).toContainText("What it finds will be in What changed.", { timeout: 20_000 });
+    await toasts.getByRole("button", { name: "See What changed" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "What changed" })).toBeVisible({ timeout: 20_000 });
+    // The row of this hand-in (by its request, which the server holds under the note's own words) is the one the link opens: it is
+    // the chosen row and has the cursor, once the assistant has its result, and no other row is.
+    const own = page.locator(`[data-row][data-choice="${request}"]`);
+    await expect(own).toBeVisible({ timeout: 30_000 });
+    await expect(own).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+    await expect(own).toBeFocused();
+    await expect(page.locator('[data-row][aria-current="true"]')).toHaveCount(1);
+    const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;
+    expect(listed.find((c) => c.id === request)?.source_title).toBe(note);
+  });
 });

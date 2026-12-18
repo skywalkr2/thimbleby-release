@@ -28,6 +28,15 @@ BLANKED: dict[str, Any] = {
     "relation": None,
     "away": [],
     "ext": {},
+    # What they were on each side: the memberships, the flat values not yet on a side, and the sides themselves.
+    "memberships": [],
+    "org": None,
+    "team": None,
+    "stance": None,
+    "track_only": False,
+    "facts_side": None,
+    "sides": [],
+    "side": None,
 }
 FORGET_FIELDS = ["full_name", *BLANKED]
 #: What of an earlier change the same redaction reaches: the values its ops set and the words that name the person.

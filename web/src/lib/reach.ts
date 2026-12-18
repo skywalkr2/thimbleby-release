@@ -10,8 +10,10 @@ type Scope = S["Scope"];
 
 /** One reach to pick: the target it sets, and the parts its words are made of. */
 export interface ReachChoice {
-  id: "proposed" | "all-projects" | "all-work" | "everywhere";
+  id: "proposed" | "all-projects" | "all-work" | "everywhere" | "every-side";
   scope: Scope;
+  /** For a proposal learned on one side: the side's name on the choice that keeps it there. */
+  side?: string;
   kinds: string[];
   where: { mode: "projects" | "except" | "everywhere"; projects: string[] };
 }
@@ -56,6 +58,11 @@ export function reachChoices(scope: Scope): ReachChoice[] {
   return out;
 }
 
+/** The reaches for a proposal learned on one side: that side only (the default) or every side, the person's own choice. */
+export function sideChoices(scope: Scope, sideName: string): ReachChoice[] {
+  return [{ ...describe("proposed", scope), side: sideName }, describe("every-side", scope)];
+}
+
 /** The target without one project: an entry for a list of projects loses it from the list, one for the whole workspace
  * gains it in its exceptions. None when that changes nothing, or leaves no project at all. */
 export function narrowedWithout(scope: Scope, project: string): Scope | null {
@@ -85,6 +92,8 @@ export function useReachWords(names: (id: string) => string): (choice: ReachChoi
   const { t, has } = useWords();
   const kindOfWork = useKindOfWork();
   return (choice) => {
+    if (choice.id === "every-side") return t("learned.reach.every_side");
+    if (choice.side !== undefined) return t("learned.reach.only_side", { side: choice.side });
     const plain = choice.kinds.length > 0 && choice.kinds.every((k) => has(`reach.kind.${k}`));
     const kinds = choice.kinds.length ? choice.kinds.map(kindOfWork).join(", ") : t("reach.all_work");
     const list = choice.where.projects.map(names).join(", ");

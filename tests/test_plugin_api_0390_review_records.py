@@ -370,7 +370,7 @@ def test_the_review_screen_gets_the_groups_and_keeps_and_drops_them(tmp_path):
         c = TestClient(create_app(root, cfg, "t", start_worker=False))
         c.headers["Authorization"] = "Bearer t"
         api = cfg.server.base_path.rstrip("/") + "/api"
-        item = next(i for i in c.get(f"{api}/changes").json() if i["id"] == asked.request)
+        item = c.get(f"{api}/changes/{asked.request}").json()
         shown = item["changeset"]["groups"]
         assert [(g["label"], g["ops"]) for g in shown] == [("Notes", [0, 1]), ("Structure", [2, 3])]
         assert shown[1]["held"] == 1 and item["changeset"]["ops"][0]["answer_group"] == "Notes"
@@ -380,7 +380,7 @@ def test_the_review_screen_gets_the_groups_and_keeps_and_drops_them(tmp_path):
         kept = c.post(f"{api}/changesets/{cs}/groups/1/keep")
         assert kept.status_code == 200 and kept.json()["released"] == [3]
         assert c.post(f"{api}/changesets/{cs}/groups/9/keep").status_code == 409
-        again = next(i for i in c.get(f"{api}/changes").json() if i["id"] == asked.request)
+        again = c.get(f"{api}/changes/{asked.request}").json()
         assert [(g["label"], g["undone"], g["held"]) for g in again["changeset"]["groups"]] == [
             ("Notes", 2, 0),
             ("Structure", 0, 0),

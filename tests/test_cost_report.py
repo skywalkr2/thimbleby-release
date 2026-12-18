@@ -389,3 +389,55 @@ def test_a_failure_kind_the_screens_have_no_words_for_is_kept_as_other(env):
     ws, cfg, store = env
     cost_report.run(ws, store, cfg, {"BILLING": "admin"}, now=NOW, factory=lambda *a: Odd())
     assert cost_report.read(store)["accounts"][ACCOUNT]["failed"]["kind"] == "other"
+
+
+def test_a_read_with_no_network_is_tried_again_later_and_never_counts_toward_the_failure_line(env):
+    ws, cfg, store = env
+
+    def offline(*args, **kwargs):
+        raise AiError("offline", "no network")
+
+    for n in range(4):
+        now = NOW + timedelta(hours=5 * n)
+        assert cost_report.run(ws, store, cfg, {"BILLING": "admin"}, now=now, factory=offline) == []
+    row = cost_report.read(store)["accounts"][ACCOUNT]
+    assert int(row.get("failures") or 0) == 0 and not row.get("failed")
+    assert lines(env, "cost_read_failed", NOW + timedelta(hours=20)) == []
+    # The last try was at +15h: tried again after the short offline retry, never a whole interval later.
+    retry = cost_report.OFFLINE_RETRY_MINUTES
+    assert cost_report.due(store, cfg, NOW + timedelta(hours=15, minutes=retry - 1)) == []
+    assert cost_report.due(store, cfg, NOW + timedelta(hours=15, minutes=retry + 1)) == [ACCOUNT]
+
+
+def test_a_good_read_after_an_offline_retry_goes_back_to_the_accounts_own_hours(env):
+    """The short retry is only for a read that found no network; once a read works, the next waits the usual hours."""
+    ws, cfg, store = env
+
+    def offline(*args, **kwargs):
+        raise AiError("offline", "no network")
+
+    cost_report.run(ws, store, cfg, {"BILLING": "admin"}, now=NOW, factory=offline)
+    later = NOW + timedelta(minutes=cost_report.OFFLINE_RETRY_MINUTES + 1)
+    assert read_now(env, Playback(day_rows("2026-11-18")), now=later)
+    hours = cfg.ai.providers[ACCOUNT].cost_report_hours
+    assert cost_report.due(store, cfg, later + timedelta(minutes=cost_report.OFFLINE_RETRY_MINUTES + 1)) == []
+    assert cost_report.due(store, cfg, later + timedelta(hours=hours)) == [ACCOUNT]
+
+
+def test_an_unexpected_error_on_one_account_is_its_failed_try_and_the_other_accounts_are_still_read(env):
+    ws, cfg, store = env
+    other = cfg.ai.providers[ACCOUNT].model_copy()
+    cfg.ai.providers["acct-two"] = other
+    good = Playback(day_rows("2026-11-18"))
+
+    def factory(name, settings, secret, billing=None):
+        factory.calls += 1
+        if factory.calls == 1:
+            raise RuntimeError("nothing expected this")
+        return good(name, settings, secret, billing)
+
+    factory.calls = 0
+    first, second = sorted(cost_report.due(store, cfg, NOW))
+    assert cost_report.run(ws, store, cfg, {"BILLING": "admin"}, now=NOW, factory=factory) == [second]
+    row = cost_report.read(store)["accounts"][first]
+    assert row["tried_at"] == NOW.isoformat() and row["failed"]["kind"] == "other"

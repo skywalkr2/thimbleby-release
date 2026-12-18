@@ -53,11 +53,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from engine import week_ahead
 from engine.ai import learning_check
 from engine.ai.adapters import stand_in
 from tests import fake_tls
-from tests.conftest import DEMO_B, fixture_records
 
 HOST = "127.0.0.1"
 PLUGINS = Path(__file__).parent / "fixtures" / "plugins"
@@ -167,12 +165,13 @@ def is_look(user: str) -> bool:
     return LOOK_MARK in user
 
 
-WEEK_MARK = f'<untrusted source="{week_ahead.WEEK_BLOCK}">'
-
-
 def is_week(user: str) -> bool:
     """Whether this packet is the assistant's reading of the week ahead (made once a week, not a handed-in item)."""
-    return WEEK_MARK in user
+    # Imported here, not at the top: the stand-in agent imports this module on every call, and the app's modules
+    # are slow to load, which made each account check take seconds per call.
+    from engine import week_ahead
+
+    return f'<untrusted source="{week_ahead.WEEK_BLOCK}">' in user
 
 
 def week_packet_facts(system: str, user: str, model: Any) -> dict:
@@ -516,11 +515,15 @@ def with_quota(state: State, endpoint: Callable, name: str) -> Callable:
 
 def people() -> list[str]:
     """The names in the fictional workspace the journeys use: the first is the person at the keyboard."""
+    from tests.conftest import DEMO_B, fixture_records
+
     return [p["full_name"] for p in fixture_records(DEMO_B, "person")]
 
 
 def projects() -> list[str]:
     """The project names in the fictional workspace, for a test that needs a name no fresh workspace holds."""
+    from tests.conftest import DEMO_B, fixture_records
+
     return [p["name"] for p in fixture_records(DEMO_B, "project")]
 
 
@@ -572,6 +575,9 @@ HALL = "Maple Hall"
 BOOKING = ("Maple Hall Tickets", "tickets@maplehall.example.com")
 ACCOUNTS = ("Example Sign-in", "no-reply@accounts.example.com")
 WATER = ("Riverside Water", "billing@riversidewater.example.com")
+#: The calendar entry names the booking by its confirmation, as an invitation made for a booking does; without it the
+#: entry and the booking's own entry share nothing, and two entries at one moment are then a real double booking.
+HALL_WHERE = "Maple Street, ref R-7731"
 BILL_LINE = "Pay the water bill of $84.20 by 2026-11-05."
 
 
@@ -800,7 +806,7 @@ def events(now: datetime, evening: bool = False) -> list[dict]:
             "Agreed: the budget stays as planned.",
         ),  # fmt: skip
         event("e-3", "Offsite day", now + timedelta(days=9), "The lodge", first, "Everyone arrives by nine."),
-        *([event("e-4", HALL, appointment(now), "Maple Street", first, "Bring the tickets.")] if evening else []),
+        *([event("e-4", HALL, appointment(now), HALL_WHERE, first, "Bring the tickets.")] if evening else []),
     ]
 
 

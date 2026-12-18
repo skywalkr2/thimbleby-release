@@ -50,6 +50,10 @@ class StubAdapter:
             body = stand_in.learn(task.request)
         elif task.kind == "follow-on":
             body = stand_in.follow_on()
+        elif task.kind == "side-draft":
+            body = stand_in.side_draft()
+        elif task.kind == "offer-draft":
+            body = stand_in.offer_draft(task.request)
         elif task.kind == "guess-fit":
             body = stand_in.guess_fit()
         elif task.kind == "knowledge-person":

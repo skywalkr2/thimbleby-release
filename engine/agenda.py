@@ -81,15 +81,21 @@ def add(tx: Any, op: Any, w: Any, *, by: str | None, at: str) -> tuple[str, str]
     return meeting
 
 
-def named_meeting(view: Any, phrase: str, today: date, here: Any = None) -> tuple[str, str] | None:
+def named_meeting(
+    view: Any, phrase: str, today: date, here: Any = None, sides: frozenset[str] | None = None, cfg: Any = None
+) -> tuple[str, str] | None:
     """The one meeting the words name, as its kind and id: a calendar entry still ahead whose title they hold, else a
-    series whose title they hold (and no calendar entry did). None when they name none or several."""
-    entry = named_entry(view.list("event"), phrase, today.isoformat(), here)
+    series whose title they hold (and no calendar entry did). None when they name none or several. With the item's
+    `sides` (and `cfg`), a meeting on a known side other than the item's is never the one named."""
+    from engine.provenance import kept_to
+
+    entry = named_entry(view.list("event"), phrase, today.isoformat(), here, kept_to(view, cfg, sides, "event"))
     if entry is not None:
         return "event", entry.id
     titles: dict[str, list[Any]] = {}
+    own_side = kept_to(view, cfg, sides, "series")
     for series in view.list("series"):
-        if names_title(phrase, str(series.data["title"])):
+        if own_side(series) and names_title(phrase, str(series.data["title"])):
             titles.setdefault(str(series.data["title"]).casefold(), []).append(series)
     kept = [t for t in titles if not any(t != o and names_title(o, t) for o in titles)]
     if len(kept) != 1 or len(titles[kept[0]]) != 1:

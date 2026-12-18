@@ -45,3 +45,25 @@ export function useGuests(): {
       ),
   };
 }
+
+// An entry made from an input that looks like a calendar event at the same moment: the person says whether they are the same
+// appointment (one entry, with Undo) or different (both stay and may clash). Both answer at once with Undo on the toast.
+export function useSame(): {
+  same: (entry: string, title: string) => Promise<unknown>;
+  different: (entry: string, title: string, other: string) => Promise<unknown>;
+} {
+  const { t } = useWords();
+  const act = useAct();
+  return {
+    same: (entry, title) =>
+      act(
+        () => api.sameEntry(entry),
+        (done) => ({ message: t("queue.same.done", { title }), undo: () => api.undo(done.changeset) }),
+      ),
+    different: (entry, title, other) =>
+      act(
+        () => api.notSameEntry(entry),
+        (put) => ({ message: t("queue.same.no_done", { title, other }), undo: () => api.undoNotNowSuggestion(put.signal) }),
+      ),
+  };
+}

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from engine.ai.account_state import account_states
+from engine.ai.account_state import account_states, operational_fingerprint
 from engine.ai.checked import account_fingerprint
 from engine.ai.pauses import Pauses, pauses_path
 from engine.config.schema import ProviderSettings
@@ -28,16 +28,19 @@ def env(tmp_path):
     store.close()
 
 
-def run(store, at, outcome="ok", cost=0.5, provider="main", error_kind=None):
+def run(store, at, outcome="ok", cost=0.5, provider="main", error_kind=None, settings=None, tier="routine"):
+    """A run as the router records one; `settings` is the fingerprint it was made under (None: from before runs were
+    stamped)."""
     data = {
         "task": "notes",
         "provider": provider,
         "model": "x",
-        "tier": "routine",
+        "tier": tier,
         "outcome": outcome,
         "started_at": at.isoformat(),
         "cost_usd": cost,
         "error_kind": error_kind,
+        "settings": settings,
     }
     with store.transaction() as tx:
         tx.create("run", data, WRITE)
@@ -91,3 +94,192 @@ def test_a_pause_says_until_when(env):
     state = account_states(ws, store, cfg, NOW)["main"]
     assert state.paused_until == until
     assert account_states(ws, store, cfg, until + timedelta(minutes=1))["main"].paused_until is None
+
+
+def test_build_79s_row_an_old_answer_then_failures_reads_as_failing_and_reaches_the_api_shape(env):
+    """The row said "Ready · answered 16 hours ago" while every later call failed (S-0875): with the runs recorded, the
+    one readiness says failing, names the kind of work and the failure, and fills the API's view as it is."""
+    from api.schemas import AccountReadinessView
+    from engine.ai.account_state import FAILING, readiness_fields
+    from engine.today import zone
+
+    ws, cfg, store = env
+    run(store, NOW - timedelta(hours=16))
+    run(store, NOW - timedelta(hours=2), outcome="error", error_kind="auth", cost=0)
+    found = account_states(ws, store, cfg, NOW)["main"]
+    assert found.answered_at == NOW - timedelta(hours=16)  # the history is kept
+    assert found.readiness.state == FAILING and found.readiness.failing_for == ["routine"]
+    view = AccountReadinessView(**readiness_fields("main", found.readiness, zone(cfg)))
+    assert view.state == FAILING and view.failure_kind == "auth" and view.last_success_at is not None
+
+
+def test_a_busy_account_never_hides_a_quiet_accounts_history(env):
+    """Readiness read the newest 300 runs of every account together: 350 runs on a busy account pushed a quiet one's
+    success out, and it read as untested. Each account now reads its own newest runs (S-0885)."""
+    from engine.ai.account_state import READY
+
+    ws, cfg, store = env
+    cfg.ai.providers["quiet"] = ProviderSettings(adapter="stub", models={"everyday": "x"})
+    run(store, NOW - timedelta(hours=2), provider="quiet")
+    with store.transaction() as tx:
+        for n in range(350):
+            data = {
+                "task": "notes",
+                "provider": "main",
+                "model": "x",
+                "tier": "routine",
+                "outcome": "ok",
+                "started_at": (NOW - timedelta(minutes=n)).isoformat(),
+                "cost_usd": 0.0,
+            }
+            tx.create("run", data, WRITE)
+    quiet = account_states(ws, store, cfg, NOW)["quiet"]
+    assert quiet.answered_at is not None and quiet.readiness.state == READY
+
+
+def test_runs_under_an_accounts_earlier_settings_say_nothing_about_it_now(env):
+    """A success before the account's settings changed is not readiness for the account as it is now; history from
+    before the app first saw the settings still counts, and work since the change does (S-0885)."""
+    from engine.ai.account_state import READY, UNTESTED
+
+    ws, cfg, store = env
+    run(store, NOW - timedelta(hours=1))
+    assert account_states(ws, store, cfg, NOW)["main"].readiness.state == READY  # first seen: its history counts
+    cfg.ai.providers["main"] = cfg.ai.providers["main"].model_copy(update={"models": {"everyday": "another-model"}})
+    changed = account_states(ws, store, cfg, NOW)["main"]
+    assert changed.readiness.state == UNTESTED and changed.answered_at is None
+    run(store, NOW + timedelta(minutes=5), settings=operational_fingerprint(cfg, "main"))  # made under the new ones
+    assert account_states(ws, store, cfg, NOW + timedelta(minutes=6))["main"].readiness.state == READY
+    cfg.ai.providers["main"] = cfg.ai.providers["main"].model_copy(update={"allowed_data": ["open", "internal"]})
+    assert (
+        account_states(ws, store, cfg, NOW + timedelta(minutes=6))["main"].readiness.state == READY
+    )  # not operational
+
+
+def test_an_accounts_runs_are_read_through_its_index_with_no_sort_of_the_history(env):
+    """Readiness stays bounded as runs accumulate: one account's newest runs come from the index on the account and the
+    start time, newest first, with no sort of the whole history."""
+    _, _, store = env
+    view = store.read()
+    plan = view._c.execute(
+        "EXPLAIN QUERY PLAN SELECT * FROM records INDEXED BY run_provider_started WHERE kind='run' AND deleted=0 "
+        "AND json_extract(data, '$.provider') = ? ORDER BY json_extract(data, '$.started_at') DESC LIMIT ?",
+        ("main", 10),
+    ).fetchall()
+    text = " ".join(str(tuple(row)) for row in plan)
+    assert "run_provider_started" in text and "TEMP B-TREE" not in text
+
+
+# ---- readiness across changes of settings (Batch 1C review, follow-up 2) -------------------------------------------
+
+
+def _with_models(cfg, models: dict[str, str]):
+    cfg.ai.providers["main"] = cfg.ai.providers["main"].model_copy(update={"models": models})
+    return operational_fingerprint(cfg, "main")
+
+
+def test_going_back_to_earlier_settings_brings_their_history_back_and_drops_the_other_settings(env):
+    """A then B then A: the history made under A speaks for A again; B's failure says nothing about A."""
+    from engine.ai.account_state import FAILING, READY, UNTESTED
+
+    ws, cfg, store = env
+    a = _with_models(cfg, {"everyday": "model-a"})
+    run(store, NOW - timedelta(hours=3), settings=a)
+    assert account_states(ws, store, cfg, NOW)["main"].readiness.state == READY
+    b = _with_models(cfg, {"everyday": "model-b"})
+    assert account_states(ws, store, cfg, NOW)["main"].readiness.state == UNTESTED
+    run(store, NOW - timedelta(hours=1), "error", error_kind="auth", settings=b)
+    assert account_states(ws, store, cfg, NOW)["main"].readiness.state == FAILING
+    assert _with_models(cfg, {"everyday": "model-a"}) == a
+    back = account_states(ws, store, cfg, NOW)["main"].readiness
+    assert back.state == READY and back.failing_for == []
+
+
+def test_work_after_a_change_counts_even_before_the_status_is_next_read_and_a_call_begun_before_it_doesnt(env):
+    """Each run carries the settings its call began under: a run made under the new settings before readiness was next
+    worked out counts for them, and a call that began under the old settings and failed after the change does not."""
+    from engine.ai.account_state import READY
+
+    ws, cfg, store = env
+    old = _with_models(cfg, {"everyday": "model-a"})
+    run(store, NOW - timedelta(hours=2), settings=old)
+    account_states(ws, store, cfg, NOW - timedelta(hours=2))  # the status read under the old settings
+    new = _with_models(cfg, {"everyday": "model-b"})
+    run(store, NOW - timedelta(minutes=30), settings=new)  # made before the status is next read
+    run(store, NOW - timedelta(minutes=20), "error", error_kind="provider_down", settings=old)  # in flight across it
+    now = account_states(ws, store, cfg, NOW)["main"].readiness
+    assert now.state == READY and now.failing_for == []
+
+
+def test_a_quiet_tier_keeps_its_history_inside_a_busy_account(env):
+    """An account doing both kinds of work: 150 newer routine runs used to push the deep tier's failure out of the
+    account's window, so the account read ready for deep work it was failing."""
+    from engine.ai.account_state import FAILING
+
+    ws, cfg, store = env
+    stamp = operational_fingerprint(cfg, "main")
+    run(store, NOW - timedelta(hours=5), tier="deep", settings=stamp)
+    run(store, NOW - timedelta(hours=4), "error", error_kind="provider_down", tier="deep", settings=stamp)
+    with store.transaction() as tx:
+        for n in range(150):
+            data = {
+                "task": "notes",
+                "provider": "main",
+                "model": "x",
+                "tier": "routine",
+                "outcome": "ok",
+                "started_at": (NOW - timedelta(minutes=n)).isoformat(),
+                "cost_usd": 0.0,
+                "settings": stamp,
+            }
+            tx.create("run", data, WRITE)
+    found = account_states(ws, store, cfg, NOW)["main"].readiness
+    assert found.state == FAILING and found.failing_for == ["deep"]
+
+
+def test_the_router_stamps_each_run_with_the_settings_its_call_began_under(env):
+    from engine.ai.adapters.stub import set_responder
+    from engine.ai.router import Router
+    from engine.ai.task import AiTask
+
+    ws, cfg, store = env
+    cfg.ai.providers["main"].allowed_data = ["open", "internal", "restricted"]
+    set_responder(lambda task: "{}")
+    try:
+        Router(cfg, store, env={}).call(
+            AiTask("notes", "Do it.", "", "Input.", {}), request_id=None, use="main/everyday"
+        )
+    finally:
+        set_responder(None)
+    [stored] = [r.data for r in store.read().list("run") if r.data["provider"] == "main"]
+    assert stored["settings"] == operational_fingerprint(cfg, "main")
+
+
+def test_a_run_whose_settings_changed_while_it_ran_is_counted_for_the_settings_it_began_under(env):
+    """The account's settings change while a call runs (they apply at once): the run is stamped with the settings its
+    call began under, so readiness never credits the new settings with it (source review, finding 6)."""
+    from engine.ai.adapters.stub import set_responder
+    from engine.ai.router import Router
+    from engine.ai.task import AiTask
+
+    ws, cfg, store = env
+    cfg.ai.providers["main"].allowed_data = ["open", "internal", "restricted"]
+    before = operational_fingerprint(cfg, "main")
+    router = Router(cfg, store, env={})
+    import copy
+
+    changed = copy.deepcopy(cfg)
+    changed.ai.providers["main"].auth = "env:ANOTHER_KEY_NAME"
+
+    def mid_call(task):
+        router.cfg = changed  # the person saves new settings while the call is running
+        return "{}"
+
+    set_responder(mid_call)
+    try:
+        router.call(AiTask("notes", "Do it.", "", "Input.", {}), request_id=None, use="main/everyday")
+    finally:
+        set_responder(None)
+    assert operational_fingerprint(changed, "main") != before
+    [stored] = [r.data for r in store.read().list("run") if r.data["provider"] == "main"]
+    assert stored["settings"] == before

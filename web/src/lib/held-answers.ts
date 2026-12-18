@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { api, type S } from "./api";
 import { useAct } from "./act";
-import { endingWho, heldAnswers, heldTitle } from "./queue-words";
+import { endingWho, heldAnswers, heldOrganizationAnswers, heldTitle } from "./queue-words";
 import { useWords } from "./wording";
 import { useNoted } from "../components/NoteBox";
 
@@ -48,10 +48,13 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       undefined,
       once,
     );
-  const release = () =>
+  const release = (organization?: string) =>
     void act(
-      () => api.release(cs, index),
-      () => ({ message: t("queue.held.done", { what: held.item }), undo: () => api.unreleaseOp(cs, index) }),
+      () => api.release(cs, index, undefined, organization),
+      () => ({
+        message: t(organization ? "queue.held.done.organization_same" : "queue.held.done", { what: held.item }),
+        undo: () => api.unreleaseOp(cs, index),
+      }),
       undefined,
       once,
     );
@@ -98,6 +101,18 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       closeNarrow,
     };
   }
+  if (held.ask === "organization") {
+    // Another organization is the plain yes; naming one already kept links it. No answer is typed.
+    return {
+      title: heldTitle(held, t),
+      primary: { label: words.primary, run: () => release() },
+      menu: heldOrganizationAnswers(held, t).map((a) => ({ id: `same-${a.id}`, label: a.label, run: () => release(a.id) })),
+      noting: false,
+      closeNote,
+      declineWithNote,
+      ...none,
+    };
+  }
   if (held.ask === "ending") {
     const toldNames = held.told ?? [];
     const answer = (ending: "done" | "called_off") =>
@@ -126,7 +141,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       ...none,
     };
   }
-  // A drop of something that reached people is one answer, "Drop it and tell them": it drops the to-do and drafts a
+  // A drop of something that reached people is one answer, "Drop it and draft a note to them": it drops the to-do and drafts a
   // note to each person told, which waits for the person's yes. With nobody told it is just "Drop it".
   const told = held.ask === "drop" ? (held.told ?? []) : [];
   const dropAndTell = () =>
@@ -141,7 +156,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
     );
   return {
     title: heldTitle(held, t),
-    primary: { label: words.primary, run: told.length > 0 ? dropAndTell : release },
+    primary: { label: words.primary, run: told.length > 0 ? dropAndTell : () => release() },
     other: { label: words.other, run: decline },
     menu:
       held.ask === "close" || held.ask === "part"

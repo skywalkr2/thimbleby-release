@@ -210,3 +210,47 @@ def seed_sides(client, store, cfg):
         "meetings": MEETINGS,
         "day": (noon).date().isoformat(),
     }
+
+
+#: What `seed_more_clashes` adds: one pair for each day after tomorrow, on the business calendar.
+MORE_MEETINGS = (("Printer visit", "Stock count"), ("Courier pickup", "Market stall"))
+#: And a meeting of each calendar early tomorrow that overlap: a clash on both sides, which no one side's
+#: briefing holds, so it leads Today's list and the business side's own clashes fold under it.
+CROSS_MEETINGS = ("Opening sync", "Dock inspection")
+
+
+def seed_more_clashes(store) -> dict:
+    """More clashes, so Today holds four clashes at risk under the business side and folds all but the first: a clash
+    across the job and the business, early tomorrow, and a pair of the business calendar on each of the next two days
+    (besides the pair `seed_sides` makes at midday tomorrow). Returns the titles."""
+    ctx = WriteContext(actor="pm", trust="trusted", op="e2e.sides")
+    day = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
+    slots = [
+        (JOB_CALENDAR, "cross-0", CROSS_MEETINGS[0], day + timedelta(days=1)),
+        (BUSINESS_CALENDAR, "cross-1", CROSS_MEETINGS[1], day + timedelta(days=1, minutes=30)),
+    ]
+    for number, titles in enumerate(MORE_MEETINGS, start=2):
+        for part, title in enumerate(titles):
+            slots.append(
+                (
+                    BUSINESS_CALENDAR,
+                    f"more-{number}-{part}",
+                    title,
+                    day + timedelta(days=number, hours=3, minutes=30 * part),
+                )
+            )
+    with store.transaction() as tx:
+        for source, key, title, start in slots:
+            tx.create(
+                "snapshot",
+                {
+                    "source": source,
+                    "key": key,
+                    "title": title,
+                    "content_hash": key,
+                    "seen_at": datetime.now(UTC).isoformat(),
+                    "event": {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat()},
+                },
+                ctx,
+            )
+    return {"cross": list(CROSS_MEETINGS), "later": [list(titles) for titles in MORE_MEETINGS]}

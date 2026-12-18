@@ -3,8 +3,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "./lib/api";
 import { actFixture } from "./lib/acts-fixtures";
+import { setSideChoice } from "./lib/sides";
+import { person } from "./lib/records-fixtures";
 import { fakeApi, renderApp, setupView, statusFixture } from "./test-utils";
 import { App } from "./App";
+import { reveal, useReveal } from "./lib/reveal";
 
 const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   api_base: "api",
@@ -391,4 +394,232 @@ test("the accent color is applied from what the app has now, so a saved color sh
   renderApp(<App rc={rc({ brand_color: "#3446b5" })} />);
   await waitFor(() => expect(document.documentElement.style.getPropertyValue("--brand-600")).toBe("#3446b5"));
   document.documentElement.removeAttribute("style");
+});
+
+test("Back from a record restores the selected row and the scroll of the list it was opened from", async () => {
+  window.location.hash = "#records/people";
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*1024px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+  const people = [person("PER-1", "Ana Person"), person("PER-2", "Ben Person"), person("PER-3", "Cleo Person")];
+  fakeApi({ ...quiet, "GET people": () => people, "GET organizations": () => [], "GET projects": () => [], "GET notes": () => [], "GET sync": () => ({}), "GET jobs": () => [], "GET teams": () => [] });
+  renderApp(<App rc={rc()} />);
+  const user = userEvent.setup();
+  const link = await screen.findByRole("link", { name: "Cleo Person" });
+  // The page was scrolled down when the person used the third row's name.
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 420 });
+  await user.click(link);
+  await waitFor(() => expect(window.location.hash).toBe("#records/person/PER-3"));
+  expect(screen.queryByRole("link", { name: "Cleo Person" })).toBeNull();
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
+  scrollTo.mockClear();
+  // Browser Back: People again, with that row selected (its pane open), the page scrolled where it was, and the cursor on the name.
+  window.history.back();
+  const again = await screen.findByRole("link", { name: "Cleo Person" });
+  await waitFor(() => expect(again).toHaveFocus());
+  expect(again.closest("tr")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("link", { name: "Ana Person" }).closest("tr")).toHaveAttribute("aria-selected", "false");
+  expect(scrollTo).toHaveBeenCalledWith(0, 420);
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
+  vi.unstubAllGlobals();
+});
+
+test("Back after taking a side offer puts the cursor on the same control of its line when the line is drawn again", async () => {
+  fakeApi({ "GET panels": () => [], "GET asks": () => [] });
+  function Holder() {
+    useReveal("line", () => ({ hidden: "PRJ-9", name: "Elsewhere" }));
+    return null;
+  }
+  renderApp(
+    <>
+      <App rc={rc()} />
+      <Holder />
+    </>,
+  );
+  const user = userEvent.setup();
+  const draw = () => {
+    const row = document.createElement("div");
+    row.dataset.lineKey = "L-1";
+    const control = document.createElement("button");
+    control.dataset.key = "primary";
+    row.append(control);
+    document.body.append(row);
+    return { row, control };
+  };
+  const before = draw();
+  before.control.focus();
+  act(() => {
+    reveal("line", "L-2");
+  });
+  await user.click(await screen.findByRole("button", { name: "Show Elsewhere" }));
+  // The side switch draws the line again: a new row with a new control, as the list does when its side comes back.
+  before.row.remove();
+  const after = draw();
+  act(() => {
+    window.history.back();
+  });
+  await waitFor(() => expect(after.control).toHaveFocus());
+});
+
+// Following the Handled badge opens the list that holds the rows it counts; with no number it opens Work taken care of.
+describe("the Handled count and where it leads", () => {
+  const handledRow = (id: string): S["HandledRow"] =>
+    ({ id, version: 1, tab: "read", kind: "other", title: `Statement ${id}`, sender: null, source: "Inbox", received: "2026-10-11T08:30:00+00:00", reason: null, link: null, preview: [], saved: null, address: "", domain: null, section: "notices", request: null, item: "mail", rule: null, change: null, older_version: false }) as S["HandledRow"];
+  const list = (tab: "set_aside" | "read", ids: string[]): S["HandledView"] => ({
+    tab,
+    group: "kind",
+    query: "",
+    item: null,
+    kept_days: 30,
+    page_rows: 25,
+    counts: { set_aside: 0, read: ids.length, work: 0 },
+    kinds: [],
+    groups: [{ key: "kind:other", label: null, count: ids.length, items: ids.map(handledRow) }],
+  });
+  const waitingWith = (handled: S["WaitingCount"]): S["WaitingCounts"] => ({ changed: { total: 0, sides: [] }, followups: { total: 0, sides: [] }, open: { total: 0, sides: [] }, handled });
+  const work = { query: "", kept_days: 30, page_rows: 25, counts: { set_aside: 0, read: 2, work: 0 }, days: [], unread: [] };
+
+  test("a badge of two new read messages opens the Read list holding those two", async () => {
+    window.location.hash = "#today";
+    const calls = fakeApi({
+      ...quiet,
+      "GET waiting": () => waitingWith({ total: 2, tab: "read", sides: [] }),
+      "GET handled?tab=read&q=": () => list("read", ["a", "b"]),
+      "GET handled?tab=set_aside&q=": () => list("set_aside", []),
+      "GET handled/work": () => work,
+      "GET silent-closes": () => ({ count: 0, closes: [], measure: { days: 14, since: "", until: "", total: 0, silent: 0, by_person: 0, approved: 0, rate: null, kinds: [] } }),
+    });
+    renderApp(<App rc={rc()} />);
+    const user = userEvent.setup();
+    const link = await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ });
+    await user.click(link);
+    expect(await screen.findByRole("heading", { level: 1, name: "Handled for you" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Read\b/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(calls.some((c) => c.route.startsWith("GET handled?tab=read"))).toBe(true));
+    expect(calls.some((c) => c.route.startsWith("GET handled/work"))).toBe(false);
+  });
+
+  test("one new Set aside row and one new Read row: the badge says 2, the screen opens on Set aside and the Read tab says one is new", async () => {
+    window.location.hash = "#today";
+    let looked = false;
+    fakeApi({
+      ...quiet,
+      "GET waiting": () => (looked ? waitingWith({ total: 0, sides: [] }) : waitingWith({ total: 2, tab: "set_aside", tabs: { set_aside: 1, read: 1 }, sides: [] })),
+      "POST waiting/looked": () => {
+        looked = true;
+        return { ok: "handled" };
+      },
+      "GET handled?tab=set_aside&q=": () => list("set_aside", ["a"]),
+      "GET handled?tab=read&q=": () => list("read", ["b"]),
+      "GET handled/work": () => work,
+      "GET silent-closes": () => ({ count: 0, closes: [], measure: { days: 14, since: "", until: "", total: 0, silent: 0, by_person: 0, approved: 0, rate: null, kinds: [] } }),
+    });
+    const { client } = renderApp(<App rc={rc()} />);
+    const user = userEvent.setup();
+    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ }));
+    const aside = await screen.findByRole("button", { name: /^Set aside/ });
+    expect(aside).toHaveAttribute("aria-pressed", "true");
+    expect(aside).toHaveAccessibleName(/1 new/);
+    expect(await screen.findByText("Statement a")).toBeInTheDocument();
+    const read = screen.getByRole("button", { name: /^Read\b/ });
+    expect(read).toHaveAccessibleName(/1 new/);
+    // The screen's mark-seen call runs and the live badge in the side menu clears; the tabs keep what was new on arrival.
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => expect(looked).toBe(true));
+    await act(() => client.invalidateQueries({ queryKey: ["waiting"] }));
+    await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Views" })).queryByRole("link", { name: /Handled for you.*2/ })).toBeNull());
+    expect(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /Handled for you/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Work taken care of.*new/ })).toBeNull();
+    await user.click(read);
+    expect(read).toHaveAttribute("aria-pressed", "true");
+    // The visit has marked everything seen, yet the tabs keep saying what was new when it opened.
+    expect(read).toHaveAccessibleName(/1 new/);
+    expect(await screen.findByText("Statement b")).toBeInTheDocument();
+  });
+
+  test("switching sides inside Handled shows each side's own share of what was new on arrival, even after the badge clears", async () => {
+    window.location.hash = "#today";
+    setSideChoice("P-a");
+    const two = { project: "P-a", kind: "business", name: "Side A" };
+    const other = { project: "P-b", kind: "business", name: "Side B" };
+    let looked = false;
+    // Side A: one new Read row; side B: one new Set aside row and none on Read.
+    const arriving = waitingWith({
+      total: 2,
+      tab: "set_aside",
+      tabs: { set_aside: 1, read: 1 },
+      sides: [
+        { side: "P-a", count: 1, tab: "read", tabs: { read: 1 } },
+        { side: "P-b", count: 1, tab: "set_aside", tabs: { set_aside: 1 } },
+      ],
+    });
+    fakeApi({
+      ...quiet,
+      "GET setup/business": () => ({ business: true, name: "Example Works", personal: null, sides: [two, other] }),
+      "GET views": () => [],
+      "GET waiting": () => (looked ? waitingWith({ total: 0, sides: [] }) : arriving),
+      "POST waiting/looked": () => {
+        looked = true;
+        return { ok: "handled" };
+      },
+      "GET handled?tab=read&q=&side=P-a": () => list("read", ["a"]),
+      "GET handled?tab=set_aside&q=&side=P-a": () => list("set_aside", []),
+      "GET handled?tab=read&q=&side=P-b": () => list("read", []),
+      "GET handled?tab=set_aside&q=&side=P-b": () => list("set_aside", ["b"]),
+      "GET handled/work": () => work,
+      "GET silent-closes": () => ({ count: 0, closes: [], measure: { days: 14, since: "", until: "", total: 0, silent: 0, by_person: 0, approved: 0, rate: null, kinds: [] } }),
+    });
+    const { client } = renderApp(<App rc={rc()} />);
+    const user = userEvent.setup();
+    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ }));
+    const read = await screen.findByRole("button", { name: /^Read\b/ });
+    expect(read).toHaveAttribute("aria-pressed", "true");
+    expect(read).toHaveAccessibleName(/1 new/);
+    expect(screen.getByRole("button", { name: /^Set aside/ })).not.toHaveAccessibleName(/new/);
+    expect(await screen.findByText("Statement a")).toBeInTheDocument();
+    // The visit marks everything seen and the live count clears.
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => expect(looked).toBe(true));
+    await act(() => client.invalidateQueries({ queryKey: ["waiting"] }));
+    // On side B: its own share, Set aside one new and Read none, with B's rows.
+    await act(async () => setSideChoice("P-b"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Set aside/ })).toHaveAccessibleName(/1 new/));
+    expect(screen.getByRole("button", { name: /^Read\b/ })).not.toHaveAccessibleName(/new/);
+    expect(screen.queryByText("Statement a")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Set aside/ }));
+    expect(await screen.findByText("Statement b")).toBeInTheDocument();
+    // Back on side A: the numbers taken on arrival are still there.
+    await act(async () => setSideChoice("P-a"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Read\b/ })).toHaveAccessibleName(/1 new/));
+    expect(screen.getByRole("button", { name: /^Set aside/ })).not.toHaveAccessibleName(/new/);
+    setSideChoice("all");
+  });
+
+  test("with no number on the badge it opens Work taken care of", async () => {
+    window.location.hash = "#today";
+    fakeApi({ ...quiet, "GET waiting": () => waitingWith({ total: 0, sides: [] }), "GET handled/work": () => work });
+    renderApp(<App rc={rc()} />);
+    const user = userEvent.setup();
+    await user.click(await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you/ }));
+    expect(await screen.findByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("opened straight onto the screen before the count is known, it stays on Work taken care of when the count arrives", async () => {
+    window.location.hash = "#work/handled";
+    let answer: (() => void) | null = null;
+    fakeApi({
+      ...quiet,
+      "GET waiting": () => new Promise((resolve) => (answer = () => resolve(waitingWith({ total: 2, tab: "set_aside", tabs: { set_aside: 2 }, sides: [] })))),
+      "GET handled?tab=set_aside&q=": () => list("set_aside", ["a", "b"]),
+      "GET handled/work": () => work,
+    });
+    renderApp(<App rc={rc()} />);
+    const workTab = await screen.findByRole("button", { name: /^Work taken care of/ });
+    expect(workTab).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(answer).not.toBeNull());
+    await act(async () => answer!());
+    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /Handled for you.*2/ });
+    expect(screen.getByRole("button", { name: /^Work taken care of/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^Set aside/ })).toHaveAttribute("aria-pressed", "false");
+  });
 });

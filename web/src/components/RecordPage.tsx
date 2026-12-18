@@ -10,7 +10,7 @@ import { problemText } from "../lib/problem";
 import { changedFields, editableFields, initialDraft, type Draft } from "../lib/record-edit";
 import { inReadingOrder, readableTail, useDetailLines, useFieldLabel, useValueLines } from "../lib/records";
 import { reconcile, type Refreshed } from "../lib/refreshed";
-import { day, dayAndTime, time } from "../lib/dates";
+import { day, dayAndTime, time, writtenDay, writtenTime } from "../lib/dates";
 import { useAct } from "../lib/act";
 import { useToasts } from "../lib/toasts";
 import { useReadable } from "../lib/readable";
@@ -43,6 +43,8 @@ import { useMessageActs } from "./MessageActs";
 import { useVersionActs } from "./SameDocument";
 import { ProjectKnows } from "./ProjectKnows";
 import { SideInside } from "./SideInside";
+import { SideHolidays } from "./SideHolidays";
+import { SidePeople } from "./SidePeople";
 import { useSideOf, useSides } from "../lib/sides";
 import { recordView, toHash, viewHref, type View } from "../lib/views";
 import { revealOrKeep } from "../lib/reveal";
@@ -54,8 +56,8 @@ import { CONVERSATION_KINDS, RecordConversation } from "./RecordConversation";
 import { RecordActivity } from "./RecordActivity";
 import { RefreshedLines } from "./RefreshedLines";
 import { RowMenu, type MenuAction } from "./RowMenu";
-import { SafeLink, SourceText, domainOf } from "./SafeText";
-import { StancePicker } from "./StancePicker";
+import { SafeLink, domainOf } from "./SafeText";
+import { PersonSides } from "./PersonSides";
 import { Unfiled } from "./Unfiled";
 import { TextSection } from "./TextSection";
 import { useTextReview } from "./TextReview";
@@ -64,6 +66,7 @@ import { ChangedElsewhere, type ElsewhereChange } from "../ui/ChangedElsewhere";
 import { LoadFailed } from "../ui/LoadFailed";
 import { NotSaved } from "../ui/NotSaved";
 import { Skeleton } from "../ui/Skeleton";
+import { SourceReader } from "../ui/SourceReader";
 import { plainTitle } from "../lib/title-dates";
 import { offeredInForm, shownAsDetail } from "../lib/record-internals";
 import { useEditDetailsOfTodo } from "./EditDetailsOfTodo";
@@ -107,7 +110,7 @@ const GONE_BACK: Record<string, [View, string]> = {
 
 /** `embedded` draws the page inside a list's detail pane (design 7.13): the pane's own head carries the name and the way to this
  * page, so the page keeps its actions and details but says its name only to a screen reader and has no way back. */
-export function RecordPage(props: { kind: string; id: string; onBack: () => void; embedded?: boolean }) {
+export function RecordPage(props: { kind: string; id: string; onBack: () => void; /** The way back's words when the page was opened from a screen that has its own name for it. */ backLabel?: string; embedded?: boolean }) {
   const { t, tn, has } = useWords();
   const { kind, id } = props;
   const record = useQuery({ queryKey: ["record", kind, id], queryFn: () => api.record(kind, id) });
@@ -498,7 +501,11 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
       {hasDaysOff && settled && !editing && <DaysOff kind={kind as "person" | "team"} record={data} />}
       {/* How the person works with someone is a question about people at work: it is asked only of someone from a side of work. */}
       {isPerson && person && !isSelf && !justMe && onWorkSide(person, personal, sides) && (
-        <StancePicker person={id} version={data.version} stance={data.fields.stance} trackOnly={data.fields.track_only === true} />
+        <PersonSides person={id} version={data.version} stance={data.fields.stance} trackOnly={data.fields.track_only === true} />
+      )}
+      {/* Someone on Personal alone has their Personal side here too, where their important dates are edited. */}
+      {isPerson && person && !isSelf && !(!justMe && onWorkSide(person, personal, sides)) && personal !== null && (person.sides ?? []).includes(personal) && (
+        <PersonSides person={id} version={data.version} stance={data.fields.stance} trackOnly={data.fields.track_only === true} work={false} />
       )}
     </div>
   );
@@ -532,7 +539,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             </>
           ) : undefined
         }
-        back={props.embedded || isPerson || (gone && !isPerson) ? undefined : { label: t("record.back"), onClick: props.onBack }}
+        back={props.embedded || isPerson || (gone && !isPerson) ? undefined : { label: props.backLabel ?? t("record.back"), onClick: props.onBack }}
         primary={
           data && message.options && !message.options.from_automated ? (
             <Button variant="primary" onClick={() => message.ask("reply")}>
@@ -699,6 +706,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             {activity && !(tabbed && tab === "files") && <div data-slot="rest">{activity}</div>}
             {kind === "project" && justMe && id === personal && <Unfiled />}
             {kind === "project" && <SideInside id={id} />}
+            {kind === "project" && <SidePeople side={id} />}
+            {kind === "project" && <SideHolidays side={id} />}
             {kind === "project" && <ProjectKnows id={id} plain={justMe} />}
             {(!tabbed || tab === "overview") &&
               data.long_text
@@ -757,8 +766,9 @@ const CALENDAR_LISTED = new Set<string>(["key", "attendees", "organizer", "invit
 
 /** What a to-do's page does not list as a detail: its words are the heading, owner and day are said once above, and the
  * rest is the app's own bookkeeping. */
-// `news` is the page's own "What was heard since" section, never a joined detail.
-const TODO_HIDDEN = new Set<string>(["text", "owners", "due", "due_words", "due_check", "due_event", "proposed_event", "due_by_person", "evidence", "told", "status", "news"]);
+// `news` is the page's own "What was heard since" section, never a joined detail. Who it was promised to and who said it
+// are rows of the promise block under the details (with Change where it can be changed), so they are not said twice.
+const TODO_HIDDEN = new Set<string>(["text", "owners", "due", "due_words", "due_check", "due_event", "proposed_event", "due_by_person", "evidence", "told", "status", "news", "promised_to", "said_by"]);
 
 /** The kinds of record a change can be asked for. */
 const CHANGEABLE = new Set<string>(["action", "question", "event", "fact"]);
@@ -877,12 +887,10 @@ function TeamMembers(props: { team: string }) {
  * never as markup), or a line saying it was not kept. */
 function SourceBody(props: { id: string }) {
   const { t } = useWords();
-  const source = useQuery({ queryKey: ["source", props.id], queryFn: () => api.source(props.id) });
-  if (source.isPending || source.isError || !source.data) return null;
   return (
     <section aria-labelledby="source-body-title" className="record-section" data-source-body="">
       <h2 id="source-body-title">{t("record.source_body")}</h2>
-      {source.data.text ? <SourceText text={source.data.text} /> : <p className="hint">{t("source.not_kept")}</p>}
+      <SourceReader id={props.id} bare />
     </section>
   );
 }
@@ -1112,6 +1120,17 @@ function DetailInput(props: {
     );
   } else if (f.type === "list") {
     control = <textarea id={id} className="short" value={text} aria-describedby={help} autoFocus={props.autoFocus} onChange={(e) => props.onChange(e.target.value)} />;
+  } else if (f.type === "day_or_time") {
+    // A day, and a time of day when one is given: a day alone stays a day, and clearing the day clears both.
+    const day = text ? writtenDay(text) : "";
+    const time = writtenTime(text);
+    const join = (nextDay: string, nextTime: string) => (nextDay ? (nextTime ? `${nextDay}T${nextTime}` : nextDay) : "");
+    control = (
+      <div data-day-or-time="">
+        <DateField id={id} value={day} aria-describedby={help} autoFocus={props.autoFocus} onChange={(e) => props.onChange(join(e.target.value, time))} />
+        <DateField kind="time" value={time} aria-label={t("record.day_or_time.time")} disabled={!day} onChange={(e) => props.onChange(join(day, e.target.value))} />
+      </div>
+    );
   } else if (f.type === "date") {
     control = <DateField id={id} value={text} required={required} aria-describedby={help} autoFocus={props.autoFocus} onChange={(e) => props.onChange(e.target.value)} />;
   } else {

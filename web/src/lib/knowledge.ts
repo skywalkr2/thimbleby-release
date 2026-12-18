@@ -105,6 +105,8 @@ const GROUP_OF_TASK: Record<string, Group> = {
   "monday-message": "write",
   ask: "write",
   "meeting-prep": "write",
+  "side-draft": "write",
+  "offer-draft": "write",
   "action-work": "write",
 };
 

@@ -75,7 +75,7 @@ def _day_in(words: str, read: Any) -> date | None:
     return None
 
 
-def read(view: Any, cfg: Any, text: str, today: date) -> Hold | None:
+def read(view: Any, cfg: Any, text: str, today: date, sides: frozenset[str] | None = None) -> Hold | None:
     """The hold the words ask for, or None when they name no later day to come back on (or are not in a language the
     date reader knows)."""
     language = (cfg.workspace.language or "en-US").replace("_", "-")
@@ -89,7 +89,11 @@ def read(view: Any, cfg: Any, text: str, today: date) -> Hold | None:
     # "after Thursday's meeting": the day of that meeting, as the entry itself when the words name one.
     meeting = after_marker(tail, language_words(settings, "due_hold_words"))
     if meeting:
-        entry = named_entry(view.list("event"), meeting, today.isoformat(), zone(cfg))
+        from engine.provenance import kept_to
+
+        entry = named_entry(
+            view.list("event"), meeting, today.isoformat(), zone(cfg), kept_to(view, cfg, sides, "event")
+        )
         if entry is not None and (day := day_of(entry.data["start"], zone_of(cfg))) > today:
             return Hold({"event": entry.id}, day)
         for phrase in date_phrases(meeting):
@@ -116,7 +120,10 @@ def asks_for_hold(store: Store, cfg: Any, question_id: str, text: str | None, to
         return None
     if (d.get("resolves") or {}).get("kind") in NOT_PUT_OFF:
         return None
-    return read(view, cfg, " ".join(text.split()), today)
+    from engine.provenance import sides_of_data
+
+    # "After Thursday's meeting" is the meeting on the question's own side, never a same-titled one of another side.
+    return read(view, cfg, " ".join(text.split()), today, sides_of_data(view, cfg, d))
 
 
 def hold(store: Store, cfg: Any, question_id: str, text: str | None, today: date | None = None) -> Hold | None:

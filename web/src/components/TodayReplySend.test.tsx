@@ -9,7 +9,7 @@ import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
-// A reply the person owes, when the account the message came in on can act (design 6.12, 6.35): Send reply is the one button, and
+// A reply the person owes, when the account the message came in on can act (design 6.12, 6.35): Review before sending is the one button, and
 // drafts the drafted reply as an act that opens in Waiting to go out for the person's yes. Copy reply moves into the menu with
 // the other ways to deal with the message. When the account can't act, Copy reply stays the one button, as before.
 
@@ -99,24 +99,24 @@ function options(over: Partial<S["ActOptionsView"]> = {}): S["ActOptionsView"] {
 }
 
 
-test("with an account that can act, Send reply is the one button and Copy reply is in the menu", async () => {
+test("with an account that can act, Review before sending is the one button and Copy reply is in the menu", async () => {
   const user = userEvent.setup();
   show([reply()], { "GET acts/options?record=ACT-1": () => options() });
   const row = await rowOf();
-  expect(await within(row).findByRole("button", { name: "Send reply" })).toBeInTheDocument();
+  expect(await within(row).findByRole("button", { name: "Review before sending" })).toBeInTheDocument();
   expect(within(row).queryByRole("button", { name: "Copy reply" })).toBeNull();
   await menuOf(user, row);
   const items = (await screen.findAllByRole("menuitem")).map((x) => x.textContent);
   expect(items).toEqual(["Copy reply", "Reply to everyone", "Forward", "Archive", "Move to…", "Label…", "Mark as read", "No reply needed", "I already replied", "Edit reply"]);
 });
 
-test("Send reply drafts the drafted reply to the message that asked, with its subject, and opens it in Waiting to go out", async () => {
+test("Review before sending drafts the drafted reply to the message that asked, with its subject, and opens it in Waiting to go out", async () => {
   const user = userEvent.setup();
   const calls = show([reply()], {
     "GET acts/options?record=ACT-1": () => options(),
     "POST acts": () => ({ ...actFixture({ id: "XACT-5", action: "reply" }) }),
   });
-  await user.click(await within(await rowOf()).findByRole("button", { name: "Send reply" }));
+  await user.click(await within(await rowOf()).findByRole("button", { name: "Review before sending" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST acts")).toHaveLength(1));
   expect(calls.find((c) => c.route === "POST acts")?.body).toEqual({
     kind: "message",
@@ -133,7 +133,7 @@ test("Copy reply from the menu still copies the draft", async () => {
   const user = userEvent.setup();
   show([reply({ reply_reviewed: true })], { "GET acts/options?record=ACT-1": () => options() });
   const row = await rowOf();
-  await within(row).findByRole("button", { name: "Send reply" });
+  await within(row).findByRole("button", { name: "Review before sending" });
   await menuOf(user, row);
   await user.click(await screen.findByRole("menuitem", { name: "Copy reply" }));
   expect(await navigator.clipboard.readText()).toBe(DRAFT);
@@ -144,16 +144,16 @@ test("with an account that can't act, Copy reply stays the one button and the ot
   show([reply()], { "GET acts/options?record=ACT-1": () => options({ acting: false, can_act: false }) });
   const row = await rowOf();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
-  await waitFor(() => expect(within(row).queryByRole("button", { name: "Send reply" })).toBeNull());
+  await waitFor(() => expect(within(row).queryByRole("button", { name: "Review before sending" })).toBeNull());
   await menuOf(user, row);
   expect((await screen.findAllByRole("menuitem")).map((x) => x.textContent)).toContain("Forward");
 });
 
-test("with no draft there is no Send reply: the person writes one first", async () => {
+test("with no draft there is no Review before sending: the person writes one first", async () => {
   show([reply({ reply: null })], { "GET acts/options?record=ACT-1": () => options() });
   const row = await rowOf();
   expect(within(row).getByRole("button", { name: "Write reply" })).toBeInTheDocument();
-  expect(within(row).queryByRole("button", { name: "Send reply" })).toBeNull();
+  expect(within(row).queryByRole("button", { name: "Review before sending" })).toBeNull();
 });
 
 test("a message that came in no account way has no acts, and the line is as it was", async () => {

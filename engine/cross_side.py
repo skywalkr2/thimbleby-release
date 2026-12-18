@@ -1,0 +1,211 @@
+"""The assistant never associates records across sides (design 6.18, 6.32).
+
+An op the assistant writes may name records that already exist: the project a to-do, a question, a fact, a note or a
+calendar entry is filed to, the parent of a project, the meeting a to-do is due at, the item an agenda takes up, the
+fact one replaces. When the run is on a known side (its project, source, record or side says so), an op that names a
+record on another side is refused with a plain reason naming both sides: looking alike is never a reason to link them.
+When the run is on no side in a workspace with several, an op that would link to a record on any side is held instead,
+and the person says which side the run was for (`engine/side_needed.py`); after their pick each held op is checked
+again against that side.
+
+The person's own changes are never checked here. A record on no side can't be told apart from the item's side, so it is
+never "another side". A project the engine filed an item under by its own rules (`OpModel._engine_filed`) is the
+filing's, which already asks the person when the people or words point at more than one side."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from engine import provenance, sides
+from engine.ops import (
+    ActionAddOp,
+    ActionTieOp,
+    AgendaAddOp,
+    EventAddOp,
+    FactOp,
+    NoteOp,
+    ProjectAddOp,
+    QuestionAddOp,
+    RecordLogOp,
+    RecordSetOp,
+    SeriesAddOp,
+)
+from engine.records import ref_fields, values_at
+
+#: The check's name on a problem, and the one on a held op that waits for the person's side.
+REFUSED = "cross-side"
+WAITING = "side-needed"
+
+_NEW = "$new:"
+
+
+@dataclass(frozen=True)
+class Named:
+    """A record an op names: its kind, id and the sides it is on (empty when none can be told)."""
+
+    kind: str
+    id: str
+    sides: frozenset[str]
+
+
+def _refs(op: Any) -> list[tuple[str, str]]:
+    """The existing records an op names, as (kind, id): an id some earlier step of the same answer makes is not one."""
+    found: list[tuple[str, str]] = []
+
+    def add(kind: str, value: Any) -> None:
+        if isinstance(value, str) and value and not value.startswith(_NEW):
+            found.append((kind, value))
+
+    # A project the engine filed the item under by its own rules is the filing's, not the assistant's.
+    if isinstance(op, (NoteOp, FactOp, EventAddOp, SeriesAddOp, ActionAddOp, QuestionAddOp, RecordLogOp)) and (
+        not op._engine_filed
+    ):
+        add("project", op.project)
+    if isinstance(op, (FactOp, ActionAddOp, QuestionAddOp, EventAddOp)):
+        add("series", getattr(op, "series", None))
+    if isinstance(op, (FactOp, ActionAddOp, QuestionAddOp)):
+        add("event", getattr(op, "event", None))
+    if isinstance(op, FactOp):
+        add("fact", op.supersedes)
+    if isinstance(op, RecordSetOp):
+        if op.kind == "project" and op.field == "parent":
+            add("project", op.value)
+        elif op.field in ("event", "series"):
+            add(op.field, op.value)
+    if isinstance(op, ProjectAddOp):
+        add("project", op.parent)
+        for child in op.children:
+            add("project", child)
+    if isinstance(op, ActionTieOp):
+        add("action", op.id)
+        add("event", op.event)
+    if isinstance(op, AgendaAddOp):
+        add("event", op.event)
+        add("series", op.series)
+        for kind in ("action", "question", "note"):
+            add(kind, getattr(op, kind, None))
+    if "/" in op.op:
+        # An add-on's op names records in the fields of its own model that are marked `RefTo`, and in its `project`.
+        for path, kind in ref_fields(type(op)):
+            for value in values_at(op.model_dump(), path):
+                add(kind, value)
+        add("project", getattr(op, "project", None))
+    return list(dict.fromkeys(found))
+
+
+def record_refs(model: Any, data: dict[str, Any]) -> list[tuple[str, str]]:
+    """The existing records the values written to an add-on's record name: every `RefTo` of its model."""
+    found = [
+        (kind, value)
+        for path, kind in ref_fields(model)
+        for value in values_at(data, path)
+        if isinstance(value, str) and value and not value.startswith(_NEW)
+    ]
+    return list(dict.fromkeys(found))
+
+
+def named_by(view: Any, cfg: Any, op: Any) -> list[Named]:
+    """The existing records an op names, each with the sides it is on."""
+    return _named(view, cfg, _refs(op))
+
+
+def _named(view: Any, cfg: Any, refs: list[tuple[str, str]]) -> list[Named]:
+    out = []
+    for kind, record_id in refs:
+        if kind == "project":
+            side = sides.side_of_project(view, cfg, record_id)
+            held = frozenset([side]) if side else frozenset()
+        else:
+            held = provenance.sides_of_item(view, cfg, kind, record_id) or frozenset()
+        out.append(Named(kind, record_id, held))
+    return out
+
+
+def _names(view: Any, cfg: Any, held: frozenset[str]) -> str:
+    shown = sides.side_names(view, cfg)
+    return " and ".join(shown.get(s, s) for s in sorted(held, key=lambda s: shown.get(s, s)))
+
+
+def refusals(view: Any, cfg: Any, op: Any, mine: frozenset[str]) -> list[str]:
+    """Why an op of a run on the sides `mine` can't stand: each record it names that is on a known side other than the
+    run's, in plain words naming both sides."""
+    return _refusals(view, cfg, named_by(view, cfg, op), mine)
+
+
+def _refusals(view: Any, cfg: Any, named: list[Named], mine: frozenset[str]) -> list[str]:
+    found = []
+    for item in named:
+        if provenance.elsewhere(mine, item.sides):
+            found.append(
+                f"{item.kind} {item.id} is on {_names(view, cfg, item.sides)}, but this work is on "
+                f"{_names(view, cfg, mine)}: the assistant never files or links across sides. Leave it out, or use "
+                f"what is on {_names(view, cfg, mine)}"
+            )
+    return found
+
+
+def on_a_side(view: Any, cfg: Any, op: Any) -> list[Named]:
+    """The records an op names that are on a side: what a run on no side would link to by itself."""
+    return [item for item in named_by(view, cfg, op) if item.sides]
+
+
+def placement(view: Any, cfg: Any, ctx: Any) -> tuple[frozenset[str], bool]:
+    """Where a run is: the sides its request is on, or, when it is on none, whether it spans every side (a bare note, an
+    Ask about nothing in particular) in a workspace with several. A side the person picked for a request that asked is
+    the side it is on. A run with no saved request is on none and spans nothing."""
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    if request is None or not provenance.has_sides(view, cfg):
+        return frozenset(), False
+    reader = provenance._Reader(view)
+    found, _ = provenance.request_sides(reader, cfg, request.data)
+    if found:
+        return found, False
+    picked = (request.data.get("needs_side") or {}).get("side")
+    if picked:
+        return frozenset([picked]), False
+    return frozenset(), provenance.spans_sides(reader, cfg, request.data, request.data["task"])
+
+
+def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
+    """The problems with one op of the assistant's: a refusal when the run is on a side and the op names a record on
+    another, a hold for the person's side when the run is on none and the op names a record on any. Nothing for the
+    person's own changes."""
+    from engine.applier import Problem
+
+    if ctx.actor != "assistant" or ctx.confirmed_by_pm:
+        return []
+    mine, spans = placement(view, cfg, ctx)
+    if mine:
+        return [Problem(REFUSED, "refuse", i, why) for why in refusals(view, cfg, op, mine)]
+    if spans and (found := on_a_side(view, cfg, op)):
+        kinds = ", ".join(f"{n.kind} {n.id}" for n in found)
+        return [
+            Problem(
+                WAITING,
+                "hold",
+                i,
+                f"this run is on no side, and it would link to {kinds}: it waits for you to say which side it is for",
+            )
+        ]
+    return []
+
+
+def check_record(view: Any, cfg: Any, ctx: Any, model: Any, data: dict[str, Any]) -> None:
+    """The same rule for the values an add-on's op writes to its own record, which no check before the op runs can see:
+    raises a refusal when the run is on a side and a record the values name is on another, and a hold for the person's
+    side when the run is on none and one is on any. Nothing for the person's own changes."""
+    from engine.plugin_api import NeedsPerson, StoreError
+
+    if ctx.actor != "assistant" or ctx.confirmed_by_pm:
+        return
+    named = _named(view, cfg, record_refs(model, data))
+    mine, spans = placement(view, cfg, ctx)
+    if mine:
+        if found := _refusals(view, cfg, named, mine):
+            raise StoreError("; ".join(found), code="cross_side")
+    elif spans and (held := [n for n in named if n.sides]):
+        kinds = ", ".join(f"{n.kind} {n.id}" for n in held)
+        raise NeedsPerson(
+            f"this run is on no side, and it would link to {kinds}: it waits for you to say which side it is for"
+        )

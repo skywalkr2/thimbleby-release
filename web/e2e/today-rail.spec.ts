@@ -88,29 +88,32 @@ test.describe("Today's rail", () => {
     const pane = railOf(page).locator("[data-queue-inspector]");
     await expect(pane.getByText("Send two spine options")).toBeVisible();
     await expect(row.getByText("Send two spine options")).toHaveCount(0);
-    expect(await tops(page)).toEqual(before);
+    // The queue keeps its place (the panel is wider than the rail was, so a row may wrap and the ones below it move).
+    expect((await tops(page))[0]).toBe(before[0]);
     expect(await filled(page)).toBe(1);
     // The rail says what is out of sight while the line is open, and says no more once it is closed.
     await expect(railOf(page).locator("[data-rail-returns]")).toHaveText("This week, your schedule and setup come back when you close this.");
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     await expect(railOf(page).locator("[data-rail-returns]")).toHaveCount(0);
-    expect(await tops(page)).toEqual(before);
+    expect((await tops(page))[0]).toBe(before[0]);
     // The cursor is back on the line, so the keyboard carries on from there.
     await expect(row).toContainText("Look over");
     expect(await row.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   });
 
-  test("under 1280px a line opens under itself, and Esc closes it there too", async ({ page }) => {
+  test("under 1280px a review opens as a sheet over Today, and Esc closes it and puts the cursor back on its row", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 1200, height: 900 });
     await openScreen(page, "today");
     const row = page.locator('[data-queue-line="review"]');
     await row.getByRole("button", { name: "Look over", exact: true }).click();
-    await expect(row.getByText("Send two spine options")).toBeVisible();
-    await expect(page.locator("[data-queue-inspector]")).toHaveCount(0);
-    await page.keyboard.press("Escape");
+    const sheet = page.locator("[data-review-sheet]");
+    await expect(sheet.getByText("Send two spine options")).toBeVisible();
     await expect(row.getByText("Send two spine options")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    expect(await row.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   });
 
   for (const width of [1440, 1280, 1100, 1024, 768]) {

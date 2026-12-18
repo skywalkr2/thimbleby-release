@@ -15,7 +15,7 @@ import styles from "./TodayAllClear.module.css";
 
 export function AllClear(props: { className?: string; found: Coverage }) {
   const { t } = useWords();
-  const handled = useQuery({ queryKey: ["handled", "counts"], queryFn: api.handledCounts });
+  const handled = useQuery({ queryKey: ["handled", "counts"], queryFn: () => api.handledCounts() });
   const handledToday = handled.data?.today ?? 0;
   return (
     <div className={[styles.card, props.className ?? ""].filter(Boolean).join(" ")} data-queue-empty="" data-all-clear="">

@@ -39,6 +39,9 @@ def findings(op: OpModel, view: Any, people: Any, language: Any, project_id: str
     pm = people.pm
     if pm is None or not isinstance(op, (ActionAddOp, QuestionAddOp)):
         return []
+    from engine import person_facts
+
+    side = person_facts.side_of(view, {"project": project_id}) if project_id else None
     if isinstance(op, QuestionAddOp):
         others = people.resolve(op.to).person != pm
         noun = "a question"
@@ -58,7 +61,11 @@ def findings(op: OpModel, view: Any, people: Any, language: Any, project_id: str
                 f"you only watch {name}, so {noun} for someone else isn't made there: record it as a fact",
             )
         ]
-    if isinstance(op, ActionAddOp) and _another_teams(op, view, people) and not _owed(op, view, people, language):
+    if (
+        isinstance(op, ActionAddOp)
+        and _another_teams(op, view, people, side)
+        and not _owed(op, view, people, language, side)
+    ):
         return [
             (
                 "other-team-item",
@@ -69,29 +76,35 @@ def findings(op: OpModel, view: Any, people: Any, language: Any, project_id: str
     return []
 
 
-def _team_of(people: Any, person_id: str) -> str | None:
-    team = people.records.get(person_id, {}).get("team")
+def _team_of(people: Any, person_id: str, side: str | None = None) -> str | None:
+    """The team on a person's record as work on `side` reads it: for a person on two sides, only when it was said to
+    hold for that side (`person_facts.value`)."""
+    from engine import person_facts
+
+    team = person_facts.value(people.records.get(person_id, {}), "team", side)
     return team if isinstance(team, str) and team else None
 
 
-def _inside(view: Any, people: Any, team: str, person_id: str) -> bool:
+def _inside(view: Any, people: Any, team: str, person_id: str, side: str | None = None) -> bool:
     """Whether a person is in a team, by their own record or by the team's list of members."""
-    if _team_of(people, person_id) == team:
+    if _team_of(people, person_id, side) == team:
         return True
     record = view.get("team", team)
     return record is not None and person_id in (record.data.get("members") or [])
 
 
-def _another_teams(op: ActionAddOp, view: Any, people: Any) -> bool:
-    """Whether the person has a team and every owner is a known person outside it."""
-    team = _team_of(people, people.pm)
+def _another_teams(op: ActionAddOp, view: Any, people: Any, side: str | None = None) -> bool:
+    """Whether the person has a team (for work on `side`) and every owner is a known person outside it."""
+    team = _team_of(people, people.pm, side)
     if team is None or not op.owners:
         return False
     owners = [people.resolve(name) for name in op.owners]
-    return all(r.status == "ok" and r.person is not None and not _inside(view, people, team, r.person) for r in owners)
+    return all(
+        r.status == "ok" and r.person is not None and not _inside(view, people, team, r.person, side) for r in owners
+    )
 
 
-def _owed(op: ActionAddOp, view: Any, people: Any, language: Any) -> bool:
+def _owed(op: ActionAddOp, view: Any, people: Any, language: Any, side: str | None = None) -> bool:
     """Whether the words an action quotes are a request addressed to the person: a word of `owed_words`, or the
     person's name or their team's followed by a request word, or a promise made to the person."""
     if any(people.resolve(name).person == people.pm for name in op.promised_to):
@@ -103,7 +116,7 @@ def _owed(op: ActionAddOp, view: Any, people: Any, language: Any) -> bool:
     names = [pm.get("full_name"), pm.get("first_name"), *(pm.get("aliases") or [])]
     full = (pm.get("full_name") or "").split()
     names += full[:1]
-    team_id = _team_of(people, people.pm)
+    team_id = _team_of(people, people.pm, side)
     team = view.get("team", team_id) if team_id else None
     if team is not None:
         names += [team.data.get("name"), *(team.data.get("aliases") or [])]
@@ -124,18 +137,24 @@ def has_word(text: str, word: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(word.strip()) + r"(?!\w)", text, re.IGNORECASE) is not None
 
 
-def stance_of(view: Any, steward: Any, person_id: str | None) -> str:
+def stance_of(view: Any, steward: Any, person_id: str | None, side: str | None = None) -> str:
     """Who a person is to the person (design 6.34): their own stance, watch for someone marked track_only, else the
-    workspace's default."""
+    workspace's default. For someone on two or more sides it is read only when it was said to hold for the `side` of the
+    work (or every side), and is otherwise unset: the person who is their manager at a job is a client at a business."""
+    from engine import person_facts
+
     record = view.get("person", person_id) if person_id else None
     if record is None:
         return steward.default_stance
-    if record.data.get("stance"):
-        return record.data["stance"]
-    return "watch" if record.data.get("track_only") else steward.default_stance
+    seen = person_facts.on_side(record.data, side)
+    if seen.get("stance"):
+        return seen["stance"]
+    return "watch" if seen.get("track_only") else steward.default_stance
 
 
-def stance_findings(op: OpModel, view: Any, people: Any, steward: Any) -> list[tuple[str, str]]:
+def stance_findings(
+    op: OpModel, view: Any, people: Any, steward: Any, side: str | None = None
+) -> list[tuple[str, str]]:
     """What a question to someone else may ask, by who they are to the person and what the person tracks (design
     6.34): nothing to someone they only watch or report to (unless the person asks for it), nothing about something
     the person doesn't track, no design questions to someone they work alongside, and a mistake only with links to
@@ -146,7 +165,7 @@ def stance_findings(op: OpModel, view: Any, people: Any, steward: Any) -> list[t
     if resolved.status != "ok" or resolved.person is None or resolved.person == people.pm:
         return []
     name = people.name(resolved.person)
-    stance = stance_of(view, steward, resolved.person)
+    stance = stance_of(view, steward, resolved.person, side)
     tracked = {"date": "dates", "decision": "decisions", "design": "design"}.get(op.asks_about)
     if stance == "watch":
         return [("stance", f"you only watch {name}, so nothing is drafted to them: record what you learned as a fact")]

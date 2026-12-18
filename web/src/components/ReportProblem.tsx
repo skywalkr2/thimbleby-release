@@ -37,6 +37,8 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
   const [withDetails, setWithDetails] = useState(true);
   // Off every time the screen opens: nothing remembers it.
   const [withAnswer, setWithAnswer] = useState(false);
+  // Slow screens are offered on, one copy of each; the person may leave any out.
+  const [leftOut, setLeftOut] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
@@ -55,6 +57,8 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
   const details = withDetails ? (facts.data?.details ?? "") : "";
   const offeredAnswer = facts.data?.answer ?? "";
   const answer = withAnswer ? offeredAnswer : "";
+  const slow = [...new Map((facts.data?.slow_screens ?? []).map((x) => [x.fingerprint, x])).values()];
+  const slowIn = slow.filter((x) => !leftOut.includes(x.fingerprint));
   const problems = addProblems ? fit(problemLines(found, t).join("\n")) : "";
   const replyTrimmed = reply.trim();
   const replyBad = replyTrimmed !== "" && !ADDRESS.test(replyTrimmed);
@@ -70,6 +74,7 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
     t("report.line_version", { version: facts.data?.version ?? t("report.line_later") }),
     t("report.line_system", { system: facts.data?.system ?? t("report.line_later") }),
     ...(problems ? ["", problems] : []),
+    ...slowIn.flatMap((x) => ["", x.text]),
   ];
   const text = lines.join("\n").replace(/^\n+/, "");
 
@@ -87,7 +92,7 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
     setSending(true);
     setFailed(null);
     try {
-      const done = await api.sendReport({ words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: withDetails, answer_block: answer, include_answer: answer !== "" });
+      const done = await api.sendReport({ words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: withDetails, answer_block: answer, include_answer: answer !== "", slow: slowIn.map((x) => x.fingerprint) });
       if (done.ok) {
         // A line that may hold the person's material went as removed; the rest was sent, and the toast says so.
         push({ message: done.removed_lines ? tn("report.sent_removed", done.removed_lines) : t("report.sent") });
@@ -177,6 +182,16 @@ export function ReportProblem(props: { onClose: () => void; /** Words to start t
             </span>
           </>
         )}
+        {slow.map((x) => (
+          <label key={x.fingerprint} className="check-line">
+            <input
+              type="checkbox"
+              checked={!leftOut.includes(x.fingerprint)}
+              onChange={(e) => setLeftOut((was) => (e.target.checked ? was.filter((f) => f !== x.fingerprint) : [...was, x.fingerprint]))}
+            />
+            <span>{t("report.slow_include", { screen: x.name, seconds: x.seconds.toFixed(1) })}</span>
+          </label>
+        ))}
         {hasDetails && (
           <>
             <label className="check-line">

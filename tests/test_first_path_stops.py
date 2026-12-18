@@ -91,8 +91,10 @@ def test_a_stopped_request_records_the_level_and_the_accounts_that_would_take_it
     request = hand_in(ws, store, note="", pasted=NOTE, now=NOW).request
     assert _run(env, request) is None
     held = _data(env, request)
-    assert held["state"] == "needs_you" and "isn't allowed to see internal material" in held["waiting"]
-    assert held["cause"] == {"kind": "data_level", "level": "internal", "accounts": [cfg.ai.tiers["routine"].use]}
+    # A pasted input that nothing places on a side, in a workspace with several sides, is as private as the most
+    # private level: its side can't be told, so it is never sent anywhere less trusted.
+    assert held["state"] == "needs_you" and "isn't allowed to see restricted material" in held["waiting"]
+    assert held["cause"] == {"kind": "data_level", "level": "restricted", "accounts": [cfg.ai.tiers["routine"].use]}
     assert asked == []
 
 
@@ -132,20 +134,29 @@ def test_the_screen_sees_the_cause_and_one_action_lets_the_account_see_it_and_ru
     [stopped] = client.get("/api/changes").json()
     account = next(iter(worker.cfg.ai.providers))
     assert stopped["state"] == "needs_you"
-    assert stopped["cause"] == {"kind": "data_level", "level": "internal", "account": account}
+    # The pasted input is placed on the Personal side, whose level is restricted, and the stop says that is why.
+    personal = worker.cfg.workspace.project.personal
+    side_name = next(p["name"] for p in fixture_records(DEMO_B, "project") if p["id"] == personal)
+    assert stopped["cause"] == {
+        "kind": "data_level",
+        "level": "restricted",
+        "account": account,
+        "because": "side",
+        "side_name": side_name,
+    }
 
     done = client.post(f"/api/requests/{stopped['id']}/allow-data")
     assert done.status_code == 200, done.text
     body = done.json()
-    assert (body["request"], body["account"], body["level"]) == (stopped["id"], account, "internal")
+    assert (body["request"], body["account"], body["level"]) == (stopped["id"], account, "restricted")
     [change] = body["saved"]["changes"]
     assert change["key"] == f"ai.providers.{account}.allowed_data"
-    assert change["before"] == ["open"] and change["after"] == ["open", "internal"]
+    assert change["before"] == ["open"] and change["after"] == ["open", "internal", "restricted"]
     assert body["saved"]["needs_restart"] is False
     on_disk = yaml.safe_load((ws.config_dir / "ai.yaml").read_text())
-    assert on_disk["providers"][account]["allowed_data"] == ["open", "internal"]
+    assert on_disk["providers"][account]["allowed_data"] == ["open", "internal", "restricted"]
     [kept] = [c for c in worker.store.read().list("setting_change") if c.data["key"] == change["key"]]
-    assert kept.data["after"] == ["open", "internal"]
+    assert kept.data["after"] == ["open", "internal", "restricted"]
     queued = worker.store.read().get("request", stopped["id"]).data
     assert queued["state"] == "queued" and not queued.get("cause")
     assert client.get("/api/changes").json() == [], "work in progress is not a row"

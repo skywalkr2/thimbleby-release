@@ -51,8 +51,8 @@ def measured(tmp_path, monkeypatch):
 
     real = store_module.connect
 
-    def connect(path):
-        conn = real(path)
+    def connect(path, **how):
+        conn = real(path, **how)
         conn.set_progress_handler(work.tick, STEP)
         return conn
 

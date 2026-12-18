@@ -1,5 +1,5 @@
-"""Shipped files: found in the installed package when it carries them, else in the checkout; the demo command makes a
-demo workspace once and serves it; the wheel's build hook ships every file but a workspace's runtime files."""
+"""Shipped files: found in the installed package when it carries them, else in the checkout; the test data is only in a
+checkout and never shipped; the wheel's build hook ships every file but a workspace's runtime files."""
 
 import importlib.util
 import sys
@@ -8,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import engine.cli
-from engine.cli import main
-from engine.shipped import CHECKOUT, demo, is_shipped_catalog, product, shipped
+from engine.shipped import CHECKOUT, is_shipped_catalog, made_up_workspace, made_up_workspace_found, product, shipped
 
 
 def test_a_packaged_copy_wins_over_the_checkout(tmp_path):
@@ -18,31 +16,41 @@ def test_a_packaged_copy_wins_over_the_checkout(tmp_path):
     assert shipped("web", packaged=tmp_path) == CHECKOUT / "web" / "dist"
     (tmp_path / "templates").mkdir()
     assert shipped("templates", packaged=tmp_path) == tmp_path / "templates"
-    assert demo("demo-a", packaged=tmp_path) == CHECKOUT / "workspaces" / "demo-a"
+    assert made_up_workspace("made-up-a") == CHECKOUT / "tests" / "workspaces" / "made-up-a"
     with pytest.raises(KeyError):
-        demo("someone-elses")
+        made_up_workspace("someone-elses")
+    with pytest.raises(KeyError):
+        shipped("demos")  # nothing made-up is a shipped folder
 
 
-def test_the_demo_command_makes_the_demo_once_then_serves_it(tmp_path, monkeypatch, capsys):
-    served = []
-    monkeypatch.setattr(engine.cli, "cmd_serve", lambda args: served.append(args) or 0)
-    folder = tmp_path / "try"
-    assert main(["demo", str(folder), "--which", "demo-a"]) == 0
-    assert "Everything in it is made up" in capsys.readouterr().out
-    assert served[-1].workspace == str(folder) and served[-1].open_browser is True
-    (folder / "marker").write_text("kept")
-    assert main(["demo", str(folder), "--no-open"]) == 0
-    assert (folder / "marker").exists() and served[-1].open_browser is False
-    assert main(["demo", str(folder), "--fresh"]) == 0
-    assert not (folder / "marker").exists()
+def test_the_test_data_is_found_only_where_a_checkout_holds_it(tmp_path):
+    assert made_up_workspace_found() == CHECKOUT / "tests" / "workspaces" / "made-up-b"
+    assert made_up_workspace_found(checkout=tmp_path, packaged=tmp_path) is None  # a public build has none
+    inside = tmp_path / "made-up" / "made-up-b" / "config"
+    inside.mkdir(parents=True)
+    (inside / "workspace.yaml").write_text("x: 1\n")
+    assert made_up_workspace_found(checkout=tmp_path, packaged=tmp_path) == tmp_path / "made-up" / "made-up-b"
 
 
-def test_the_demo_command_leaves_a_real_workspace_alone(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(engine.cli, "cmd_serve", lambda args: 0)
-    real = tmp_path / "real"
-    assert main(["init", str(real), "--no-git"]) == 0
-    assert main(["demo", str(real), "--fresh"]) == 1
-    assert "isn't a demo" in capsys.readouterr().err and (real / "config").is_dir()
+def _hook(monkeypatch):
+    stand_in = types.ModuleType("interface")
+    stand_in.BuildHookInterface = object
+    monkeypatch.setitem(sys.modules, "hatchling.builders.hooks.plugin.interface", stand_in)
+    spec = importlib.util.spec_from_file_location("hatch_build_made_up", CHECKOUT / "hatch_build.py")
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    return hook
+
+
+def test_a_build_with_the_sandbox_module_carries_the_made_up_data_and_one_without_it_does_not(tmp_path, monkeypatch):
+    hook = _hook(monkeypatch)
+    ws = tmp_path / "tests" / "workspaces" / "made-up-a" / "config"
+    ws.mkdir(parents=True)
+    (ws / "workspace.yaml").write_text("x: 1\n")
+    assert hook.made_up_files(tmp_path) == {}  # no sandbox module in the tree: a public build
+    (tmp_path / "engine").mkdir()
+    (tmp_path / "engine" / "sandbox_command.py").write_text("")
+    assert list(hook.made_up_files(tmp_path).values()) == ["engine/_shipped/made-up/made-up-a/config/workspace.yaml"]
 
 
 def test_the_build_hook_skips_runtime_files(tmp_path, monkeypatch):
@@ -92,22 +100,3 @@ def test_the_shipped_catalog_address_uses_the_current_repository_name():
     assert is_shipped_catalog(current, facts)
     assert all(is_shipped_catalog(address, facts) for address in former)
     assert not is_shipped_catalog("other", facts)
-
-
-def test_the_demo_tries_a_plugin_from_its_folder_or_by_name(tmp_path, monkeypatch, capsys):
-    import yaml
-
-    monkeypatch.setattr(engine.cli, "cmd_serve", lambda args: 0)
-    plugin = tmp_path / "work" / "mine"
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: mine\n")
-    folder = tmp_path / "try"
-    assert main(["demo", str(folder), "--plugin", str(plugin), "--plugin", "installed-one"]) == 0
-    linked = folder / "plugins" / "mine"
-    assert (linked / "plugin.yaml").is_file()
-    text = (folder / "config" / "workspace.yaml").read_text()
-    assert {"mine", "installed-one"} <= set(yaml.safe_load(text)["plugins"]["enabled"])
-    assert "# " in text  # the file's comments are kept
-    assert main(["demo", str(folder), "--plugin", str(plugin)]) == 0  # again: nothing doubles
-    assert yaml.safe_load((folder / "config" / "workspace.yaml").read_text())["plugins"]["enabled"].count("mine") == 1
-    assert main(["demo", str(folder), "--plugin", str(tmp_path / "nowhere" / "x.zip")]) == 1

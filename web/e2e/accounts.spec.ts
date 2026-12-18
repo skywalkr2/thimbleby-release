@@ -499,9 +499,15 @@ test.describe.serial("several accounts", () => {
     const rows = result.getByRole("list", { name: "The accounts being read" }).getByRole("listitem");
     await expect(rows).toHaveCount(3);
     for (const [n, address] of addresses.entries()) await expect(rows.nth(n)).toContainText(address);
-    // Three rows and a Continue, not a page of blocks: the whole result is short and never wider than the window.
+    // Measured once each account's full-read choice has its counts: while they load the rows are shorter than they settle.
+    await expect(result.getByText("Counting what is there.")).toHaveCount(0, LOADED);
+    // Three rows and a Continue, not a page of blocks: each account is one compact card (the one that needs signing in also says
+    // what of its older mail is not read yet), the whole result is far short of the 1900px wall, and never wider than the window.
+    for (const height of await rows.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))) {
+      expect(height, "each account is one compact row").toBeLessThan(420);
+    }
     const box = (await result.boundingBox())!;
-    expect(box.height, "the mail step's result is a short list, not a 1900px wall").toBeLessThan(900);
+    expect(box.height, "the mail step's result is a short list, not a 1900px wall").toBeLessThan(1100);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);

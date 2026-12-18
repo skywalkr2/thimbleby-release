@@ -35,3 +35,13 @@ def test_a_write_that_wrote_no_record_says_so_with_an_empty_header(api):  # noqa
     checked = client.post("/api/todos/day", json={"words": "Friday"})
     assert checked.status_code == 200
     assert checked.headers["X-Changed-Kinds"] == ""
+
+
+def test_a_read_says_which_version_of_the_stream_it_began_at(api):  # noqa: F811
+    """A read that began at or after the stream's hello version is up to date, so the screen does not read it again
+    (S-1069)."""
+    client, _store, cfg = api
+    before = int(client.get("/api/open-items").headers["X-Events-Version"])
+    assert client.post("/api/todos", json={"text": TEXT, "owners": [pm_of(cfg)]}).status_code == 200
+    after = int(client.get("/api/open-items").headers["X-Events-Version"])
+    assert after > before

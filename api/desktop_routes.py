@@ -15,6 +15,7 @@ from engine import app_removal
 from engine.config import Config
 from engine.launcher import InstanceLock, ask_to_show
 from engine.legacy_names import private_dir
+from engine.route_words import said
 from engine.workspace import Workspace
 
 
@@ -27,7 +28,7 @@ def build_desktop_router(
     def removal() -> app_removal.Removal:
         found = here()
         if cfg.server.mode != "local" or not found.available:
-            raise HTTPException(status_code=403, detail="Removing the app is something a Mac does on its own.")
+            raise HTTPException(status_code=403, detail=said("routes.removing_the_app_is_something_a_mac"))
         return found
 
     @r.get("/removal")
@@ -40,7 +41,7 @@ def build_desktop_router(
     @r.post("/removal/open-folder", status_code=204)
     def open_folder() -> None:
         if not app_removal.open_folder(removal()):
-            raise HTTPException(status_code=409, detail="The folder is not there yet.")
+            raise HTTPException(status_code=409, detail=said("routes.the_folder_is_not_there_yet"))
 
     @r.post("/removal/show-app", status_code=204)
     def show_app(background: BackgroundTasks) -> None:

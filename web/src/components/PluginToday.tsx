@@ -1,6 +1,8 @@
 // Lines the enabled plugins add to Today (design 7.7): one row each, with the one thing to do from it as the primary
 // action. The whole section is absent when no plugin has anything to say.
+import { RowType } from "./RowType";
 import { useQuery } from "@tanstack/react-query";
+import { useOneChange } from "../lib/change-details";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
@@ -77,6 +79,7 @@ function TodayRow(props: { line: S["TodayLineView"]; run: Run; open: Open }) {
   const tasks = useTaskKinds(about?.kind, about?.id, !!line.action && isTask);
   const found = (isAction ? actions.data : tasks.data)?.find((x) => x.name === line.action);
   const label = found?.label ?? t("today.plugins.go");
+  const needsNote = isTask && !!(found as { needs_note?: boolean } | undefined)?.needs_note;
   // The add-on is named quietly after the rest, so the person knows why the line is there and where to turn it off.
   const wait = [waiting(line, t), t("today.plugins.from", { addon: addonLabel(line.plugin, t, has) })].filter(Boolean).join(" · ");
   const titleId = `today-${line.plugin}-${line.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
@@ -84,9 +87,12 @@ function TodayRow(props: { line: S["TodayLineView"]; run: Run; open: Open }) {
     <Row
       aria-labelledby={titleId}
       title={
-        <span id={titleId}>
-          <SafeText text={line.text} />
-        </span>
+        <>
+          <RowType group={line.group} />
+          <span id={titleId}>
+            <SafeText text={line.text} />
+          </span>
+        </>
       }
       meta={wait || undefined}
       oneLine
@@ -98,7 +104,7 @@ function TodayRow(props: { line: S["TodayLineView"]; run: Run; open: Open }) {
             size="sm"
             variant="primary"
             data-key="primary"
-            onClick={() => props.run({ name: line.action!, label, is: isAction ? "action" : "task", on: about?.kind ?? null }, about)}
+            onClick={() => props.run({ name: line.action!, label, is: isAction ? "action" : "task", on: about?.kind ?? null, needsNote }, about)}
           >
             {label}
           </Button>
@@ -158,9 +164,9 @@ function GoButton(props: { about: S["RecordReference"]; describedBy: string; ope
   const { t } = useWords();
   const act = useAct();
   const estimate = useEstimate();
-  const changes = useQuery({ queryKey: ["changes"], queryFn: api.changes });
-  const request = changes.data?.find((c) => c.id === props.about.id);
-  if (changes.isPending) return <PrimaryButton word="today.plugins.give_go" describedBy={props.describedBy} disabled onClick={() => undefined} />;
+  const one = useOneChange(props.about.id);
+  const request = one.data;
+  if (one.isPending && one.fetchStatus !== "idle") return <PrimaryButton word="today.plugins.give_go" describedBy={props.describedBy} disabled onClick={() => undefined} />;
   // Not waiting for a go any more (given elsewhere, or gone): nothing to give it to, so the record is what's left to open.
   if (!request || request.approval !== "required" || request.state !== "needs_you")
     return <PrimaryButton word="today.plugins.open" describedBy={props.describedBy} onClick={() => props.open(props.about.kind, props.about.id)} />;

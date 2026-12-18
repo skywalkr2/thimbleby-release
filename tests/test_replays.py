@@ -257,8 +257,8 @@ def test_the_command_runs_the_replays_and_adds_them_to_the_matrix(tmp_path, caps
     assert code == 0
     assert "Overall pass rate: 100%" in capsys.readouterr().out
     stored = json.loads((ws.private_dir / matrix.MATRIX_FILE).read_text())["models"]["stub/scripted"]
-    assert set(stored["dates"]["sets"]) == {"replays:demo-b"}
-    assert matrix.case_set_key("replays", "demo-b") in matrix.case_sets(DEMO_B)
+    assert set(stored["dates"]["sets"]) == {"replays:made-up-b"}
+    assert matrix.case_set_key("replays", "made-up-b") in matrix.case_sets(DEMO_B)
 
 
 def test_the_replays_and_the_pairs_are_not_asked_for_together(capsys):

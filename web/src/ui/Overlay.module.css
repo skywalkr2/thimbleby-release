@@ -20,7 +20,7 @@
 .modal.drawer[data-exiting] { animation: slide var(--dur-slow) var(--ease-out) reverse; }
 /* A dialog is one scrolling surface; its footer sticks to the bottom edge of what shows (see DialogFooter). */
 .modal.dialog {
-  --overlay-pad-x: var(--space-5); --overlay-pad-y: var(--space-4);
+  --overlay-pad-x: var(--space-5); --overlay-pad-y: var(--dialog-py);
   display: block; width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto;
   border-radius: var(--radius-lg); box-shadow: var(--elev-3), var(--overlay-edge); padding: var(--overlay-pad-y) var(--overlay-pad-x);
 }

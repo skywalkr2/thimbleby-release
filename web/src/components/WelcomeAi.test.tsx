@@ -12,6 +12,9 @@ const WEB = "https" + "://";
 const KINDS: S["EndpointView"][] = ([
   {
     id: "service-a",
+    data_path: "remote",
+    data_path_detail: "service",
+    data_path_host: "api.service-a.example.com",
     name: "Service A",
     adapter: "adapter-one",
     base_url: `${WEB}api.service-a.example.com/v1`,
@@ -26,6 +29,9 @@ const KINDS: S["EndpointView"][] = ([
   },
   {
     id: "service-b",
+    data_path: "remote",
+    data_path_detail: "service",
+    data_path_host: "api.service-b.example.com",
     name: "Service B",
     adapter: "adapter-one",
     base_url: `${WEB}api.service-b.example.com/v1`,
@@ -40,6 +46,9 @@ const KINDS: S["EndpointView"][] = ([
   },
   {
     id: "service-c",
+    data_path: "remote",
+    data_path_detail: "service",
+    data_path_host: "api.service-c.example.com",
     name: "Service C",
     adapter: "adapter-one",
     base_url: `${WEB}api.service-c.example.com/v1`,
@@ -51,6 +60,9 @@ const KINDS: S["EndpointView"][] = ([
   },
   {
     id: "local-box",
+    data_path: "local",
+    data_path_detail: null,
+    data_path_host: "localhost",
     name: "A server on this computer",
     adapter: "adapter-one",
     base_url: "http://localhost:1234/v1",
@@ -60,10 +72,12 @@ const KINDS: S["EndpointView"][] = ([
     note: "Nothing leaves this computer.",
     allowed_data: ["open", "internal", "restricted"],
   },
-  { id: "other", name: "Another service", adapter: "adapter-one", base_url: "", key_url: "", needs_key: false, local: false, note: "Enter its address." },
-  { id: "runner", name: "A command-line program", adapter: "adapter-two", base_url: "", key_url: "", needs_key: false, local: false, note: "Give the command that starts it." },
+  { id: "other", data_path: "unknown", data_path_detail: "address", name: "Another service", adapter: "adapter-one", base_url: "", key_url: "", needs_key: false, local: false, note: "Enter its address." },
+  { id: "runner", data_path: "unknown", data_path_detail: "program", name: "A command-line program", adapter: "adapter-two", base_url: "", key_url: "", needs_key: false, local: false, note: "Give the command that starts it." },
   {
     id: "app-a",
+    data_path: "unknown",
+    data_path_detail: "program",
     name: "App A",
     adapter: "adapter-two",
     base_url: "",
@@ -81,6 +95,8 @@ const KINDS: S["EndpointView"][] = ([
   },
   {
     id: "app-b",
+    data_path: "unknown",
+    data_path_detail: "program",
     name: "App B",
     adapter: "adapter-two",
     base_url: "",
@@ -170,10 +186,10 @@ async function pick(user: User, name: string) {
 const LINE_OF: Record<string, string> = {
   "Service C": "Another service",
   "Another service": "Another service",
-  "App A": "An app you're signed in to",
-  "App B": "An app you're signed in to",
+  "App A": "An app or program",
+  "App B": "An app or program",
   "A server on this computer": "One on this computer",
-  "A command-line program": "One on this computer",
+  "A command-line program": "An app or program",
 };
 
 /** Choose something under "Something else": open it first when it isn't open, then the line that holds it. */
@@ -192,7 +208,7 @@ async function pasted(user: User, service = "Service A", key = "secret-value") {
   else await pickElse(user, service);
   await user.click(screen.getByLabelText("Access key"));
   await user.paste(key);
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
 }
 
 /** The whole way to a Save that can be pressed: a checked key and the answer to the question about what it may read. */
@@ -267,7 +283,7 @@ test("a card shows an entry's short summary, and the full note appears once the 
   api();
   open();
   await user.click(await screen.findByRole("radio", { name: /Something else/ }));
-  await user.click(await screen.findByRole("button", { name: /^An app you're signed in to/ }));
+  await user.click(await screen.findByRole("button", { name: /^An app or program/ }));
   const card = (await screen.findByRole("radio", { name: /^App A/ })).closest("label") as HTMLElement;
   expect(card).toHaveTextContent("Uses the app you are signed in to.");
   expect(card).not.toHaveTextContent(/which a card has no room for/);
@@ -292,10 +308,10 @@ test("choosing Something else opens three lines, one note each, and each opens i
   expect(note.querySelector("svg")).not.toBeNull();
   expect(note).toHaveTextContent(/^Technical setup\./);
   const lines = screen.getAllByRole("button", { expanded: false }).filter((b) => b.classList.contains("else-line"));
-  expect(lines.map((b) => b.querySelector("strong")?.textContent)).toEqual(["Another service", "An app you're signed in to", "One on this computer"]);
+  expect(lines.map((b) => b.querySelector("strong")?.textContent)).toEqual(["Another service", "An app or program", "One on this computer"]);
   expect(lines.map((b) => b.querySelector(".hint")?.textContent)).toEqual([
     "Another company's AI, with a key you make.",
-    "An AI app already on this computer.",
+    "Already on this computer, but where its AI runs isn't known: it may send what it reads to its own service.",
     "Runs here, so nothing leaves this computer.",
   ]);
   // Nothing is listed until a line is opened, and opening one closes the others.
@@ -306,13 +322,51 @@ test("choosing Something else opens three lines, one note each, and each opens i
   await user.click(lines[1]);
   expect(document.querySelector("#ai-else-service")).toBeNull();
   const apps = document.querySelector("#ai-else-app") as HTMLElement;
-  expect(within(apps).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["app-a", "app-b"]);
+  expect(within(apps).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["app-a", "app-b", "runner"]);
   await user.click(lines[2]);
   const here = document.querySelector("#ai-else-computer") as HTMLElement;
-  expect(within(here).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["local-box", "runner"]);
+  // Only a verified local option sits under the line that says nothing leaves this computer.
+  expect(within(here).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["local-box"]);
   // Choosing a card above closes it all again.
   await user.click(screen.getByRole("radio", { name: /Service A/ }));
   expect(document.querySelector(".else-line")).toBeNull();
+});
+
+test("every option says where its data goes before it is chosen, and only a local one says it stays on this computer", async () => {
+  const user = userEvent.setup();
+  api();
+  open();
+  await user.click(await screen.findByRole("radio", { name: /Something else/ }));
+  const path = (id: string) => document.querySelector(`input[value="${id}"]`)!.closest("label")!.querySelector("[data-data-path]") as HTMLElement;
+  // The services under the first line name where they go.
+  await user.click(screen.getByRole("button", { name: /^Another service/ }));
+  expect(path("service-c")).toHaveTextContent("Goes to api.service-c.example.com.");
+  expect(path("other")).toHaveTextContent("Where it goes depends on the address you give it.");
+  // A command-line program and a signed-in app: not known, so never "stays on this computer".
+  await user.click(screen.getByRole("button", { name: /^An app or program/ }));
+  for (const id of ["app-a", "app-b", "runner"]) {
+    expect(path(id)).toHaveTextContent("Where its model runs isn't known: it may send what it reads to its own service.");
+    expect(path(id).textContent).not.toMatch(/Stays on this computer/);
+  }
+  await user.click(screen.getByRole("button", { name: /^One on this computer/ }));
+  expect(path("local-box")).toHaveTextContent("Stays on this computer.");
+  // The words "nothing leaves this computer" sit only above that line.
+  const notes = [...document.querySelectorAll(".else-line .hint")].filter((n) => /nothing leaves this computer/.test(n.textContent ?? ""));
+  expect(notes).toHaveLength(1);
+  expect(notes[0].closest(".else-group")).toHaveAttribute("data-group", "computer");
+});
+
+test("a service on the person's own network says so, and is never under the line for this computer", async () => {
+  const user = userEvent.setup();
+  const lan = { ...KINDS.find((k) => k.id === "local-box")!, id: "lan-box", name: "A server on my network", base_url: "http://192.168.1.20:1234/v1", data_path: "remote", data_path_detail: "network", data_path_host: "192.168.1.20" };
+  api({ "GET ai/endpoints": () => [...KINDS, lan] });
+  open();
+  await user.click(await screen.findByRole("radio", { name: /Something else/ }));
+  await user.click(screen.getByRole("button", { name: /^One on this computer/ }));
+  expect(within(document.querySelector("#ai-else-computer") as HTMLElement).queryByRole("radio", { name: /A server on my network/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^Another service/ }));
+  const card = within(document.querySelector("#ai-else-service") as HTMLElement).getByRole("radio", { name: /A server on my network/ }).closest("label")!;
+  expect(card).toHaveTextContent("Goes to another computer on your network.");
 });
 
 test("a note is shown whole, once, on its card: never cut off with dots and never repeated under the choices", async () => {
@@ -321,9 +375,12 @@ test("a note is shown whole, once, on its card: never cut off with dots and neve
   api({ "GET ai/endpoints": () => KINDS.map((k) => (k.id === "app-b" ? { ...k, note: long } : k)) });
   open();
   await user.click(await screen.findByRole("radio", { name: /Something else/ }));
-  await user.click(await screen.findByRole("button", { name: /^An app you're signed in to/ }));
+  await user.click(await screen.findByRole("button", { name: /^An app or program/ }));
   const card = screen.getByRole("radio", { name: /App B/ }).closest("label") as HTMLElement;
-  expect((card.querySelector("[data-radio-description]") as HTMLElement).textContent).toBe(long);
+  // The note is whole; where its data goes follows it on its own line.
+  const description = card.querySelector("[data-radio-description]") as HTMLElement;
+  expect(description.textContent?.startsWith(long)).toBe(true);
+  expect(description.querySelector("[data-data-path]")).not.toBeNull();
   await user.click(screen.getByRole("radio", { name: /App B/ }));
   expect(document.querySelector("[data-full-note]")).toBeNull();
   expect(screen.getAllByText(long)).toHaveLength(1);
@@ -337,7 +394,7 @@ test("the step shows no empty AI accounts block, and lists the accounts once the
   expect(screen.queryByRole("heading", { name: /AI accounts/ })).toBeNull();
   expect(screen.queryByText("No AI account is set up yet.")).toBeNull();
   unmount();
-  api({ "GET ai/accounts": () => [{ name: "service-a", label: "Service A account", kind: "service-a", adapter: "adapter-one", models: {}, used_for: ["routine"], backup_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0 }] });
+  api({ "GET ai/accounts": () => [{ name: "service-a", label: "Service A account", kind: "service-a", adapter: "adapter-one", models: {}, used_for: ["routine"], backup_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0, equivalent_today_usd: 0 }] });
   open();
   expect(await screen.findByRole("heading", { name: /AI accounts/ })).toBeInTheDocument();
 });
@@ -428,7 +485,7 @@ test("there is no Check button for a key: pasting it checks it at once, and says
   expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
   await user.click(screen.getByLabelText("Access key"));
   await user.paste("pasted-key");
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(modelsAsked(calls)).toHaveLength(1);
   expect(modelsAsked(calls)[0].body).toEqual({ endpoint: "service-a", key: "pasted-key" });
   // Every kind of work is tried with the model it will use, before anything is saved.
@@ -463,7 +520,7 @@ test("with no suggestion from the app, the list's first model is never chosen: t
   await user.selectOptions(settled, "model-c");
   await user.click(screen.getByLabelText("Access key"));
   await user.keyboard("{Enter}");
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(checks(calls)[0].body).toMatchObject({ models: { everyday: "model-c" } });
 });
 
@@ -492,7 +549,7 @@ test("a key that was changed since the last check is checked once when the curso
   await pick(user, "Service A");
   await user.click(screen.getByLabelText("Access key"));
   await user.paste("pasted-key");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   expect(checks(calls)).toHaveLength(1);
   await user.type(screen.getByLabelText("Access key"), "x");
   await user.tab();
@@ -513,7 +570,7 @@ test("a typed key is checked when the cursor leaves the box, or on Enter, never 
   await user.type(screen.getByLabelText("Access key"), "secret-value");
   expect(checks(calls)).toHaveLength(0);
   await user.tab();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(checks(calls)).toHaveLength(1);
   // Enter checks too, and never adds the account.
   await user.type(screen.getByLabelText("Access key"), "x{Enter}");
@@ -527,7 +584,7 @@ test("changing the key takes the answer back until the new key has been checked"
   open();
   await pasted(user);
   await user.type(screen.getByLabelText("Access key"), "x");
-  expect(screen.queryByText("Works. Ready to use.")).toBeNull();
+  expect(screen.queryByText("Works. The check passed.")).toBeNull();
   expect(screen.queryByRole("group", { name: /AI service read your private mail, notes and calendar\?/ })).toBeNull();
 });
 
@@ -543,7 +600,7 @@ test.each([
   await user.click(screen.getByLabelText("Access key"));
   await user.paste("a-key");
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
-  expect(screen.queryByText("Works. Ready to use.")).toBeNull();
+  expect(screen.queryByText("Works. The check passed.")).toBeNull();
   expect(save()).toBeDisabled();
   expect(screen.getByText("That didn't work yet. See above, then try again.")).toBeInTheDocument();
   // A hosted service never gets the advice for a service on this computer.
@@ -575,7 +632,7 @@ test("a service that lists no models asks for the model's name, and the check wa
   expect(screen.getByText("Name the AI model to go on.")).toBeInTheDocument();
   await user.type(model, "typed-model");
   await user.tab();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(checks(calls)).toHaveLength(1);
   expect(checks(calls)[0].body).toMatchObject({ models: { everyday: "typed-model" } });
 });
@@ -817,7 +874,7 @@ test("an app account sends both models and puts harder work on the stronger one 
   const calls = api({ "GET ai/endpoints": () => KINDS.map(STRONGER_APP) });
   open();
   await pickElse(user, "App B");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   expect(screen.getByLabelText("AI model for harder work (optional)")).toHaveValue("omega");
   expect(checks(calls)[0].body).toMatchObject({ models: { everyday: "gamma", harder: "omega" }, use: { routine: "everyday", deep: "harder" } });
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
@@ -832,7 +889,7 @@ test("an app account can still use the same model for everything", async () => {
   const calls = api({ "GET ai/endpoints": () => KINDS.map(STRONGER_APP) });
   open();
   await pickElse(user, "App B");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.selectOptions(screen.getByLabelText("AI model for harder work (optional)"), "Same as the everyday model");
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
@@ -906,7 +963,7 @@ test("after saving, the next suggested name looks at the accounts as they are no
   api({
     "GET ai/accounts": () => existing,
     "POST ai/accounts": () => {
-      existing = [{ name: "service-a", label: "Service A account", kind: "service-a", adapter: "adapter-one", models: { everyday: "model-a" }, used_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0, accepted_unchecked: false }];
+      existing = [{ name: "service-a", label: "Service A account", kind: "service-a", adapter: "adapter-one", models: { everyday: "model-a" }, used_for: [], has_key: true, key_state: "saved", key_ending: false, spent_today_usd: 0, equivalent_today_usd: 0, accepted_unchecked: false }];
       return { changes: [], fingerprint: "fp-2", needs_restart: false };
     },
   });
@@ -980,7 +1037,7 @@ test("a server found on this computer is offered first, checked at once with no 
   expect(use).toHaveAttribute("aria-pressed", "false");
   await user.click(use);
   expect(use).toHaveAttribute("aria-pressed", "true");
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(modelsAsked(calls)).toHaveLength(0);
   expect(checks(calls)[0].body).toEqual({ endpoint: "local-box", models: { everyday: "small-1" }, use: { routine: "everyday", deep: "everyday" } });
   expect(screen.queryByLabelText("Access key")).toBeNull();
@@ -1029,7 +1086,7 @@ test("a kind on this computer that isn't running says to start it and press Chec
   // Once it runs, the same button finds it.
   answer = { models: [{ id: "small-1" }], problem: null, suggested: "small-1" };
   await user.click(screen.getByRole("button", { name: "Check" }));
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(modelsAsked(calls)[0].body).toEqual({ endpoint: "local-box" });
   expect(screen.queryByLabelText("Access key")).toBeNull();
 });
@@ -1044,7 +1101,7 @@ test("another service asks for its address, checks it when the cursor leaves, an
   await user.type(screen.getByLabelText("Service address"), "http://model-host:8080/v1{Enter}");
   expect(calls.some((c) => c.route === "POST ai/accounts")).toBe(false);
   await user.tab();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(modelsAsked(calls)[0].body).toEqual({ endpoint: "other", base_url: "http://model-host:8080/v1" });
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
@@ -1118,7 +1175,7 @@ test("a program started by a command asks for it and how it is fed, checks it wi
   await user.click(screen.getByRole("radio", { name: "As a file in a folder" }));
   await user.type(screen.getByLabelText("AI model name"), "std");
   await user.tab();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(checks(calls)[0].body).toEqual({
     endpoint: "runner",
     models: { everyday: "std" },
@@ -1155,7 +1212,7 @@ test("an app that isn't on this computer or can't be asked for a key sends a ref
   expect(save()).toBeDisabled();
   await user.type(where, "MODEL_KEY");
   await user.tab();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(modelsAsked(calls)[0].body).toEqual({ endpoint: "service-a", key_ref: "env:MODEL_KEY" });
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
@@ -1174,7 +1231,7 @@ test("an installed app asks for no key and no command, is checked at once, and s
   expect(screen.queryByLabelText("Access key")).toBeNull();
   expect(screen.queryByLabelText("How to start the AI app")).toBeNull();
   expect(screen.getByText("App A: installed on this computer")).toBeInTheDocument();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   // An app left to choose its own model is checked on its own first one.
   expect(checks(calls)[0].body).toEqual({ endpoint: "app-a", models: { default: "default" }, use: {} });
 });
@@ -1187,7 +1244,7 @@ test("an app left to choose its own model is added with no models and works thro
   const model = screen.getByLabelText("AI model");
   expect(within(await snapshotOf(model)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Let the app choose", "Recommended: alpha", "Stronger: beta", "Another AI model"]);
   expect(model).toHaveValue("");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
   await waitFor(() => expect(body(calls)).toBeDefined());
@@ -1275,7 +1332,7 @@ test("an app's example models can be chosen, checked again, and another model ca
   const calls = api();
   open();
   await pickElse(user, "App A");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.selectOptions(screen.getByLabelText("AI model"), "beta");
   await waitFor(() => expect(checks(calls)).toHaveLength(2));
   expect(checks(calls)[1].body).toMatchObject({ models: { everyday: "beta" } });
@@ -1291,11 +1348,11 @@ test("choosing another model asks for its name, and Save waits for it", async ()
   api();
   open();
   await pickElse(user, "App A");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.selectOptions(screen.getByLabelText("AI model"), "Another AI model");
   await user.type(screen.getByLabelText("AI model name"), "typed-model");
   await user.tab();
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   expect(save()).toBeEnabled();
 });
@@ -1322,7 +1379,7 @@ test("an app that is not found says what to do, and Check looks again and then c
   installed = true;
   await user.click(screen.getByRole("button", { name: "Check" }));
   expect(await screen.findByText("App B: installed on this computer")).toBeInTheDocument();
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   // Check asks for the look to be made again; the first read used the look made when the app started.
   expect(calls.filter((c) => c.route === "GET ai/endpoints")).toHaveLength(1);
   expect(calls.filter((c) => c.route === "GET ai/endpoints?recheck=true")).toHaveLength(1);
@@ -1346,7 +1403,7 @@ test("after saving an app, a sign-in failure shows the hint from its test", asyn
   });
   open();
   await pickElse(user, "App A");
-  await screen.findByText("Works. Ready to use.");
+  await screen.findByText("Works. The check passed.");
   await user.click(screen.getByRole("radio", { name: /^No\b/ }));
   await user.click(save());
   const line = await screen.findByText(/didn't answer/);
@@ -1384,7 +1441,7 @@ test("a model the service retired is described by its work, offered its replacem
   // The line and its button say the work, never the model's name.
   expect(alert).not.toHaveTextContent(/model-[ab]/);
   await user.click(screen.getByRole("button", { name: "Use the next available model instead" }));
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(asked).toBe(2);
   expect((checks(calls)[1].body as S["AiAccountCheck"]).models.everyday).toBe("model-b");
   expect(screen.queryByRole("option", { name: /model-a/ })).toBeNull();
@@ -1427,7 +1484,7 @@ const ACCOUNT_ROW = {
   has_key: true,
   key_state: "saved",
   key_ending: false,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
 } as unknown as S["AiAccountView"];
 
 test("no model's name is on the setup step for any service, once it is chosen and checked", async () => {
@@ -1440,7 +1497,7 @@ test("no model's name is on the setup step for any service, once it is chosen an
     if (kind.needs_key) {
       await user.click(await screen.findByLabelText("Access key"));
       await user.paste("secret-value");
-      await screen.findByText("Works. Ready to use.");
+      await screen.findByText("Works. The check passed.");
     } else if (kind.local) {
       await user.click(await screen.findByRole("button", { name: "Check" }));
     }
@@ -1484,7 +1541,7 @@ test("while the key is checked a spinner and a word say so, and the box is not m
     expect(found).not.toBeNull();
     return found!;
   });
-  expect(line).toHaveTextContent("Checking it…");
+  expect(line).toHaveTextContent("Checking it with a small request…");
   expect(line.querySelector(".key-spinner")).toHaveAttribute("aria-hidden", "true");
   expect(screen.getByLabelText("Access key")).toHaveAttribute("data-key-field-state", "checking");
 });
@@ -1496,7 +1553,7 @@ test("an accepted key shows a check, the account's own label and Works, and a re
   await pasted(user);
   const accepted = document.querySelector<HTMLElement>('[data-key-state="accepted"]')!;
   expect(within(accepted).getByText("Service A")).toHaveClass("key-label");
-  expect(within(accepted).getByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(within(accepted).getByText("Works. The check passed.")).toBeInTheDocument();
   expect(accepted.querySelector("svg")).not.toBeNull();
   expect(screen.getByLabelText("Access key")).toHaveAttribute("data-key-field-state", "works");
 });
@@ -1518,6 +1575,28 @@ test("a rejected key is marked with an icon and says the reason the check gave, 
   expect(rejected).toHaveTextContent(message);
   expect(rejected.querySelector("svg")).not.toBeNull();
   expect(screen.getByLabelText("Access key")).toHaveAttribute("aria-invalid", "true");
+});
+
+test("a failed check keeps what was typed, says the service's reason and offers Check again, which passes on the retry (S-0918)", async () => {
+  const user = userEvent.setup();
+  const message = "Service A didn't accept this key. Check it was copied whole, or make a new one.";
+  let asked = 0;
+  api({ "POST ai/account-check": () => (++asked === 1 ? { ok: false, reason: "failed", message } : { ok: true, reason: "ok", message: "", models: [] }) });
+  open();
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("a-key");
+  const rejected = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-key-state="rejected"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(rejected).toHaveTextContent(message);
+  expect(screen.getByLabelText("Access key")).toHaveValue("a-key");
+  expect(screen.queryByText("Works. The check passed.")).toBeNull();
+  await user.click(within(rejected).getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
+  expect(asked).toBe(2);
 });
 
 test("every Open link on the step is one style: a quiet small link with the page's domain said for a screen reader", async () => {
@@ -1599,7 +1678,7 @@ test("a check that works on an older program passes and shows the advice line un
   api({ "POST ai/account-check": () => ({ ...WORKS, program_note: OLDER }) });
   open();
   await pasted(user);
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(document.querySelector("[data-program-note]")).toHaveTextContent(OLDER);
 });
 
@@ -1608,7 +1687,7 @@ test("a check on a tested program shows no advice line", async () => {
   api({ "POST ai/account-check": () => ({ ...WORKS, program_note: null }) });
   open();
   await pasted(user);
-  expect(await screen.findByText("Works. Ready to use.")).toBeInTheDocument();
+  expect(await screen.findByText("Works. The check passed.")).toBeInTheDocument();
   expect(document.querySelector("[data-program-note]")).toBeNull();
 });
 

@@ -199,13 +199,13 @@ async function readWith(answer: S["LookBackView"]) {
 test("a read the service slowed down says what it took in and when the rest continues, on the person's clock, never the service's words", async () => {
   await readWith({ ...done(412), started: true, stopped: "throttled", continues_at: AT });
   const line = await screen.findByText(/^Taking in 412 older items from Inbox\./);
-  expect(line.textContent).toBe(`Taking in 412 older items from Inbox. The rest continues around ${clockTime(AT)}, after the mail service asked to slow down.`);
+  expect(line.textContent).toBe(`Taking in 412 older items from Inbox. The mail service asked to slow down. Next try around ${clockTime(AT)}.`);
   expect(line.textContent).not.toMatch(/HTTP|429|busy/i);
 });
 
 test("a read that failed partway says when it carries on, and one that gave up says it waits for the person on Today", async () => {
   await readWith({ ...done(7), started: true, stopped: "outage", continues_at: AT });
-  expect(await screen.findByText(`Taking in 7 older items from Inbox. The rest continues around ${clockTime(AT)}, after the mail service didn't answer.`)).toBeInTheDocument();
+  expect(await screen.findByText(`Taking in 7 older items from Inbox. The mail service didn't answer. Next try around ${clockTime(AT)}.`)).toBeInTheDocument();
 });
 
 test("a read that stopped for a sign-in problem says what to do and does not promise it continues", async () => {
@@ -294,11 +294,100 @@ test("the list keeps its choices as elements while a source joins and counts arr
   // A second source of the account opens, and its counts are still being asked.
   act(() => setSources([source(), source({ id: "n", label: "Sent" })]));
   expect(screen.getByRole("combobox", { name: "Read in full from: person@example.com", hidden: true })).toBe(pick);
-  expect(screen.getByRole("option", { name: /1 month: 12 more/ })).toBe(month);
+  // While the new source is still being counted the total says at least, never a plain 12.
+  expect(screen.getByRole("option", { name: /1 month: At least 12 more/ })).toBe(month);
   release();
   // The counts arrive into the same elements.
   await waitFor(() => expect(screen.getByRole("option", { name: /1 month: 29 more/ })).toBe(month));
   await user.click(month);
   expect(pick).toHaveTextContent("1 month");
   expect(screen.getByRole("button", { name: "Read it" })).toBeEnabled();
+});
+
+const reach = (days: number, over: Partial<S["FullReadOptionView"]> = {}): S["FullReadOptionView"] => ({ days, count: 0, estimate_usd: null, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, ...over });
+
+test("reaches are matched by their days, whatever order or length each source lists them in", async () => {
+  const user = userEvent.setup();
+  const inbox: S["FullReadView"] = { answered: null, options: [reach(30, { count: 10, estimate_usd: 0.1 }), reach(90, { count: 40, estimate_usd: 0.4 })] };
+  const sent: S["FullReadView"] = { answered: null, options: [reach(90, { count: 5, estimate_usd: 0.05 })] };
+  fakeApi({ "GET watch/m/full-read": () => inbox, "GET watch/s/full-read": () => sent });
+  renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
+  expect(options[1]).toMatch(/^1 month: 10 more messages\./);
+  expect(options[2]).toMatch(/^3 months: 45 more messages\. About \$0\.45 in all/);
+});
+
+test("a reach where one source can't count and another can says at least, never a plain total", async () => {
+  const user = userEvent.setup();
+  const counted: S["FullReadView"] = { answered: null, options: [reach(30, { count: 5, estimate_usd: 0.1 })] };
+  const blind: S["FullReadView"] = { answered: null, options: [reach(30, { unknown: true })] };
+  fakeApi({ "GET watch/m/full-read": () => counted, "GET watch/s/full-read": () => blind });
+  renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
+  expect(options[1]).toMatch(/^1 month: At least 5 more messages; not every source is counted yet\./);
+  expect(options[1]).not.toMatch(/: 5 more messages/);
+});
+
+test("a source whose count is still being asked makes the others' total an at least", async () => {
+  const user = userEvent.setup();
+  const counted: S["FullReadView"] = { answered: null, options: [reach(30, { count: 5, estimate_usd: 0.1 })] };
+  fakeApi({ "GET watch/m/full-read": () => counted, "GET watch/s/full-read": () => new Promise<S["FullReadView"]>(() => {}) });
+  renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
+  expect(options[1]).toMatch(/^1 month: At least 5 more messages; not every source is counted yet\./);
+});
+
+test("a reach whose price is unknown for every source never reads as free, zero or a plain total", async () => {
+  const user = userEvent.setup();
+  const unpriced: S["FullReadView"] = { answered: null, day_stop_usd: 2, options: [reach(30, { count: 12, unpriced: 12 })] };
+  fakeApi({ "GET watch/m/full-read": () => unpriced, "GET watch/s/full-read": () => unpriced });
+  renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const text = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "")[1];
+  expect(text).toContain("The price isn't known.");
+  expect(text).not.toMatch(/\$|free|zero|covered|plan's allowance|included/i);
+});
+
+test("a total with an unknown part says the known part plus that some work has no known price", async () => {
+  const user = userEvent.setup();
+  const priced: S["FullReadView"] = { answered: null, options: [reach(30, { count: 10, estimate_usd: 0.1 })] };
+  const none: S["FullReadView"] = { answered: null, options: [reach(30, { count: 4, unpriced: 4 })] };
+  fakeApi({ "GET watch/m/full-read": () => priced, "GET watch/s/full-read": () => none });
+  renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const text = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "")[1];
+  expect(text).toContain("14 more messages.");
+  expect(text).toMatch(/\$0\.10 for the part with a known price; some of the work has no known price\./);
+});
+
+test("a cost above the day's limit says the app starts no more than that a day, by its own estimates, and promises nothing about the bill", async () => {
+  const user = userEvent.setup();
+  const big: S["FullReadView"] = { answered: null, day_stop_usd: 1, options: [reach(30, { count: 400, estimate_usd: 2, estimate_max_usd: 6 })] };
+  fakeApi({ "GET watch/m/full-read": () => big });
+  renderApp(<FullReadChoice sources={[source()]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  const text = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "")[1];
+  expect(text).toContain("The app starts no more than $1.00 of work a day, by its own estimates.");
+  expect(text).not.toMatch(/charged|billed|spent in a day/i);
+});
+
+test("From now on is offered only before the first read, and sends it with no number of days", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ "GET watch/m/full-read": () => ({ ...offered, can_start_from_now: true }), "POST watch/m/full-read": () => done(0), "GET watch": () => [] });
+  renderApp(<FullReadChoice sources={[source()]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  await user.click(await screen.findByRole("option", { name: "From now on: nothing older" }));
+  await user.click(screen.getByRole("button", { name: "Start from now on" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST watch/m/full-read")?.body).toEqual({ days: 0, from_now: true }));
+});
+
+test("once the source has been read there is no From now on", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET watch/m/full-read": () => ({ ...offered, can_start_from_now: false }) });
+  renderApp(<FullReadChoice sources={[source()]} account="person@example.com" />);
+  await user.click(await pickerOf());
+  expect((await screen.findAllByRole("option")).map((o) => o.textContent)).not.toContain("From now on: nothing older");
 });

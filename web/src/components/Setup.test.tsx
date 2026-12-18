@@ -91,7 +91,7 @@ test("the person form has a first name field; it is sent as typed, or as nothing
   await user.click(within(tr).getByRole("button", { name: /More actions for/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
   const dialog = await screen.findByRole("dialog", { name: "Edit person" });
-  const field = within(dialog).getByLabelText(/^First name/);
+  const field = within(dialog).getByRole("textbox", { name: /^First name, in your words/ });
   expect(field).toHaveValue("Anita");
   await user.clear(field);
   await user.click(within(dialog).getByRole("button", { name: "Save" }));

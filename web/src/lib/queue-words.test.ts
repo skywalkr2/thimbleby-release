@@ -1,4 +1,4 @@
-import { heldAnswers, heldTitle, titleWords } from "./queue-words";
+import { heldAnswers, heldEffect, heldMeta, heldTitle, titleWords } from "./queue-words";
 import sheet from "../wording/en.json";
 
 // A title is "{kind} from {person} · {topic}" (design 7.14): with no topic it says so, and work the app started says what
@@ -72,4 +72,30 @@ test("a voice note waiting to be turned into text is titled by the file it is ab
 
 test("writing asked for on a to-do is titled by the to-do it is for, never as a bare note", () => {
   expect(titleWords({ ...base, kind: "task", task: "action-work", subject: "Pay the installment" }, t, has)).toBe("The writing for 'Pay the installment'");
+});
+
+// S-1008: a detail from mail about someone saved is its own question, naming the person, the value, the side and the words.
+const ask = (fields: Record<string, unknown>) => ({ told: [], owners: [], ...fields }) as never;
+
+test("a phone number from mail asks to add it to the person, says the value and the side, and shows the quoted words", () => {
+  const held = ask({ ask: "contact", item: "Pat Lee", value: "555 0142", detail_kind: "phone", side_name: "Day Job", quote: "Pat, mobile 555 0142" });
+  expect(heldTitle(held, t)).toBe("Add this phone to Pat Lee?");
+  expect(heldEffect(held, t)).toBe("555 0142 is saved as Pat Lee's phone on Day Job.");
+  expect(heldMeta(held, t)).toContain("Pat, mobile 555 0142");
+  expect(heldAnswers(held, t)).toEqual({ primary: "Add it", other: "Don't add it" });
+});
+
+test("a relation from mail asks to save it for the person, on its side", () => {
+  const held = ask({ ask: "relation", item: "Pat Lee", value: "our bookkeeper", side_name: "Second Trade", quote: "Pat is our bookkeeper" });
+  expect(heldTitle(held, t)).toBe("Save this relationship for Pat Lee?");
+  expect(heldEffect(held, t)).toBe("Pat Lee is saved as our bookkeeper on Second Trade.");
+});
+
+test("a sender for a friend saved with only a name asks 'Is this' them, shows the address and says what yes does", () => {
+  const held = ask({ ask: "sender", item: "Pat Lee", value: "pat.lee@home.example.com", side_name: "Personal", quote: "From: Pat Lee <pat.lee@home.example.com>" });
+  expect(heldTitle(held, t)).toBe("Is this Pat Lee?");
+  expect(heldEffect(held, t)).toBe("pat.lee@home.example.com is saved as Pat Lee's email on Personal, and this message is linked to them.");
+  expect(heldAnswers(held, t).primary).toBe("Save email and link this message");
+  // With one side only, the sentence names no side rather than an empty one.
+  expect(heldEffect(ask({ ask: "sender", item: "Pat Lee", value: "pat@example.com" }), t)).toBe("pat@example.com is saved as Pat Lee's email, and this message is linked to them.");
 });

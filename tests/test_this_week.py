@@ -65,13 +65,23 @@ def test_what_is_due_by_the_end_of_the_week_is_listed_soonest_first_and_nothing_
     late = make(store, "action", text="Send it Friday", owners=[{"person": them}], due=day(4))
     early = make(store, "action", text="Send it today", owners=[{"person": me(cfg)}], due=day(0))
     after = make(store, "action", text="Send it next week", owners=[{"person": me(cfg)}], due=day(5))
-    passed = make(store, "action", text="Sent last week", owners=[{"person": me(cfg)}], due=day(-1))
     held = make(store, "action", text="Waiting on a quote", owners=[{"person": me(cfg)}], due=day(2))
     put_on_hold(store, held, "the quote", now=NOW)
     week = this_week(store, cfg, NOW)
-    mine = [x for x in week.due if x.action in {late, early, after, passed, held}]
+    mine = [x for x in week.due if x.action in {late, early, after, held}]
     assert [x.action for x in mine] == [early, late]
     assert [x.mine for x in mine] == [True, False] and week.first == TODAY and week.last.isoformat() == day(4)
+
+
+def test_a_to_do_past_due_and_still_open_is_counted_before_the_ones_due_this_week(env):
+    _, cfg, store = env
+    old = make(store, "action", text="Sent last week", owners=[{"person": me(cfg)}], due=day(-1))
+    older = make(store, "action", text="Sent long ago", owners=[{"person": me(cfg)}], due=day(-30))
+    today = make(store, "action", text="Send it today", owners=[{"person": me(cfg)}], due=day(0))
+    done = make(store, "action", text="Sent and closed", owners=[{"person": me(cfg)}], due=day(-2), status="done")
+    week = this_week(store, cfg, NOW)
+    mine = [x.action for x in week.due if x.action in {old, older, today, done}]
+    assert mine == [older, old, today]
 
 
 def test_who_is_waiting_on_the_person_is_counted_by_what_they_were_promised_or_asked(env):

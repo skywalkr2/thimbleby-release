@@ -10,17 +10,19 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import Applied, PromiseCorrection, PromiseView
+from api.scoped import read_scoped
 from engine import promises
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.intake import IntakeError
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def guard(fn: Any) -> Any:
         try:
@@ -34,7 +36,9 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
         from, where it came from, how it is known, and what was heard since."""
         found = promises.view(store, cfg, action_id)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         return PromiseView(**found)
 
     @r.post("/promises/{action_id}/correct")
@@ -43,15 +47,17 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
         for what the assistant had set."""
         record = store.read().get("action", action_id)
         if record is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         for person in [body.owner, *(body.promised_to or [])]:
             if person is not None and store.read().get("person", person) is None:
-                raise HTTPException(status_code=404, detail=f"person {person} doesn't exist")
+                raise HTTPException(status_code=404, detail=said("routes.person_person_doesnt_exist", person=person))
         fields = promises.correction(
             record.data, owner=body.owner, promised_to=body.promised_to, basis=body.basis, due=body.due
         )
         if not fields:
-            raise HTTPException(status_code=409, detail="nothing to change")
+            raise HTTPException(status_code=409, detail=said("routes.nothing_to_change"))
         op = {
             "op": "record.edit",
             "record": {"kind": "action", "id": action_id},

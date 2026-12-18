@@ -263,6 +263,19 @@ def _step(store: Store, cfg: Any, clock: Clock, step: dict[str, Any]) -> None:
         tx.update(what["kind"], found.id, dict(what.get("fields") or {}), ctx, read_version=found.version)
 
 
+def _checked(store: Any, cfg: Any, now: datetime) -> None:
+    """Every source that is on was read a minute ago, as in a day with nothing waiting: a case is about the records, not
+    about a source being behind."""
+    with store.transaction(notify=False) as tx:
+        for source in cfg.watch.sources:
+            if source.enabled:
+                tx.create(
+                    "watch_run",
+                    {"source": source.id, "started_at": (now - timedelta(minutes=1)).isoformat(), "outcome": "ok"},
+                    _STARTING,
+                )
+
+
 def run(template: Path, case: dict[str, Any], work: Path | None = None) -> Outcome:
     """Make a case's day in a copy of the workspace and the brief it asks for, and say what is wrong with it."""
     folder = Path(work) if work is not None else Path(tempfile.mkdtemp(prefix="brief-case-"))
@@ -282,6 +295,7 @@ def run(template: Path, case: dict[str, Any], work: Path | None = None) -> Outco
                 _step(store, cfg, clock, step)
             now = _moment(case["now"], cfg)
             clock.now = now
+            _checked(store, cfg, now)
             made = brief.build(ws, store, cfg, now, case["form"])
         finally:
             store.close()

@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import answer_hold, sides
+from engine import answer_hold, provenance, sides
 from engine.config.schema import WEEKDAYS
 from engine.names import PacketPeople, People
 from engine.scope import stance_of
@@ -69,6 +69,54 @@ def goals_of(view: Any, person: str | None, week: date) -> list[str]:
     if found is None or not found.data.get("confirmed_at"):
         return []
     return list(found.data.get("goals") or [])
+
+
+def _words_key(words: str) -> str:
+    return " ".join(words.split()).casefold()
+
+
+def goals_on_sides(
+    view: Any, cfg: Any, person: str | None, week: date, wanted: set[str], *, strict: bool = False
+) -> list[str]:
+    """The confirmed goals, in their order, that are on one of the `wanted` sides. An offer with the same words names
+    the record it was built from, and that record's side decides. A goal nothing places (the person typed it) is left
+    out, because nothing the server knows says which side it is on; `unplaced_goals` counts them so the message can
+    say so. With fewer than two sides in the workspace nothing is left out, unless `strict` asks for the side's own
+    goals alone (a view scoped to one side)."""
+    goals = goals_of(view, person, week)
+    if not strict and len(sides.side_ids(view, cfg)) < 2:
+        return goals
+    found = plan_of(view, person, week)
+    offer = (found.data.get("goals_offer") or []) if found is not None else []  # no plan yet: nothing was offered
+    from_record = {_words_key(o["words"]): o.get("source") for o in offer}
+    kept = []
+    for goal in goals:
+        record_id = from_record.get(_words_key(goal))
+        record = _record_by_id(view, record_id) if record_id else None
+        if record is None or sides.side_of_item(view, cfg, record) not in wanted:
+            continue
+        kept.append(goal)
+    return kept
+
+
+def unplaced_goals(view: Any, cfg: Any, person: str | None, week: date) -> int:
+    """How many confirmed goals nothing places on a side (the person typed them), so a side's message can say it left
+    them out. None are counted with fewer than two sides."""
+    goals = goals_of(view, person, week)
+    if len(sides.side_ids(view, cfg)) < 2:
+        return 0
+    found = plan_of(view, person, week)
+    from_record = {_words_key(o["words"]): o.get("source") for o in (found.data.get("goals_offer") or [])}
+    return sum(1 for goal in goals if not from_record.get(_words_key(goal)))
+
+
+def _record_by_id(view: Any, record_id: str) -> Any | None:
+    """A record of any kind from its id (`ACT-3`), or None."""
+    from engine.learn import kind_of_id
+    from engine.records import REGISTRY
+
+    kind = kind_of_id(REGISTRY, record_id)
+    return view.get(kind, record_id) if kind else None
 
 
 def offer_dismissed(view: Any, person: str | None, week: date) -> bool:
@@ -138,10 +186,17 @@ def job_sides(view: Any, cfg: Any) -> list[str]:
 
 
 def report_to(view: Any, cfg: Any) -> list[str]:
-    """The people the person reports to (their stance is "I report to them"), by name."""
+    """The people the person reports to, by name: those whose membership on a job side says "I report to them" (6.34).
+    The message is written only from job sides, so only a job side's stance chooses who it goes to: a stance on any
+    other side, or a value not yet on a side, never does (6.35)."""
     me = cfg.workspace.user.person
+    jobs = job_sides(view, cfg)
     names = {p.id: p.data.get("full_name") or p.id for p in view.list("person")}
-    found = [p.id for p in view.list("person") if p.id != me and stance_of(view, cfg.steward, p.id) == "report_to"]
+    found = [
+        p.id
+        for p in view.list("person")
+        if p.id != me and any(stance_of(view, cfg.steward, p.id, side) == "report_to" for side in jobs)
+    ]
     return sorted(found, key=lambda i: (str(names[i]).lower(), i))
 
 
@@ -183,6 +238,9 @@ class Message:
     read_version: int | None = None
     text: str | None = None
     estimate_usd: float | None = None
+    #: For a draft: how many of the week's confirmed goals it leaves out because nothing places them on a side, so the
+    #: person can add them by hand.
+    unplaced_goals: int = 0
 
 
 def said_nobody(view: Any, person: str | None) -> bool:
@@ -234,6 +292,7 @@ def message_of(view: Any, cfg: Any, store: Any, now: datetime) -> Message | None
                 draft=draft.id,
                 read_version=draft.version,
                 text=read_text(store, draft.data["sha256"]),
+                unplaced_goals=unplaced_goals(view, cfg, person, week),
             )
     kept = current(view, "week_plan", plan.id, "message")
     if kept is not None:
@@ -246,11 +305,15 @@ def set_report_to(store: Any, cfg: Any, person_id: str) -> str:
     takes back. Returns the changeset. Refused for the person themself and for someone who isn't a person here."""
     from engine.applier import apply_as_person
 
-    if person_id == cfg.workspace.user.person or store.read().get("person", person_id) is None:
+    view = store.read()
+    found = view.get("person", person_id)
+    if person_id == cfg.workspace.user.person or found is None:
         raise StoreError("Pick someone else you report to: that isn't a person you can report to.")
-    return apply_as_person(
-        store, cfg, [{"op": "person.stance", "id": person_id, "stance": "report_to"}], "Marked who you report to"
-    )
+    on_jobs = [s for s in job_sides(view, cfg) if s in sides.person_sides(view, cfg, found.data)]
+    if len(on_jobs) > 1:
+        raise StoreError("They are on more than one of your jobs: set who they are to you on that job's page.")
+    op = {"op": "person.stance", "id": person_id, "stance": "report_to", "side": on_jobs[0] if on_jobs else None}
+    return apply_as_person(store, cfg, [op], "Marked who you report to")
 
 
 def set_reports_to_nobody(store: Any, cfg: Any, now: datetime, nobody: bool) -> None:
@@ -394,7 +457,7 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
     waiting: list[str] = []
     for action in view.list("action"):
         d = action.data
-        if d.get("status") != "open" or not on_job(action) or standing_hold(view, d, people):
+        if d.get("status") != "open" or not on_job(action) or standing_hold(view, d, people, now=now):
             continue
         day = firm_due(d)
         mine = any(o.get("person") == pm for o in d.get("owners") or [])
@@ -412,7 +475,7 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
         and on_job(q)
         and not answer_hold.is_put_off(view, q.data, today, zone(cfg))
     ]
-    goals = goals_of(view, pm, week_bounds(cfg, today)[0])
+    goals = goals_on_sides(view, cfg, pm, week_bounds(cfg, today)[0], on_the_job)
     names = ", ".join(people.name(p) for p in report_to(view, cfg))
     parts = [
         f"The message is for: {names}",
@@ -455,16 +518,18 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     on_the_job = _the_jobs_side(view, cfg)
     its_people = frozenset(p.id for p in view.list("person") if on_the_job & set(sides.person_sides(view, cfg, p.data)))
     its_projects = frozenset(p.id for p in view.list("project") if sides.top_of(view, p.id) in on_the_job)
-    learned = _learned(
-        store,
-        cfg,
-        kind,
-        people,
-        projects=[],
-        source=None,
-        text=f"{shown}\n{note}",
-        today=today,
-    )
+    # What was learned comes from the job's side and what is general, never what is tied to another side.
+    with provenance.bound_to(provenance.scope_for(store, cfg, frozenset(on_the_job))):
+        learned = _learned(
+            store,
+            cfg,
+            kind,
+            people,
+            projects=[],
+            source=None,
+            text=f"{shown}\n{note}",
+            today=today,
+        )
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
     stable = "\n\n".join(
         part

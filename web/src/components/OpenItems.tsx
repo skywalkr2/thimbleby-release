@@ -6,6 +6,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
+import { useReadsFirst } from "../lib/live";
 import { useReviewTime } from "../lib/review-time";
 import { ActScope, useAct } from "../lib/act";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
@@ -28,6 +29,7 @@ import {
 import { useSaid } from "../lib/repeat";
 import { revealOrKeep } from "../lib/reveal";
 import { openOnToday } from "./AnswerOnToday";
+import { AnswerKeptOpen } from "./PointedParts";
 import { filterCanChange } from "../lib/filterbar";
 import { onSide, useSideFilter, useSides, type SideChoice } from "../lib/sides";
 import { useSideSlot } from "../lib/marks";
@@ -85,10 +87,15 @@ const TODOS_FIT = 480;
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type TN = (key: string, n: number, vars?: Record<string, string | number>) => string;
 
+/** The rows this screen is drawn from, read first after a change while it is shown. */
+const OWN_ROWS = ["open-items"];
+
 export function OpenItems() {
   const { t, tn } = useWords();
   useReviewTime("open");
   const items = useQuery({ queryKey: ["open-items"], queryFn: api.openItems });
+  // A to-do the person adds here is read back before Today's lines and the other screens' reads.
+  useReadsFirst(OWN_ROWS);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const narrow = useIsNarrow();
   const [tab, setTab] = useState<Tab>("actions");
@@ -781,6 +788,7 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
     >
       {menu.form}
       {change.form}
+      <AnswerKeptOpen pointed={q.pointed} />
       {changing && q.state === "answer_waiting" && (
         <form
           className="answer-form"

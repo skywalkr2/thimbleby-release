@@ -51,9 +51,6 @@ export function DoneList(props: { rows: DoneAction[]; days: number; choice?: Lis
           <DayRows key={group.day} label={label(group.day)} rows={group.rows} choice={props.choice} />
         ))}
       </RowList>
-      <p className={`hint ${styles.older}`} data-done-older="">
-        {t("open.done.older")}
-      </p>
     </>
   );
 }

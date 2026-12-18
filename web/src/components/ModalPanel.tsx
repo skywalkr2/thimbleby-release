@@ -43,9 +43,14 @@ export function DialogFooter(props: ComponentProps<typeof Actions>) {
 
 /** Put focus back on the control that opened a dialog, once the dialog has gone. While a dialog is open the rest of the
  * page is inert, and that is lifted a moment after the dialog leaves, so this waits (a frame at a time, about a second
- * at most) until the control can take focus, and never takes it from a dialog that has opened since. */
+ * at most) until the control can take focus. It never takes focus from a dialog that has opened since, nor from a
+ * control the cursor was put on meanwhile (by the person, or by a screen that opened since): on a slow computer the
+ * wait can outlast that, and Enter would then reach the control this put back instead of the one the person chose. */
 export function restoreFocus(target: () => HTMLElement | null | undefined, frames = 60): void {
+  const from = document.activeElement;
   const attempt = (left: number) => {
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && at !== document.body && at !== from && at.isConnected && !at.closest("[inert], [aria-hidden=true]")) return;
     const el = target();
     const blocked = !el || !!document.querySelector("[data-modal-open]") || !!el.closest("[inert], [aria-hidden=true]");
     if (blocked && left > 0) {

@@ -2,7 +2,7 @@
 // is the number of rows it labels, a status that disagrees with the data says why and offers Update status, and the header chip says
 // a state in the word Today's line uses. It runs on the layout server.
 import { expect, type Page } from "@playwright/test";
-import { test } from "./test";
+import { serverNow, test } from "./test";
 
 const LOADED = { timeout: 20_000 };
 
@@ -56,8 +56,8 @@ test.describe("counts, project status and state words", () => {
   });
 
   // U-23: the Status column holds the status and its reasons whole and "Last updated" is not cut.
-  test("Projects at 1024, 1280 and 1440 px: a warning row stays a few lines tall, the status keeps its room and Last updated shows whole", async ({ page }) => {
-    const weeksAgo = new Date(Date.now() - 43 * 86_400_000).toISOString();
+  test("Projects at 1024, 1280 and 1440 px: a warning row stays a few lines tall, the status keeps its room and Last updated shows whole", async ({ page, baseURL }) => {
+    const weeksAgo = new Date((await serverNow(baseURL as string)) - 43 * 86_400_000).toISOString();
     await page.route("**/api/projects", async (route) => {
       const found = await (await route.fetch().catch(() => null))?.json();
       if (!found) return;

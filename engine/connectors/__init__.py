@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import fnmatch
 import logging
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -412,6 +413,19 @@ def _check_details(item: SourceItem) -> None:
 
 
 @dataclass(frozen=True)
+class FirstWindow:
+    """The window the core takes in on a source's first read, so a read need not fetch what the core would drop.
+    `since` is the start of the window and `days` how many days it looks back (the source's `first_run_days`, never
+    more than `max_days`); `max_days` is the furthest back a first read may reach and `max_items` the most messages it
+    hands in. These are the values the core applies, never a suggestion."""
+
+    since: datetime
+    days: int
+    max_days: int
+    max_items: int
+
+
+@dataclass(frozen=True)
 class ConnectorContext:
     """What a connector's read gets besides its settings: the workspace's folder (for paths relative to it), and for
     a plugin that declares them, a web client limited to its `requires.network` hosts and its declared secrets."""
@@ -433,6 +447,9 @@ class ConnectorContext:
     hosted: bool = False
     #: How long a core connector may spend fetching one batch before it stops and leaves the rest for the next read.
     fetch_deadline_seconds: float | None = None
+    #: The window of a source's first read, when this read is that first one and the source takes in quietly
+    #: (`first_run: intake`); None on every later read and for any other first-read mode.
+    first_window: FirstWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -556,6 +573,21 @@ def _unread_documents(folder: Path, settings: FolderSettings) -> list[Unreadable
     ]
 
 
+def _list_folder(folder: Path, subfolders: bool) -> tuple[list[Path], bool]:
+    """Everything in the folder (and the folders inside it, when asked), sorted, and whether the listing was whole:
+    false when any part of it could not be listed, so a caller never takes what is missing for gone."""
+    if not subfolders:
+        try:
+            return sorted(folder.iterdir()), True
+        except OSError:
+            return [], False
+    found: list[Path] = []
+    cut: list[OSError] = []
+    for root, dirs, files in os.walk(folder, onerror=cut.append):
+        found.extend(Path(root) / name for name in (*dirs, *files))
+    return sorted(found), not cut
+
+
 def _read_folder(settings: FolderSettings, state: dict[str, Any], context: ConnectorContext) -> Poll:
     folder = Path(settings.path).expanduser()
     if not folder.is_absolute():
@@ -567,7 +599,7 @@ def _read_folder(settings: FolderSettings, state: dict[str, Any], context: Conne
     unreadable = _unread_documents(folder, settings)
     # A pattern matches whatever the case of a file's name ("*.pdf" finds "Scan.PDF"), which a glob does not on every
     # system, so the names are listed and matched here.
-    listed = sorted(folder.rglob("*") if settings.subfolders else folder.glob("*"))
+    listed, whole = _list_folder(folder, settings.subfolders)
     for pattern in settings.patterns:
         wanted = pattern.lower()
         for path in (
@@ -629,7 +661,9 @@ def _read_folder(settings: FolderSettings, state: dict[str, Any], context: Conne
                 items.append(SourceItem(key, path.name, "(not read: not plain text)", changed_at=modified))
                 continue
             items.append(SourceItem(key, path.name, text, changed_at=modified))
-    return Poll(items, state, complete=True, unreadable=unreadable)
+    # A listing that was cut off (a part of the folder that stopped answering or can't be opened) is not everything the
+    # folder holds, so what it lacks is never taken as removed.
+    return Poll(items, state, complete=whole, unreadable=unreadable)
 
 
 # ---- the stand-in connector -----------------------------------------------------------------------------------------

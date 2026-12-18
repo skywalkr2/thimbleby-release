@@ -1,5 +1,7 @@
 // The API client. Types come from the server's OpenAPI schema (npm run gen:api), so a changed field fails the build.
 // Paths are relative: the page's <base> points at the configured base path, so the same build works under any path.
+import { tagRead } from "./read-version";
+import { goesFirst, isFirstScreenRead, noteFirstScreenRead, waitForFirstScreen } from "./read-order";
 import type { components } from "../api/schema";
 import { trackRequest } from "./ready";
 import { authHeaders, sessionKnown, sessionReady } from "./session";
@@ -48,7 +50,24 @@ const WAITS_ON_PURPOSE = [
   /^watch\/[^/]+\/(full-read|older-read\/continue|look-back)$/,
 ];
 
+/** The request header that tells the server a read was started by the page itself (a stream event's refetch), not by the person. */
+export const BACKGROUND_READ_HEADER = "X-Thimbleby-Read";
+
+let backgroundScope = 0;
+
+/** Runs `start` with every read it begins at once marked as a background read (the page's own refresh after a stream event). The mark
+ * is taken in `send` before its first wait, so it covers the reads the call starts synchronously; a read started later is not marked. */
+export function asBackground<R>(start: () => R): R {
+  backgroundScope += 1;
+  try {
+    return start();
+  } finally {
+    backgroundScope -= 1;
+  }
+}
+
 async function send<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, init: RequestInit): Promise<T> {
+  if (method === "GET" && backgroundScope > 0) init = { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [BACKGROUND_READ_HEADER]: "background" } };
   // Reads are tracked by the query cache (first reads only, see ready.ts); a write holds the page's ready mark until it answers.
   const done = method === "GET" ? () => undefined : trackRequest();
   try {
@@ -59,7 +78,19 @@ async function send<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, 
 }
 
 async function sendTracked<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, init: RequestInit): Promise<T> {
-  if (!sessionKnown()) await sessionReady();
+  // While Today's first screen is read, the other reads wait for it (read-order.ts); the first screen's own go straight in. The first
+  // screen's reads are noted before the sign-in is waited for, so the others see them on their way.
+  const firstDone = method === "GET" && isFirstScreenRead(path) ? noteFirstScreenRead() : null;
+  try {
+    if (!sessionKnown()) await sessionReady();
+    if (method === "GET" && !goesFirst(path)) await waitForFirstScreen();
+    return await sendWaited<T>(method, path, init);
+  } finally {
+    firstDone?.();
+  }
+}
+
+async function sendWaited<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, init: RequestInit): Promise<T> {
   // A request that never answers ends as a refusal with no words of its own, so the screen says its plain message.
   const limit = WAITS_ON_PURPOSE.some((p) => p.test(path)) ? waits.longSeconds : waits.seconds;
   const stop = new AbortController();
@@ -101,7 +132,8 @@ async function exchange<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: stri
     throw new ApiError(response.status, wordsFor(response.status, detail), response.headers.get("X-Cockpit-Needs"), response.headers.get("X-Cockpit-Field"));
   }
   if (method !== "GET") noteAnswered(response.headers.get("X-Changed-Kinds"), response.headers.get("X-Changed-Position"));
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  return method === "GET" ? tagRead(data, response.headers.get("X-Events-Version")) : data;
 }
 
 async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
@@ -135,7 +167,11 @@ export const api = {
   removalOpenFolder: () => call<void>("POST", "desktop/removal/open-folder"),
   removalShowApp: () => call<void>("POST", "desktop/removal/show-app"),
   changes: () => call<S["ChangeItem"][]>("GET", "changes"),
-  todayQueue: () => call<S["QueueLineView"][]>("GET", "today/queue"),
+  /** One change with the details of what the assistant did, as they are read when the change is opened (the list holds each change's row). */
+  anyChange: () => call<S["AnyChange"]>("GET", "changes/any"),
+  changeAsking: (question: string) => call<S["ChangeItem"]>("GET", `changes/asking/${encodeURIComponent(question)}`),
+  change: (request: string) => call<S["ChangeItem"]>("GET", `changes/${encodeURIComponent(request)}`),
+  todayQueue: (side?: string) => call<S["QueueLineView"][]>("GET", side ? `today/queue?side=${encodeURIComponent(side)}` : "today/queue"),
   /** What waits for the working hours: how many lines, and when the first arrives. */
   todayHeld: () => call<S["HeldWork"]>("GET", "today/held"),
   source: (src: string) => call<S["SourceView"]>("GET", `sources/${id(src)}`),
@@ -179,6 +215,12 @@ export const api = {
   approveAct: (a: string, body: S["ActApproveIn"]) => call<S["ActResultView"]>("POST", `acts/${id(a)}/approve`, body),
   /** Send an act that has the person's yes (the publisher checks again); the result says whether it went, failed or is unsure. */
   sendAct: (a: string, body: S["ActApproveIn"]) => call<S["ActResultView"]>("POST", `acts/${id(a)}/send`, body),
+  /** The person's tick on the information an act uses from other sides (or taking it back): the act comes back with the
+   * fingerprint a yes would now cover. */
+  allowFollowupSides: (person: string, allow = true, scope?: S["SectionScope"] | null) =>
+    call<S["Applied"]>("POST", `followups/${id(person)}/allow-sides`, { allow, ...(scope ? { scope } : {}) }),
+  allowActSides: (a: string, allow = true, fingerprint?: string) =>
+    call<S["ActView"]>("POST", `acts/${id(a)}/allow-sides`, { allow, ...(fingerprint ? { fingerprint } : {}) }),
   /** The person's own rewording of a draft's content; it clears any yes. */
   editAct: (a: string, body: S["ActEditIn"]) => call<S["ActView"]>("POST", `acts/${id(a)}/edit`, body),
   /** Content held for crediting the assistant: the name it holds is a person, so they join People. */
@@ -193,6 +235,8 @@ export const api = {
   chooseWork: (body: S["WorkIn"]) => call<S["BusinessState"]>("POST", "setup/work", body),
   /** Adds a side beside Personal (a job or a business); a name a side already has is that side. */
   addSide: (body: S["BusinessIn"]) => call<S["BusinessView"]>("POST", "setup/business", body),
+  /** Chooses the hours a side keeps for what the assistant adds to Today on its own; the answer is a settings save, so Undo is the settings undo. */
+  setSideHours: (side: string, body: S["SideHoursIn"]) => call<S["SettingsSaved"]>("POST", `sides/${id(side)}/hours`, body),
   /** Takes a side back out while setup is open and nothing is filed under it. */
   removeSide: (project: string) => call<S["BusinessState"]>("POST", `setup/sides/${id(project)}/remove`),
   /** Removes a side whenever the person asks: what is filed under it moves to Personal or ends with it, as one change with Undo. */
@@ -203,8 +247,20 @@ export const api = {
     call<S["BusinessState"]>("POST", `setup/sides/${id(project)}/restore`, body),
 
   watchSources: () => call<S["WatchSourceView"][]>("GET", "watch"),
+  /** Every source's account standing and nothing else, from one grouped read: what Today needs to tell which accounts are not being read. */
+  accountHealth: () => call<S["AccountHealthSource"][]>("GET", "watch/account-health"),
   /** The go for a newly added source's intake: every item held for it starts. */
   intakeGo: (source: string) => call<S["IntakeStarted"]>("POST", `watch/${id(source)}/intake/go`),
+  /** Use the copy a source serves now from now on, when it is older than the newest one it served (a recorded op, with Undo). */
+  acceptCopy: (source: string) => call<S["Applied"]>("POST", `watch/${id(source)}/accept-copy`),
+  /** "They were removed": the removals a folder read held back are handed in. */
+  confirmRemovals: (source: string) => call<S["RemovalAnswer"]>("POST", `watch/${id(source)}/removals/confirm`),
+  /** "Wait for them to come back": the hold stays and Today says no more about it. */
+  pickSide: (request: string, side: string | null) => call<S["Applied"]>("POST", `requests/${id(request)}/pick-side`, { side }),
+  createDraft: (action: string, seen: string) => call<S["Applied"]>("POST", `actions/${id(action)}/create-draft`, { seen }),
+  declineDraft: (action: string) => call<S["Applied"]>("POST", `actions/${id(action)}/decline-draft`),
+  personFactsSide: (person: string, side: string) => call<S["Applied"]>("POST", `people/${id(person)}/facts-side`, { side }),
+  waitForFiles: (source: string) => call<S["RemovalAnswer"]>("POST", `watch/${id(source)}/removals/wait`),
   continueOlderRead: (source: string) => call<S["LookBackView"]>("POST", `watch/${id(source)}/older-read/continue`),
   /** What looking further back would take in and cost, before anything is read. */
   lookBackPreview: (source: string, days: number) =>
@@ -213,21 +269,24 @@ export const api = {
   /** The reaches a first sign-in offers for reading mail in full, each with its count and cost; nothing is chosen. */
   fullRead: (source: string) => call<S["FullReadView"]>("GET", `watch/${id(source)}/full-read`),
   /** The answer: a reach in days (read through the look further back, held for the go), or 0 for "not now". */
-  answerFullRead: (source: string, days: number) => call<S["LookBackView"]>("POST", `watch/${id(source)}/full-read`, { days }),
+  answerFullRead: (source: string, days: number, fromNow = false) => call<S["LookBackView"]>("POST", `watch/${id(source)}/full-read`, fromNow ? { days, from_now: true } : { days }),
   watchKinds: () => call<S["WatchKindView"][]>("GET", "watch/kinds"),
   mailServices: () => call<S["MailServiceView"][]>("GET", "watch/mail-services"),
   watchAuthors: () => call<S["WatchAuthorOption"][]>("GET", "watch/authors"),
   addSource: (body: S["WatchSourceIn"]) => call<S["SettingsSaved"]>("POST", "watch/sources", body),
   changeSource: (src: string, body: S["WatchSourceChange"]) =>
     call<S["SettingsSaved"]>("POST", `watch/sources/${id(src)}`, body),
-  removeSource: (src: string, fingerprint: string) =>
-    call<S["SettingsSaved"]>("POST", `watch/sources/${id(src)}/remove`, { fingerprint } satisfies S["FingerprintIn"]),
+  removeSource: (src: string, fingerprint: string, deleteSignIn?: boolean) =>
+    call<S["SettingsSaved"]>("POST", `watch/sources/${id(src)}/remove`, {
+      fingerprint,
+      ...(deleteSignIn ? { delete_sign_in: true } : {}),
+    } satisfies Partial<S["RemoveIn"]>),
   /** The folders of a mailbox source, and which one its server marks as sent mail. */
   watchFolders: (src: string) => call<S["MailFoldersView"]>("GET", `watch/${id(src)}/folders`),
   addSentFolder: (src: string, body: S["SentFolderIn"]) => call<S["SettingsSaved"]>("POST", `watch/${id(src)}/sent-folder`, body),
-  /** Dismisses, for good, Today's line about a mailbox that reads no sent folder. */
-  dismissSentFolder: (src: string) => call<S["Ok"]>("POST", `watch/${id(src)}/sent-folder/dismiss`),
-  dismissSentFolderUndo: (src: string) => call<S["Ok"]>("POST", `watch/${id(src)}/sent-folder/dismiss/undo`),
+  /** Dismisses, for good, Today's line about the mailboxes that read no sent folder, all in one call. */
+  dismissSentFolder: (sources: string[]) => call<S["Ok"]>("POST", "watch/sent-folder/dismiss", { sources } satisfies S["SentFolderDismissIn"]),
+  dismissSentFolderUndo: (sources: string[]) => call<S["Ok"]>("POST", "watch/sent-folder/dismiss/undo", { sources } satisfies S["SentFolderDismissIn"]),
   /** The person's yes to renaming a folder made under the earlier name (`backups` or `workspace`). */
   renameFolder: (which: string, fingerprint: string) =>
     call<S["FolderRenamed"]>("POST", `folder-offers/${id(which)}/rename`, { fingerprint } satisfies S["FolderRenameIn"]),
@@ -267,7 +326,24 @@ export const api = {
   looked: (screen: S["LookedAt"]["screen"]) => call<S["Ok"]>("POST", "waiting/looked", { screen } satisfies S["LookedAt"]),
   /** One mail item whole, from the copy kept on this computer. */
   handledMessage: (snapshot: string) => call<S["HandledMessage"]>("GET", `handled/${id(snapshot)}/message`),
-  handledCounts: () => call<S["HandledCountsToday"]>("GET", "handled/counts"),
+  /** Work taken care of: the results under their day, newest first, narrowed by `q` and a side, with the items not read yet. */
+  handledWorkList: (q: string, side: string | null = null) => {
+    const query = new URLSearchParams({ q });
+    if (side) query.set("side", side);
+    return call<S["HandledWorkView"]>("GET", `handled/work?${query.toString()}`);
+  },
+  /** One result opened: reads only. */
+  handledWorkDetail: (request: string) => call<S["HandledWorkDetail"]>("GET", `handled/work/${id(request)}`),
+  /** Ask the assistant to reconsider a result: one rerun, named in the answer; asking again names the same one. */
+  handledReconsider: (request: string) => call<S["HandledReconsidered"]>("POST", `handled/work/${id(request)}/reconsider`),
+  /** Takes the rerun back while it has not started. */
+  handledReconsiderUndo: (rerun: string) => call<S["Ok"]>("POST", `handled/work/${id(rerun)}/reconsider/undo`),
+  /** The batches that need no decision, which Handled lists, in the shape of Today's lines. */
+  handledBatches: (side: string | null = null) => call<S["QueueLineView"][]>("GET", side ? `handled/batches?${new URLSearchParams({ side }).toString()}` : "handled/batches"),
+  /** Dismiss on a batch in Handled: what was applied is let go unlooked-at; Undo is `unconfirmBatch`. */
+  dismissRoutineBatch: (changesets: string[]) => call<S["BatchConfirmed"]>("POST", "changesets/dismiss", { changesets, routine: true } satisfies S["BatchConfirmIn"]),
+  handledCounts: (side: string | null = null) =>
+    call<S["HandledCountsToday"]>("GET", side ? `handled/counts?${new URLSearchParams({ side }).toString()}` : "handled/counts"),
   closerLookUndo: (req: string) => call<S["Created"]>("POST", `requests/${id(req)}/closer-look/undo`),
   /** What can be said about a watched file (the saved copy `record` came from it): the files it can be linked to. */
   versions: (record: string) => call<S["VersionsView"]>("GET", `versions/${id(record)}`),
@@ -311,18 +387,57 @@ export const api = {
     call<S["SetAsideDone"]>("POST", `set-aside/${id(item)}/put-back`, { read_version: readVersion }),
   sortingRule: (body: S["SortingRuleIn"]) => call<S["SettingsSaved"]>("POST", "watch/sorting", body),
 
-  ask: (question: string) => call<S["Created"]>("POST", "ask", { question }),
+  /** Ask the assistant; with a side, the answer draws only on that side's items (the side the person picked on screen). */
+  ask: (question: string, side?: string | null, again?: { ask: string; picked: S["PointedPick"][] }, more?: { thread?: string; openedFrom?: S["RecordRef"] | null }) =>
+    call<S["Created"]>("POST", "ask", {
+      question,
+      ...(side ? { side } : {}),
+      ...(again ? { again: again.ask, picked: again.picked } : {}),
+      ...(more?.thread ? { thread: more.thread } : {}),
+      ...(more?.openedFrom ? { opened_from: more.openedFrom } : {}),
+    }),
+  /** Continue in a conversation: the answered ask becomes the first turn of a conversation on the record it was opened from, or a
+   * thread kept in Ask. Starts no AI work. */
+  continueAsk: (ask: string) => call<S["ContinuedView"]>("POST", `asks/${id(ask)}/continue`),
+  /** What is shown before something is sent: the side, the account, where its data goes and the price state. Calls no AI. */
+  disclosure: (kind: S["DisclosureView"]["kind"], over: { task?: string | null; side?: string | null; record?: S["RecordRef"] | null; project?: string | null; level?: string | null; words?: string } = {}) => {
+    const q = new URLSearchParams({ kind });
+    if (over.task) q.set("task", over.task);
+    if (over.side) q.set("side", over.side);
+    if (over.record) {
+      q.set("record_kind", over.record.kind);
+      q.set("record_id", over.record.id);
+    }
+    if (over.project) q.set("project", over.project);
+    if (over.level) q.set("level", over.level);
+    if (over.words?.trim()) q.set("words", over.words);
+    return call<S["DisclosureView"]>("GET", `disclosure?${q.toString()}`);
+  },
   /** Local search: people, projects and open to-dos matching the words; free, no AI call. */
   search: (q: string) => call<S["SearchResults"]>("GET", `search?q=${encodeURIComponent(q)}`),
   asks: () => call<S["AskView"][]>("GET", "asks"),
   /** The conversation kept on a record, and saying something in it. */
   conversation: (kind: string, record: string) => call<S["ConversationView"]>("GET", `records/${id(kind)}/${id(record)}/conversation`),
-  say: (kind: string, record: string, message: string) => call<S["Created"]>("POST", `records/${id(kind)}/${id(record)}/conversation`, { message }),
+  say: (kind: string, record: string, message: string, more: Partial<Omit<S["ConversationIn"], "message">> = {}) =>
+    call<S["Created"]>("POST", `records/${id(kind)}/${id(record)}/conversation`, { message, ...more }),
+  /** Save one file or picture sent with a message, on the conversation's side; nothing is queued or sent to an account here. */
+  attachToConversation: (kind: string, record: string, file: Blob & { name: string }) =>
+    send<S["AttachedView"]>("POST", `records/${id(kind)}/${id(record)}/conversation/attach?${new URLSearchParams({ name: file.name }).toString()}`, {
+      headers: { "content-type": file.type || "application/octet-stream" },
+      body: file,
+    }),
+  /** The saved inputs a conversation drew on, each with where it came from and its side. */
+  conversationSources: (kind: string, record: string) => call<S["ConversationSourcesView"]>("GET", `records/${id(kind)}/${id(record)}/conversation/sources`),
+  /** The step before private discussion becomes work on a side: the instruction, what may go, what stays out. Makes nothing. */
+  workStep: (kind: string, record: string, side: string) =>
+    call<S["ScopedStepView"]>("GET", `records/${id(kind)}/${id(record)}/conversation/work?${new URLSearchParams({ side }).toString()}`),
+  /** Make the work on one side from the confirmed instruction and the ticked originals; the server checks each again. */
+  makeWork: (kind: string, record: string, body: S["ScopedWorkIn"]) =>
+    call<S["ScopedWorkMade"]>("POST", `records/${id(kind)}/${id(record)}/conversation/work`, body),
   quality: () => call<S["QualityView"]>("GET", "quality"),
   /** How long a screen that looks over the assistant's work was open and in view on one visit. */
   reviewTime: (body: S["ReviewTimeIn"]) => call<S["ReviewTimeSaved"]>("POST", "quality/review-time", body),
   /** The last failures Send feedback may add to a message, already masked by the server. */
-  slowScreenReport: (screen: string) => call<S["SlowScreenReport"]>("GET", `slow-screens/${screen}/report`),
   feedbackProblems: () => call<S["FeedbackProblems"]>("GET", "feedback/problems"),
   alphaMeasures: () => call<S["AlphaNumbers"]>("GET", "alpha-measures"),
   reportFacts: () => call<S["ReportFacts"]>("GET", "report/facts"),
@@ -408,6 +523,8 @@ export const api = {
   reopen: (cs: string) => call<S["Ok"]>("POST", `changesets/${id(cs)}/reopen`),
   /** "All looks good" for a batch on Today: every changeset of it marked reviewed, one signal for each request. */
   confirmBatch: (changesets: string[]) => call<S["BatchConfirmed"]>("POST", "changesets/confirm", { changesets }),
+  /** Lets go of a batch in which every item was refused; Undo is `unconfirmBatch`. */
+  dismissBatch: (changesets: string[]) => call<S["BatchConfirmed"]>("POST", "changesets/dismiss", { changesets }),
   unconfirmBatch: (done: S["BatchConfirmed"]) => call<S["BatchUnconfirmed"]>("POST", "changesets/unconfirm", done),
   /** Move the person's own calendar entry; Undo is the changeset it returns. */
   moveEvent: (event: string, body: S["EventMoveIn"]) => call<S["EventChanged"]>("POST", `events/${id(event)}/move`, body),
@@ -433,8 +550,8 @@ export const api = {
   keepGroup: (cs: string, group: number) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/groups/${group}/keep`),
   dropGroup: (cs: string, group: number) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/groups/${group}/drop`),
   releaseAll: (cs: string) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/release-all`),
-  release: (cs: string, index: number, person?: string) =>
-    call<S["Ok"]>("POST", `changesets/${id(cs)}/ops/${index}/release`, { person: person ?? null }),
+  release: (cs: string, index: number, person?: string, organization?: string) =>
+    call<S["Ok"]>("POST", `changesets/${id(cs)}/ops/${index}/release`, organization ? { person: person ?? null, organization } : { person: person ?? null }),
   /** "Drop it and draft the note": applies the held drop and drafts a note to each person who was told, for the person's yes. */
   releaseWithNote: (cs: string, index: number) => call<S["DropNoteDone"]>("POST", `changesets/${id(cs)}/ops/${index}/release-with-note`),
   newPersonForm: (q: string) => call<S["NewPersonPrefillView"]>("GET", `questions/${id(q)}/new-person`),
@@ -455,8 +572,8 @@ export const api = {
   /** The actions the assistant has in hand, and which of them has a draft waiting for review. */
   handed: () => call<S["HandedActionView"][]>("GET", "actions/handed"),
   /** Put an action on hold, waiting for words, or blocked on the person, action or question `on` names. */
-  putOnHold: (a: string, waiting_for: string, on?: string | null) =>
-    call<S["HoldChanged"]>("POST", `actions/${id(a)}/hold`, on ? { waiting_for, on } : { waiting_for }),
+  putOnHold: (a: string, waiting_for: string, on?: string | null, until?: string | null) =>
+    call<S["HoldChanged"]>("POST", `actions/${id(a)}/hold`, { waiting_for, ...(on ? { on } : {}), ...(until ? { until } : {}) }),
   /** Hold an unsent question for a meeting, a series or a day; null sends it now. */
   holdQuestion: (q: string, held_for: S["HeldForIn"] | null) =>
     call<S["HeldChanged"]>("POST", `questions/${id(q)}/held-for`, { held_for }),
@@ -476,8 +593,13 @@ export const api = {
     call<S["RequestChanged"]>("POST", `requests/${id(req)}/dismiss`, { read_version: readVersion }),
   undismiss: (req: string, readVersion: number) =>
     call<S["RequestChanged"]>("POST", `requests/${id(req)}/undismiss`, { read_version: readVersion }),
-  markSent: (person: string, text: string | null, held?: S["HeldItems"] | null) =>
-    call<S["SentCounts"]>("POST", `followups/${id(person)}/mark-sent`, { text, held: held ?? null }),
+  markSent: (person: string, text: string | null, held?: S["HeldItems"] | null, reconciled?: boolean, scope?: S["SectionScope"] | null) =>
+    call<S["SentCounts"]>("POST", `followups/${id(person)}/mark-sent`, {
+      text,
+      held: held ?? null,
+      ...(reconciled ? { reconciled: true } : {}),
+      ...(scope ? { scope } : {}),
+    }),
   unmarkSent: (person: string, body: S["Unmark"]) =>
     call<S["Ok"]>("POST", `followups/${id(person)}/unmark-sent`, body),
   nudgeSent: (person: string, body: S["NudgeSent"]) =>
@@ -491,6 +613,10 @@ export const api = {
   theyFinished: (person: string, action: string, note?: string) =>
     call<S["Noted"]>("POST", `followups/${id(person)}/actions/${id(action)}/finished`, note ? { note } : undefined),
   backup: () => call<S["Status"]>("POST", "backup"),
+  /** Says whether a workspace opened at a new place was moved or copied; nothing is copied from it until said. */
+  backupPlace: (answer: "moved" | "copy") => call<S["Ok"]>("POST", `backup/place/${answer}`),
+  /** Takes that answer back until the next copy is made. */
+  backupPlaceUndo: () => call<S["Ok"]>("POST", "backup/place-undo"),
   backups: () => call<S["BackupsView"]>("GET", "backups"),
   /** Makes ready the restore of one copy (an encrypted one with its key); nothing is replaced until the next start. */
   restoreCopy: (body: S["RestoreCopyIn"]) => call<S["RestoreStaged"]>("POST", "backups/restore", body),
@@ -591,6 +717,18 @@ export const api = {
   unreleaseOp: (cs: string, index: number) => call<S["UndoReport"]>("POST", `changesets/${id(cs)}/ops/${index}/unrelease`),
   undeclineOp: (cs: string, index: number) => call<S["Ok"]>("POST", `changesets/${id(cs)}/ops/${index}/undecline`),
   addPerson: (body: S["PersonIn"]) => call<S["Created"]>("POST", "people", body),
+  /** A side's people, each as that side sees them, and the saved people not on it (design 6.34). */
+  sidePeople: (side: string) => call<S["SidePeople"]>("GET", `sides/${id(side)}/people`),
+  /** The holidays of the workspace's calendar as one side keeps them (design 5.1). */
+  sideHolidays: (side: string) => call<S["SideHolidays"]>("GET", `sides/${id(side)}/holidays`),
+  /** Take a holiday off, work it, or follow the calendar again (observed null) on one work side. */
+  setSideHoliday: (side: string, name: string, body: S["SideHolidayIn"]) => call<S["Applied"]>("POST", `sides/${id(side)}/holidays/${encodeURIComponent(name)}`, body),
+  /** Every side a person is on, each with that side's own roles and facts, for their own page. */
+  personMemberships: (person: string) => call<S["PersonMemberships"]>("GET", `people/${id(person)}/memberships`),
+  addToSide: (side: string, body: S["MembershipJoinIn"]) => call<S["Applied"]>("POST", `sides/${id(side)}/people`, body),
+  /** Changes what a person is on one side: only the fields sent change. */
+  editMembership: (side: string, person: string, body: S["MembershipFields"]) => call<S["Applied"]>("POST", `sides/${id(side)}/people/${id(person)}`, body),
+  removeFromSide: (side: string, person: string) => call<S["Applied"]>("POST", `sides/${id(side)}/people/${id(person)}/remove`),
   editPerson: (p: string, body: S["PersonPatch"]) => call<S["Ok"]>("POST", `people/${id(p)}`, body),
   addSetupPerson: (body: S["SetupPersonIn"]) => call<S["Created"]>("POST", "setup/people-add", body),
   peopleSuggestions: () => call<S["PeopleSuggestionsView"]>("GET", "setup/people-suggestions"),
@@ -693,6 +831,10 @@ export const api = {
   confirmGuests: (entry: string) => call<S["GuestsDone"]>("POST", `events/${id(entry)}/guests/confirm`),
   /** Say the people proposed for an entry aren't the ones on it: that set isn't proposed again. Undo is `undoNotNowSuggestion`. */
   notTheseGuests: (entry: string) => call<S["NotNowDone"]>("POST", `events/${id(entry)}/guests/not-them`),
+  /** Say an entry made from an input is the same appointment as the calendar event it was asked about (one entry, with Undo). */
+  sameEntry: (entry: string) => call<S["GuestsDone"]>("POST", `events/${id(entry)}/same`),
+  /** Say they are different: both stay and may clash. Undo is `undoNotNowSuggestion`. */
+  notSameEntry: (entry: string) => call<S["NotNowDone"]>("POST", `events/${id(entry)}/not-same`),
   /** Keep a kind of suggestion for the morning brief (`quiet`) or stop offering it (`stop`), as the person's own yes; `show` is its undo. */
   chooseAttention: (kind: string, how: "quiet" | "stop" | "show") => call<S["AttentionChosen"]>("POST", `attention/${id(kind)}/${how}`),
   /** Keep showing a kind of suggestion: the question about it isn't raised again for a while. Undo is `undoNotNowSuggestion`. */
@@ -700,7 +842,11 @@ export const api = {
   todayLearning: () => call<S["LearningNoticeView"]>("GET", "today/learning"),
   thisWeek: () => call<S["ThisWeekView"]>("GET", "today/week"),
   /** The form of the brief that is due now, or the one named: the morning brief, the evening wrap-up or the Monday briefing. */
-  brief: (form?: string) => call<S["BriefView"]>("GET", form ? `brief?form=${id(form)}` : "brief"),
+  /** The brief: the form due now or the one named, for every side or, with `side`, for that side alone. */
+  brief: (form?: string, side?: string) => {
+    const query = [form ? `form=${id(form)}` : "", side ? `side=${id(side)}` : ""].filter(Boolean).join("&");
+    return call<S["BriefView"]>("GET", query ? `brief?${query}` : "brief");
+  },
   /** Confirm the goals for this week as the person's own; the answer holds what they replaced, which is Undo. */
   /** Dismiss the offer of this week's briefing, or take that back. */
   briefSeen: () => call<S["Ok"]>("POST", "brief/seen"),
@@ -732,11 +878,13 @@ export const api = {
   /** What the records say about one person, each part with the words or record it rests on. */
   personMemory: (person: string) => call<S["PersonMemoryView"]>("GET", `people/${id(person)}/memory`),
   arrived: () => call<S["InboxView"]>("GET", "today/arrived"),
+  acquisition: () => call<S["AcquisitionView"]>("GET", "today/acquisition"),
   checkArrived: () => call<S["InboxCheckView"]>("POST", "today/arrived/check"),
   taskKinds: (kind?: string, record?: string) =>
     call<S["TaskKindView"][]>("GET", kind && record ? `task-kinds?kind=${id(kind)}&id=${id(record)}` : "task-kinds"),
-  startTask: (name: string, about: S["RecordReference"] | null) =>
-    call<S["TaskStarted"]>("POST", `task-kinds/${named(name)}/start`, { about, note: "" }),
+  /** Start a kind of AI work; one that needs the person's note is started with it. */
+  startTask: (name: string, about: S["RecordReference"] | null, note = "") =>
+    call<S["TaskStarted"]>("POST", `task-kinds/${named(name)}/start`, { about, note }),
 
   /** The screens plugins add; with a project, only those its add-on shows on that project. */
   panels: (project?: string) => call<S["PanelView"][]>("GET", `panels${project ? `?project=${id(project)}` : ""}`),
@@ -775,6 +923,9 @@ export const api = {
   capacity: () => call<S["CapacityView"]>("GET", "capacity"),
   /** "Not now" on a suggestion line: it stays off until something about it changes. */
   notNowSuggestion: (key: string) => call<S["NotNowDone"]>("POST", "suggestions/not-now", { key }),
+  /** Put off the chase of a sent question or a told to-do until a later day; Undo is `undoNotNowSuggestion` with the signal. */
+  deferQuestion: (qid: string, until: string) => call<S["SnoozeDone"]>("POST", `questions/${id(qid)}/defer`, { until }),
+  deferAction: (action: string, until: string) => call<S["SnoozeDone"]>("POST", `actions/${id(action)}/defer`, { until }),
   snoozeQuietPromise: (action: string, until: string) => call<S["SnoozeDone"]>("POST", `quiet-promises/${id(action)}/snooze`, { until }),
   quietFollowUp: (action: string) => call<S["QuietFollowUpView"]>("GET", `quiet-promises/${id(action)}/follow-up`),
   undoNotNowSuggestion: (signal: string) => call<S["Ok"]>("POST", `suggestions/not-now/${id(signal)}/undo`),
@@ -901,6 +1052,12 @@ export const api = {
       .join("&");
     return call<S["SignInStarted"]>("POST", `sign-ins/${named(name)}/start${query ? `?${query}` : ""}`);
   },
+  /** Acting was turned off for an account (its id as `watch.acting` names it): the service is asked to drop the wider access and the sign-in starts again for reading only. */
+  stopActing: (name: string, account: string, awayFromApp = false) =>
+    call<S["SignInStopActing"]>(
+      "POST",
+      `sign-ins/${named(name)}/stop-acting?account=${encodeURIComponent(account)}${awayFromApp ? "&away_from_app=true" : ""}`,
+    ),
   /** Signs out of a service: one account by its key, or every account when none is named. */
   signOut: (name: string, account?: string) =>
     call<S["Ok"]>("DELETE", `sign-ins/${named(name)}${account ? `?account=${id(account)}` : ""}`),
@@ -935,11 +1092,15 @@ export const api = {
     const asked = [path ? `path=${id(path)}` : "", files && files.length > 0 ? `files=${id(files.join(","))}` : ""].filter(Boolean);
     return call<S["FolderListView"]>("GET", `setup/folders${asked.length > 0 ? `?${asked.join("&")}` : ""}`);
   },
-  saveBackupFolder: (body: S["BackupFolderAdd"]) => call<S["SettingsSaved"]>("POST", "setup/backup-folder", body),
+  saveBackupFolder: (body: S["BackupFolderAdd"]) => call<S["BackupFolderSaved"]>("POST", "setup/backup-folder", body),
+  /** The person has the backup key the folder's choice made: the first copy is made now, locked. */
+  backupFirst: () => call<S["FirstBackupStarted"]>("POST", "setup/backup-first"),
+  backupKeyShow: () => call<S["BackupKeyMade"]>("POST", "setup/backup-key/show"),
+  backupKeyReplace: (body: { fingerprint: string }) => call<S["BackupFolderSaved"]>("POST", "setup/backup-key/replace", body),
   removeBackupFolder: (body: S["BackupFolderRemove"]) => call<S["SettingsSaved"]>("DELETE", "setup/backup-folder", body),
   makeFolder: (body: S["FolderMake"]) => call<S["FolderMade"]>("POST", "setup/folders/new", body),
   cloudFolders: () => call<S["CloudFoldersView"]>("GET", "setup/backup-folders"),
-  backupToCloudFolder: (body: S["CloudFolderChoice"]) => call<S["SettingsSaved"]>("POST", "setup/backup-folder/cloud", body),
+  backupToCloudFolder: (body: S["CloudFolderChoice"]) => call<S["BackupFolderSaved"]>("POST", "setup/backup-folder/cloud", body),
   endpoints: () => call<S["EndpointView"][]>("GET", "ai/endpoints"),
   /** The same list, after looking again for the installed apps (the look made at the start is otherwise used). */
   endpointsRechecked: () => call<S["EndpointView"][]>("GET", "ai/endpoints?recheck=true"),
@@ -995,11 +1156,12 @@ export const api = {
     call<S["SettingsSaved"]>("POST", `ai/accounts/${id(name)}/allow-work`, { fingerprint } satisfies S["FingerprintIn"]),
   keepIdentity: (name: string) => call<S["Ok"]>("POST", `ai/accounts/${id(name)}/identity/keep`),
   /** Removes an account; `takeOver` names the backup that does its work in its place. */
-  removeAccount: (name: string, fingerprint: string, takeOver?: string) =>
+  removeAccount: (name: string, fingerprint: string, takeOver?: string, deleteSignIn?: boolean) =>
     call<S["SettingsSaved"]>("POST", `ai/accounts/${id(name)}/remove`, {
       fingerprint,
       ...(takeOver ? { take_over: takeOver } : {}),
-    } satisfies S["AiAccountRemove"]),
+      ...(deleteSignIn ? { delete_sign_in: true } : {}),
+    } satisfies Partial<S["AiAccountRemove"]>),
   /** What measuring an account (or one of its models) would cost; nothing is run. */
   measureEstimate: (name: string, model?: string) =>
     call<S["AiMeasureEstimate"]>("POST", `ai/skills/${id(name)}/estimate`, model ? ({ model, confirmed: false } satisfies S["AiMeasureIn"]) : undefined),

@@ -4,12 +4,14 @@ asked for; a row's actions use the routes the other screens use (`POST /api/acti
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
 
 from api.schemas import (
+    AcquisitionView,
     AgendaItemView,
     ComingView,
     ConnectedEventView,
@@ -33,12 +35,14 @@ from api.schemas import (
     WeekDueView,
     WeekWaitingView,
 )
-from engine import day_clashes, days_off, sides
+from api.scoped import read_scoped
+from engine import acquisition, day_clashes, days_off, sides
 from engine import schedule as schedule_module
 from engine import timeline as timeline_module
 from engine.config import Config
 from engine.config.schema import WEEKDAYS
 from engine.names import People, render_owner
+from engine.route_words import said
 from engine.storage import Store
 from engine.this_week import this_week
 from engine.today import zone
@@ -82,7 +86,7 @@ def _entry_view(entry: schedule_module.Entry) -> ScheduleEntryView:
 
 
 def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def owners_of(people: People, data: dict[str, Any]) -> list[OwnerNameView]:
         return [
@@ -104,8 +108,15 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """Whether a read of older mail is under way, and how far along it is, for the notice above Today's lines."""
         from engine import learning_notice
 
-        found = learning_notice.standing(store.read())
-        return LearningNoticeView(active=found.active, read=found.read, of=found.of)
+        now = worker.now()
+        found = learning_notice.from_snapshot(acquisition.current(store, cfg, now), cfg, now)
+        return LearningNoticeView(**vars(found))
+
+    @r.get("/today/acquisition")
+    def today_acquisition() -> AcquisitionView:
+        """How far the reading of the person's sources has got, in messages: the one snapshot the header, the notice
+        above Today and Came in all read. Older mail (history) is kept apart from mail arriving from now on."""
+        return AcquisitionView.model_validate(asdict(acquisition.current(store, cfg, worker.now())))
 
     @r.get("/today/priorities")
     def priorities() -> TopPrioritiesView:
@@ -226,7 +237,7 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         try:
             found = schedule_module.schedule(store, cfg, now, start, days)
         except (OverflowError, ValueError):
-            raise HTTPException(status_code=422, detail="that day is out of range") from None
+            raise HTTPException(status_code=422, detail=said("routes.that_day_is_out_of_range")) from None
         return ScheduleView(
             today=now.astimezone(zone(cfg)).date(),
             first=found[0].date,
@@ -275,12 +286,12 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         to-dos and promises with a day, its target day and its dated facts, and the days people don't work. Read
         only."""
         if range_name is not None and range_name not in timeline_module.RANGES:
-            raise HTTPException(status_code=422, detail="that isn't a range")
+            raise HTTPException(status_code=422, detail=said("routes.that_isnt_a_range"))
         now = worker.now()
         try:
             found = timeline_module.timeline(store, cfg, now, start, range_name)
         except (OverflowError, ValueError):
-            raise HTTPException(status_code=422, detail="that day is out of range") from None
+            raise HTTPException(status_code=422, detail=said("routes.that_day_is_out_of_range")) from None
         people = People(store, cfg)
 
         def owners(raw: list[dict[str, Any]]) -> list[OwnerNameView]:
@@ -343,7 +354,7 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         coming and where to open it. Nothing is read from the service."""
         found = schedule_module.connected_event(store, cfg, snapshot, start)
         if found is None:
-            raise HTTPException(status_code=404, detail="That event isn't on a connected calendar any more.")
+            raise HTTPException(status_code=404, detail=said("routes.that_event_isnt_on_a_connected_calendar"))
         return ConnectedEventView(
             **{k: v for k, v in vars(found).items() if k not in ("organizer", "attendees")},
             organizer=ConnectedPersonView(**vars(found.organizer)) if found.organizer else None,

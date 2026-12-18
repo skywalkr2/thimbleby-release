@@ -13,7 +13,6 @@ import { copyPlain } from "../lib/copy";
 import { day, whenText as when } from "../lib/dates";
 import { usePrice, useSmallMoney } from "../lib/money";
 import {
-  SAFE_ID,
   addsLines,
   costText,
   groupByFile,
@@ -47,6 +46,7 @@ import { Row } from "../ui/Row";
 import { StateMark, needsYou, type StateTone } from "../ui/StateMark";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
+import { useInstallSheet } from "./AddonPermissions";
 import { ConfirmRemove } from "./ConfirmRemove";
 type Pack = S["PackView"];
 type Feed = S["PackFeedView"];
@@ -417,6 +417,7 @@ function PackRow(props: {
     props.onInstalled,
   );
   const problem = change.problem || power.problem;
+  const installSheet = useInstallSheet([pack], () => void change.install());
   const [confirming, setConfirming] = useState(false);
   // In a group, the file is installed from the group's row; this row offers it only once the others are installed.
   const offerInstall = !props.group || props.group.anyInstalled;
@@ -458,7 +459,10 @@ function PackRow(props: {
               data-key="primary"
               disabled={change.busy !== null}
               aria-label={t("addons.install_named", { name: pack.name })}
-              onClick={() => void change.install()}
+              onClick={(e) => {
+                const button = e.currentTarget;
+                installSheet.ask(() => button);
+              }}
             >
               {t(change.busy === "install" ? "addons.installing" : "addons.install")}
             </Button>
@@ -478,6 +482,7 @@ function PackRow(props: {
           )}
           <RowMenu label={pack.name} actions={actions} /></>}>
 {pack.summary && <p className="pack-summary">{pack.summary}</p>}
+{installSheet.sheet}
 {installed && props.restartNeeded && !change.note && (
             <p className="hint" id={`${base}-state`}>
               {t("addons.state.restart_version", { version: pack.installed_version ?? "" })}
@@ -592,6 +597,7 @@ function PackGroup(props: {
     undefined,
     () => slots.forEach((slot) => props.onKeep(slot.pack.id)),
   );
+  const installSheet = useInstallSheet(slots.map((s) => s.pack), () => void change.install());
   const amount = (value: number, currency: string) => price(value, currency);
   const pack = first.pack;
   const facts = [
@@ -606,7 +612,10 @@ function PackGroup(props: {
               data-key="primary"
               disabled={change.busy !== null}
               aria-label={t("addons.install_named", { name: names.join(", ") })}
-              onClick={() => void change.install()}
+              onClick={(e) => {
+                const button = e.currentTarget;
+                installSheet.ask(() => button);
+              }}
             >
               {t(change.busy === "install" ? "addons.installing" : "addons.install")}
             </Button>
@@ -621,6 +630,7 @@ function PackGroup(props: {
               {t("addons.get")}
             </Button>
           )}</>}>
+{installSheet.sheet}
 <p className="hint">{t("addons.group.one_file", { n: slots.length })}</p>
 <p className="what" id={`${base}-includes`}>
             {t("addons.group.includes", { names: names.join(", ") })}
@@ -657,12 +667,11 @@ function PackGroup(props: {
   );
 }
 
-/** How to get a pack: the publisher's install text as something to copy, and how to try it on made-up data first. */
+/** How to get a pack: the publisher's install text as something to copy. */
 function GetIt(props: { pack: Pack; onClose: () => void }) {
   const { t } = useWords();
   const { pack } = props;
   const titleId = useId();
-  const demo = pack.demo && SAFE_ID.test(pack.id) ? t("addons.demo_command", { id: pack.id }) : null;
   return (
     <ModalPanel titleId={titleId} onClose={props.onClose}>
       <Heading slot="title" id={titleId}>
@@ -672,13 +681,6 @@ function GetIt(props: { pack: Pack; onClose: () => void }) {
         <p>{pack.install ? t("addons.install_intro") : t("addons.install_none")}</p>
         {pack.install && <CopyLine text={pack.install} label={t("addons.copy_install")} />}
         {pack.install && <p className="hint">{t("addons.install_check")}</p>}
-        {demo && (
-          <details className="more-options">
-            <summary>{t("addons.for_developers")}</summary>
-            <p>{t("addons.demo_intro")}</p>
-            <CopyLine text={demo} label={t("addons.copy_demo")} />
-          </details>
-        )}
       </div>
       <DialogFooter>
         <Button variant="primary" onClick={props.onClose}>

@@ -7,7 +7,7 @@ import { fakeApi, renderApp } from "../test-utils";
 import { ApiError, answeredWrites } from "./api";
 import { clearIfUnchanged } from "./clear-if-unchanged";
 import { vi } from "vitest";
-import { ActScope, NO_RECORD_ACTS, useAct } from "./act";
+import { ActScope, NO_RECORD_ACTS, PUT_OFF_WRITES, useAct } from "./act";
 import { invalidateFor, noteOwnRefresh } from "./live";
 import { broadRefreshes, positionAnsweredSince, runWrite } from "./write";
 
@@ -453,3 +453,38 @@ for (const family of Object.keys(NO_RECORD_ACTS) as Array<keyof typeof NO_RECORD
     await waitFor(() => expect(view.client.isFetching()).toBe(0));
   });
 }
+
+// A put-off's write names only a signal, and the stream names Follow-ups and the people views for it alone, so the write
+// itself reads them again: with the stream silent, the put-off and its Undo each refresh both.
+test("putting something off and its Undo each read Follow-ups and the people views again with no news from the stream", async () => {
+  const user = userEvent.setup();
+  const fetches: Record<string, number> = {};
+  const signalWrite = () => {
+    answeredWrites.seq += 1;
+    answeredWrites.entries.push({ seq: answeredWrites.seq, kinds: ["signal"], position: 2000 + answeredWrites.seq });
+    return Promise.resolve({ signal: "SG-1" });
+  };
+  function PutOff() {
+    const act = useAct();
+    return (
+      <button type="button" onClick={() => void act(signalWrite, () => ({ message: "Put off.", undo: signalWrite }), undefined, PUT_OFF_WRITES)}>
+        Put off
+      </button>
+    );
+  }
+  const view = renderApp(
+    <>
+      <Reader family="followups" fetches={fetches} />
+      <Reader family="people" fetches={fetches} />
+      <PutOff />
+    </>,
+  );
+  await waitFor(() => expect([fetches.followups, fetches.people]).toEqual([1, 1]));
+  await user.click(screen.getByRole("button", { name: "Put off" }));
+  await waitFor(() => expect([fetches.followups, fetches.people]).toEqual([2, 2]));
+  const toasts = screen.getByRole("region", { name: "Notifications" });
+  await within(toasts).findByText("Put off.");
+  await user.click(within(toasts).getByRole("button", { name: /undo/i }));
+  await waitFor(() => expect([fetches.followups, fetches.people]).toEqual([3, 3]));
+  await waitFor(() => expect(view.client.isFetching()).toBe(0));
+});

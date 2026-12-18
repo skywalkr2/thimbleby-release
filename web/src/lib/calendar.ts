@@ -292,17 +292,17 @@ export function clashesOf<T extends { group: string }>(pairs: readonly T[]): T[]
 
 type Say = (key: string, n: number, values?: Record<string, string | number>) => string;
 
-/** The one phrase for clashes in a heading, on every screen that counts them: "1 clash: 4 meetings overlap", and with several "2 clashes:
- * 7 meetings overlap · the first on Wed" (`firstDay` is that day, short). A clash is one group of meetings that share time, counted once
+/** The one phrase for clashes in a heading, on every screen that counts them: "1 clash: 4 things overlap", and with several "2 clashes:
+ * 7 things overlap · the first on Wed" (`firstDay` is that day, short). A clash is one group of meetings that share time, counted once
  * whichever screen says it. `overlapping` is false when the meetings clash only for want of travel time between them. */
 export function clashPhrase(tn: Say, clashes: number, meetings: number, overlapping = true, firstDay = ""): string {
   const key = overlapping ? "clash.phrase" : "clash.phrase_close";
-  return tn(clashes === 1 || !firstDay ? key : `${key}_first`, clashes, { meetings: tn("schedule.meetings", meetings), day: firstDay });
+  return tn(clashes === 1 || !firstDay ? key : `${key}_first`, clashes, { meetings: tn("schedule.things", meetings), day: firstDay });
 }
 
-/** One clash on its own line: "4 meetings overlap · Wed 4:11 PM", or for travel "Not enough time to get there · 30 min short". */
+/** One clash on its own line: "4 things overlap · Wed 4:11 PM", or for travel "Not enough time to get there · 30 min short". */
 export function clashEach(t: (key: string, values?: Record<string, string | number>) => string, tn: Say, meetings: number, when: string, shortBy = 0): string {
-  return shortBy > 0 ? t("clash.each_close", { n: shortBy }) : t("clash.each", { meetings: tn("schedule.meetings", meetings), when });
+  return shortBy > 0 ? t("clash.each_close", { n: shortBy }) : t("clash.each", { meetings: tn("schedule.things", meetings), when });
 }
 
 const ADDRESS = /([^\s@,]+)@([^\s@,]+\.[^\s@,]+)/;

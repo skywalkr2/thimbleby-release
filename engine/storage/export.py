@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +29,25 @@ TEXTS_DIR = "texts"
 SEQUENCES_FILE = "_sequences.json"
 _IMPORT = WriteContext(actor="import", trust="trusted", op="import")
 
+#: One lock for the whole `data/` export, whoever starts it (the schedule, a set-aside, the command line), so two
+#: overlapping exports never leave a mix of the two views.
+export_lock = threading.RLock()
+
+#: How long one git call of the export may take when the caller names no setting.
+GIT_TIMEOUT_SECONDS = 60
+
 
 def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
 
 
 def export_data(store: Store, data_dir: Path) -> list[Path]:
-    """Write the readable export. Returns the files written."""
+    """Write the readable export. Returns the files written. One export runs at a time."""
+    with export_lock:
+        return _export_data(store, data_dir)
+
+
+def _export_data(store: Store, data_dir: Path) -> list[Path]:
     data_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     view = store.read()
@@ -60,8 +73,10 @@ def export_data(store: Store, data_dir: Path) -> list[Path]:
     return written
 
 
-def import_data(store: Store, data_dir: Path) -> int:
-    """Load an export (or a fixture folder) into an empty store. Returns the number of records loaded."""
+def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = False) -> int:
+    """Load an export (or a fixture folder) into an empty store. Returns the number of records loaded. Records of a kind
+    no loaded plugin defines refuse the import, unless `leave_out_unloaded`, which leaves them out: only for a
+    throwaway copy made to run an evaluation case, never for a person's data."""
     view = store.read()
     if view.kinds() or view.sequences():
         raise StoreError("import needs an empty database; this one already has records")
@@ -76,7 +91,7 @@ def import_data(store: Store, data_dir: Path) -> int:
         and p.relative_to(data_dir).parts[0] != TEXTS_DIR
         and p.relative_to(data_dir).as_posix()[:-5] not in known
     ]
-    if unknown:
+    if unknown and not leave_out_unloaded:
         raise StoreError("enable the record plugins before importing: " + ", ".join(unknown))
     with store.transaction(notify=False) as tx:
         for kind in sorted(known, key=_kind_order):
@@ -132,20 +147,22 @@ def _import_texts(store: Store, folder: Path) -> None:
             raise StoreError(f"{TEXTS_DIR}/{path.name} doesn't match its name; it was changed after the export")
 
 
-def commit_export(workspace_root: Path, message: str) -> bool:
+def commit_export(workspace_root: Path, message: str, *, timeout: float = GIT_TIMEOUT_SECONDS) -> bool:
     """Commit config and the export to the workspace's git repository. Returns False when there was nothing to commit
-    or the workspace isn't a git repository."""
+    or the workspace isn't a git repository. Each git call is stopped after `timeout` seconds
+    (`subprocess.TimeoutExpired`)."""
     if not (workspace_root / ".git").exists():
         return False
     git = ["git", "-C", str(workspace_root), "-c", "user.name=Thimbleby", "-c", "user.email=thimbleby@localhost"]
     paths = [name for name in ("config", "data", "plugin-data") if (workspace_root / name).exists()]
     if not paths:
         return False
-    subprocess.run([*git, "add", "-A", "--", *paths], check=True, capture_output=True)
-    staged = subprocess.run([*git, "diff", "--cached", "--quiet"], capture_output=True)
-    if staged.returncode == 0:
-        return False
-    subprocess.run([*git, "commit", "-q", "-m", message], check=True, capture_output=True)
+    with export_lock:
+        subprocess.run([*git, "add", "-A", "--", *paths], check=True, capture_output=True, timeout=timeout)
+        staged = subprocess.run([*git, "diff", "--cached", "--quiet"], capture_output=True, timeout=timeout)
+        if staged.returncode == 0:
+            return False
+        subprocess.run([*git, "commit", "-q", "-m", message], check=True, capture_output=True, timeout=timeout)
     return True
 
 

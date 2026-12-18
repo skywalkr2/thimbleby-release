@@ -8,6 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import TodoAdded, TodoAddIn, TodoDayCheckIn, TodoDayView
+from api.scoped import read_scoped
 from engine import add_todo
 from engine.config import Config
 from engine.storage import Store, StoreError
@@ -15,7 +16,7 @@ from engine.worker import Events, Worker
 
 
 def build_todo_router(cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.post("/todos/day")
     def check_day(body: TodoDayCheckIn) -> TodoDayView:

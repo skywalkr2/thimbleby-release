@@ -1,8 +1,10 @@
 """Which requests What changed lists as rows, and its menu count: results and what needs the person, never work in
-progress and never the assistant's own jobs. One place, so the page and the count agree (design 7.3)."""
+progress, never an attempt a later one retired, never the assistant's own jobs. One place (`hidden`), so the page and
+the counts agree (design 7.3)."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from engine.titles import title_for
@@ -12,9 +14,30 @@ _RESULT_TASKS = frozenset({"follow-on", "guess-fit", "notes"})
 
 
 def in_progress(request: dict[str, Any]) -> bool:
-    """Work the assistant has not finished: it shows in the status, never as a row. Work held up by a cause the person
-    can see and may clear (a paused account, no network, a wait for a level) is a stop, and stays a row."""
-    return not request.get("dismissed") and request["state"] in ("queued", "running") and not request.get("cause")
+    """Work the assistant has not finished: queued or running, whatever it waits for. It shows in the status, and in
+    a line on Today when it needs the person to unblock it, never as a row. Work that waits on the person is
+    `needs_you` or `failed`, and stays a row."""
+    return not request.get("dismissed") and request["state"] in ("queued", "running")
+
+
+def retired(request: dict[str, Any]) -> bool:
+    """An attempt a later attempt at the same request replaced: it is history of the later one, not a row of its own."""
+    return bool(request.get("superseded_by"))
+
+
+def window_start(cfg: Any, now: datetime) -> str:
+    """The first day (yyyy-mm-dd, in the person's day) of the window finished work is listed in
+    (`ui.changes_recent_days`)."""
+    from engine.today import zone
+
+    return (now.astimezone(zone(cfg)).date() - timedelta(days=cfg.ui.changes_recent_days)).isoformat()
+
+
+def outside_window(request: dict[str, Any], since: str | None) -> bool:
+    """Finished work made before the window's first day. Work still open (any state but done) is always inside. The
+    stamp is compared whole with the day, as the store's own `since` read compares it, so the list and the counts
+    agree."""
+    return since is not None and request["state"] == "done" and str(request.get("created_at") or "") < since
 
 
 def needs_the_person(request: dict[str, Any]) -> bool:
@@ -88,11 +111,40 @@ def bookkeeping_op(o: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
     )
 
 
-def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any) -> bool:
-    """Whether What changed leaves the request out (and its menu count with it)."""
+def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any, since: str | None = None) -> bool:
+    """Whether What changed leaves the request out. The list, the menu badge and the count of changes not yet checked
+    all ask this, so they cannot disagree. `since` is the window's first day (`window_start`); none lists any age."""
+    from engine import catch_up, follow_on, guess_fit, source_intake
+
+    if request.get("set_aside") or catch_up.waits_on_go(request) or source_intake.waits_on_go(request):
+        return True  # mail set aside as not work, and learning or intake held for the person's go, are other lines
+    if follow_on.closed_quietly(request) or guess_fit.closed_quietly(request):
+        return True  # a follow-on or a guess check that found nothing to change changed nothing
     return (
         in_progress(request)
+        or retired(request)
+        or outside_window(request, since)
         or own_job(request)
         or without_subject(request, changeset, cfg)
+        or read_nothing(request, changeset)
         or nothing_to_show(request, changeset)
     )
+
+
+def views_of(request: dict[str, Any], changeset: dict[str, Any] | None) -> list[str]:
+    """Which of What changed's views a listed row belongs to, read from the records by the same rules the counts use:
+    `decision` (it stopped or holds something only the person can answer), `unchecked` (it waits for the person's Looks
+    good, `review_batches.waits_for_looks_good`) and `checked` (the person confirmed it). A row can be in more than one
+    (an unchecked change that holds a question); a quietly filed or undone one is in none and shows under All only."""
+    from engine import review_batches
+
+    found: list[str] = []
+    held = changeset is not None and any(o.get("status") == "held" for o in changeset["ops"])
+    if needs_the_person(request) or (held and not request.get("dismissed")):
+        found.append("decision")
+    if changeset is not None:
+        if review_batches.waits_for_looks_good(request, changeset):
+            found.append("unchecked")
+        elif request["state"] in ("review", "done") and review_batches.review_of(changeset) == "checked":
+            found.append("checked")
+    return found

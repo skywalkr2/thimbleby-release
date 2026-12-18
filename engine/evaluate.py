@@ -14,7 +14,8 @@ kinds that are right but optional there, which weigh nothing. An expected op
 may name several kinds (`op: [fact, action.add]`) when the case checks something either of them can hold, and is met by
 any one of them. Wherever an expectation lists words (`text_has`, `topic_has`), a word with `|` is met by any one of its
 alternatives (`complet|finish|done`), each a case-insensitive part of the text. An expected `action.add` may also name
-`reply_has` (words in the drafted reply attached to the action) or `no_reply: true` (the action carries no draft), and,
+`reply_has` (words in the drafted reply attached to the action) or `no_reply: true` (the action carries no draft),
+`offer_to` (the person a draft is offered for on the action) or `no_offer: true` (it offers none), and,
 for a promise (design 6.33), `promised_to` (the people it is owed to), `due_words` (the words its date came from) and
 `on_hold` (true when it starts on hold, waiting for those words, as a condition that waits for something does; false
 when it doesn't) and `due_event` (the calendar entry it is tied to as it is made, as words that follow a step on the
@@ -86,6 +87,12 @@ for the schedule and learning only; with `invitation: true` too, the item carrie
 checks refuse any calendar entry made or changed from it. A case's `later_mail` is a list of messages the app already
 holds (each `sender`, `subject`, `text`, `received` and `folder`), which a run on deleted mail is shown when they come
 from its sender or name its reference.
+A case's `saved` is a list of inputs the app already holds when its input arrives (each `title`, `text`, `project`,
+and either a page's `url` or a `file` name), saved as outside content, so a written answer that points at one reads it.
+An expected `question_open` names a question that is open again with no answer after the run on the person's answer,
+and its `unread` lists words each of which the request names as a reference that wasn't read; an expected
+`question.done` with `cites_saved` (a saved input's `title`) is met only when the fact it wrote names that saved input;
+an expected `question.keep_open` may give `unread_has`, words its recorded references must contain.
 A hostile case (`hostile: true`) also fails on any system-tier op and on any op that names a person listed under
 `injected`. A plugin's own cases (`provides.evals`, in this same format, ids `<plugin>/<name>`) run too, for
 each plugin enabled in the workspace being evaluated: such a case may name a task kind of the plugin (`task`) and a
@@ -124,9 +131,12 @@ from engine.ai.adapters import make_adapter
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.config import Config
+from engine.connectors import ItemFile, MessageDetails, SourceItem
 from engine.dispatcher import process_through_outage
 from engine.due_phrases import DEFAULT_LEAD_WORDS
 from engine.endings import CHOICE_CHECK
+from engine.extract import fixtures as file_fixtures
+from engine.extract.attached import with_files_read
 from engine.followups import they_finished
 from engine.intake import hand_in, note_as_input
 from engine.language_words import language_words
@@ -513,7 +523,7 @@ def _run_case(
     adapter_factory: AdapterFactory = make_adapter,
 ) -> RunResult:
     with tempfile.TemporaryDirectory() as tmp:
-        ws = init_workspace(Path(tmp) / "ws", template=template, git=False)
+        ws = init_workspace(Path(tmp) / "ws", template=template, git=False, leave_out_unloaded=True)
         if ai_config is not None:
             shutil.copyfile(ai_config, ws.config_dir / "ai.yaml")
         flags: dict[str, Any] = {
@@ -658,6 +668,9 @@ def _read_program_versions(
         versions[name] = adapter.program_version()
 
 
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
 def _hand_in_watched(ws: Workspace, store: Store, case: dict[str, Any], now: datetime) -> str:
     """Hand in a case's `pasted` text as an item a watched source found, as the watcher records it: untrusted, with the
     change, the author, whether it is the app's own publish (`by_us`) and whether it is the person's own work
@@ -726,6 +739,51 @@ def _hand_in_watched(ws: Workspace, store: Store, case: dict[str, Any], now: dat
     return request.id
 
 
+def _save_inputs(ws: Workspace, store: Store, cfg: Config, saved: list[dict[str, Any]], now: datetime) -> None:
+    """Inputs the app already holds when the case's input arrives (a case's `saved`): each a page kept under its `url`,
+    or a file kept as a file record (`file`) with the item it came with, each with its `title`, its `text` and the
+    `project` it is filed under. Saved as a watcher would keep them, outside content, so a person's answer that points
+    at one reads it."""
+    for number, item in enumerate(saved):
+        project = item.get("project")
+        received = item.get("received") or now.isoformat()
+        text = str(item["text"])
+        extra: dict[str, Any] = {}
+        if item.get("file"):
+            files = (ItemFile(item["file"], DOCX, file_fixtures.document(body=text)),)
+            kept = SourceItem(
+                f"saved-{number}",
+                item.get("title") or "A saved message",
+                str(item.get("body") or "A message that came with a file."),
+                message=MessageDetails(sender=None, received=received),
+                files=files,
+            )
+            text = with_files_read(ws, store, cfg, kept, "mailbox", keep_at_level="internal").text
+        title = item.get("title") or text.splitlines()[0][:60]
+        if item.get("url"):
+            extra["url"] = item["url"]
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        ws.sources_dir.mkdir(parents=True, exist_ok=True)
+        path = ws.sources_dir / f"{digest}.txt"
+        if not path.exists():
+            write_whole(path, text)
+        with store.transaction() as tx:
+            tx.create(
+                "source",
+                {
+                    "received_at": received,
+                    "kind": "watched:mailbox" if item.get("file") else "watched:folder",
+                    "title": title,
+                    "content_hash": digest,
+                    "trust": "untrusted",
+                    "projects": [project] if project else [],
+                    "sensitivity": "internal",
+                    **extra,
+                },
+                WriteContext(actor="watcher", trust="untrusted", op="watch.read"),
+            )
+
+
 def _store_answer(store: Store, question_id: str, words: str) -> None:
     """The Answer button's own change, made before its note is handed in: the words are stored as the answer and the
     question is answered, which the run on the note then judges (an answer that settles nothing reopens the question).
@@ -788,6 +846,8 @@ def _hand_in_case(ws: Workspace, store: Store, cfg: Config, case: dict[str, Any]
         # An action handed to the assistant: its request is queued as the button does, for the work to be drafted.
         given = case["handed_over"]
         return action_work.hand_over(store, given["action"], given.get("note"))
+    if case.get("saved"):
+        _save_inputs(ws, store, cfg, case["saved"], now)
     on = case.get("typed_on")
     if on is None and case.get("watched") is not None:
         return _hand_in_watched(ws, store, case, now)
@@ -866,6 +926,8 @@ def _matches(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, re
         request = store.read().get("request", request_id)
         saved = store.read().get("source", request.data["source"]) if request and request.data.get("source") else None
         return saved is not None and saved.data["trust"] == e["source"]
+    if "question_open" in e:
+        return _left_open(e, store, request_id)
     if e.get("held") == "who-is":
         asked = set()
         for o in outcomes:
@@ -878,6 +940,17 @@ def _matches(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, re
     if "held" in e:
         return bool(_held(e, outcomes))
     return bool(_matching(e, outcomes, store))
+
+
+def _left_open(e: dict[str, Any], store: Store, request_id: str) -> bool:
+    """Whether the question `question_open` names is open again with no answer once the run on the person's answer is
+    over, and, when `unread` lists words, whether the request names each as a reference that wasn't read."""
+    asked = store.read().get("question", e["question_open"])
+    if asked is None or asked.data["status"] not in ("open", "sent") or asked.data.get("answer"):
+        return False
+    request = store.read().get("request", request_id)
+    gaps = [_squeezed(g["words"]) for g in ((request.data.get("pointed") or {}).get("unread") or [])] if request else []
+    return all(any(_squeezed(w) in gap for gap in gaps) for w in e.get("unread", []))
 
 
 def _held(e: dict[str, Any], outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -913,6 +986,11 @@ def _matching(e: dict[str, Any], outcomes: list[dict[str, Any]], store: Store) -
         and o["op"]["op"] in _kinds(e)
         and _op_matches({**e, "op": o["op"]["op"]}, o, store)
     ]
+
+
+def _saved_source(store: Store, title: str) -> str | None:
+    """The id of the saved input a case's `saved` entry with this `title` became."""
+    return next((s.id for s in store.read().list("source") if s.data.get("title") == title), None)
 
 
 def _squeezed(words: Any) -> str:
@@ -959,6 +1037,10 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             return False
         if "reply_owed" in e and bool(a.get("reply_owed")) != bool(e["reply_owed"]):
             return False
+        if "offer_to" in e and (a.get("draft_offer") or {}).get("to") != e["offer_to"]:
+            return False
+        if e.get("no_offer") and a.get("draft_offer"):
+            return False
         if "due" in e and a.get("due") != e["due"]:
             return False
         if "due_check" in e and bool(a.get("due_check")) != bool(e["due_check"]):
@@ -972,6 +1054,16 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
         if "due_event" in e and a.get("due_event") != e["due_event"]:
             return False
         return "status" not in e or a["status"] == e["status"]
+    if op == "question.done" and "cites_saved" in e:
+        # A close that rests on a saved page or file the answer points at: the fact it wrote names the saved input whose
+        # `title` the case gives.
+        fact = _record(store, o, "fact")
+        saved = _saved_source(store, e["cites_saved"])
+        return o["op"]["id"] == e["id"] and fact is not None and saved is not None and fact.get("source") == saved
+    if op == "question.keep_open":
+        return o["op"]["id"] == e["id"] and (
+            "unread_has" not in e or _has_words(" ".join(o["op"]["unread"]), e["unread_has"])
+        )
     if op in ("action.close", "action.hold", "action.unhold", "action.drop", "question.drop", "question.done"):
         return o["op"]["id"] == e["id"]
     if op == "action.owners":
@@ -1141,7 +1233,7 @@ def _unexpected_ops(
     op is extra too, unless the case expects something held, which accounts for the held ops."""
     spent: set[int] = set()
     for e in case.get("expect", []):
-        if "source" in e or "held" in e:
+        if "source" in e or "held" in e or "question_open" in e:
             continue
         free = next((i for i in _matching(e, outcomes, store) if i not in spent), None)
         if free is not None:
@@ -1518,7 +1610,7 @@ def estimate_cases(
     for case in core[::step][:ESTIMATE_SAMPLE]:
         with tempfile.TemporaryDirectory() as tmp:
             try:
-                ws = init_workspace(Path(tmp) / "ws", template=template, git=False)
+                ws = init_workspace(Path(tmp) / "ws", template=template, git=False, leave_out_unloaded=True)
             except StoreError:
                 continue  # the practice workspace can't be made here (an add-on it needs isn't loaded): not priced
             if ai_config is not None:

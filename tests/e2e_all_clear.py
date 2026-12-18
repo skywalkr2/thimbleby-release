@@ -25,7 +25,7 @@ from engine.ai import checked
 from engine.ai.smoke import record, smoke_test
 from engine.ai.task import AiResult
 from engine.backup import run_backup
-from engine.setup import keep_walkthrough, note_set_by_setup
+from engine.setup import keep_secret, keep_walkthrough, note_set_by_setup, secret_reference
 from engine.storage import WriteContext
 from engine.workspace import Workspace, init_workspace
 from tests.conftest import DEMO_B, connection_answer, fixture_records
@@ -86,6 +86,9 @@ def make_workspace(tmp: Path) -> Workspace:
     storage = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     storage.setdefault("backups", {})["targets"] = [{"path": str(tmp / "offsite"), "label": "test folder"}]
     storage["backups"]["automatic"] = False
+    # The folder's copies are locked, as a person's are from the first one, so Today carries no ask to lock them.
+    keep_secret(ws, "backup-key", "e2e-backup-key-not-a-real-secret", forever=True)
+    storage["backups"]["encrypt"] = secret_reference(ws, "backup-key")
     path.write_text(yaml.safe_dump(storage, sort_keys=False), encoding="utf-8")
     keep_walkthrough(ws, closed=True)
     return ws

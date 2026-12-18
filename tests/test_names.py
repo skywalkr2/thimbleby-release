@@ -186,7 +186,10 @@ def test_entries_match_a_person_by_address_or_full_name():
     by_name = people().match_entries(
         [f"{colleague['full_name']} <someone@example.com>", "Nobody Atall", "A <a@example.com>"]
     )
-    assert by_name == {colleague["id"]}
+    # A name beside an address nobody has stands for no one: a person saved with only a name is offered the address on
+    # the person's word instead (`engine/sender_link.py`, S-1008).
+    assert by_name == set()
+    assert people().match_entries([colleague["full_name"]]) == {colleague["id"]}
     if address:
         assert people().match_entries([f"Another Name <{address.upper()}>"]) == {colleague["id"]}
     assert people().match_entries([first(colleague)]) == set(), "a bare first name on a header says nothing"
@@ -403,7 +406,12 @@ def test_a_person_written_with_their_address_is_the_person_the_address_belongs_t
 
 def test_an_address_nobody_has_leaves_the_name_beside_it_to_decide():
     p = person("Editor")
-    assert people().resolve(f"{p['full_name']} (someone@example.com)").person == p["id"]
+    found = people().resolve(f"{p['full_name']} (someone@example.com)")
+    if p.get("how_to_reach"):
+        # Reached at other addresses: a new one is not them on a name's word, so who it is gets asked.
+        assert (found.status, found.candidates) == ("ambiguous", (p["id"],))
+    else:
+        assert found.person == p["id"]
     assert people().resolve("someone@example.com").status == "unknown"
 
 

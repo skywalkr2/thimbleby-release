@@ -96,6 +96,9 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 #: The response header that names the record kinds a write changed, comma-separated (S-0424).
 CHANGED_KINDS_HEADER = "X-Changed-Kinds"
 CHANGED_POSITION_HEADER = "X-Changed-Position"
+# Where the live stream stood when a read began: a read that carries a version no earlier than the stream's hello is
+# already up to date, so the screen does not read it again.
+READ_VERSION_HEADER = "X-Events-Version"
 #: A ledger position past any real one: asking for the kinds written after it returns only the ledger's last position.
 _LAST_ONLY = 2**62
 
@@ -185,6 +188,9 @@ def create_app(
     from engine.contacts import restate_stored
 
     restate_stored(store)  # a person's contact details from before a kind could hold several become lists, once
+    from engine.person_memberships import move_stored as move_memberships
+
+    move_memberships(store)  # a person's per-side values move onto their side memberships, once
     link_sides(store, cfg)  # a side from before the link gets its organization, once
     ensure_lists(store)
     seed_rules(store)
@@ -401,7 +407,10 @@ def create_app(
     @inner.middleware("http")
     async def changed_kinds(request: Request, call_next: Any) -> Any:
         if request.method in SAFE_METHODS:
-            return await call_next(request)
+            began = events.version
+            response = await call_next(request)
+            response.headers[READ_VERSION_HEADER] = str(began)
+            return response
 
         def ledger_kinds(after: int) -> tuple[int, list[str]] | None:
             # A write that closed or removed the workspace (an erase, a restore) has no ledger left to read: it answers
@@ -457,6 +466,7 @@ def create_app(
             version=__version__,
             build_number=build.number,
             build_commit=build.commit or None,
+            build_maker=build.maker or None,
             pm=cfg.workspace.user.person,
             narrow_below_px=cfg.ui.narrow_below_px,
             toast_seconds=cfg.ui.toast_seconds,

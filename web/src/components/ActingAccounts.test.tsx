@@ -93,6 +93,9 @@ test("turning on a signed-in account starts its sign-in with acting, saves, and 
   await user.click(await switchOf("Demo service (pat@example.com)"));
   await waitFor(() => expect(opened.location.href).toBe("http://localhost:9090/login?acting=1"));
   expect(assign).not.toHaveBeenCalled();
+  // The window stays open on the service's page: closing it right after sending it there means the service is never asked.
+  await waitFor(() => expect(body(calls, "POST settings")).toBeTruthy());
+  expect(opened.close).not.toHaveBeenCalled();
   expect(body(calls, "POST settings")).toEqual({ changes: { "watch.acting": ["demo-service:pat@example.com"] }, reset: [], fingerprint: "fp-1" });
   const order = calls.map((c) => c.route).filter((r) => r.startsWith("POST"));
   expect(order).toEqual(["POST sign-ins/demo/service/start?acting=true", "POST settings"]); // asked for the access before anything is saved
@@ -130,6 +133,21 @@ test("turning one off saves at once, says what Copy does then, and has Undo", as
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST settings")).toHaveLength(2));
   expect(calls.filter((c) => c.route === "POST settings")[1].body).toMatchObject({ changes: { "watch.acting": ["mailbox:work", "mailbox:other"] } });
+});
+
+test("turning one off on a signed-in account asks the service to drop the wider access, signs in again for reading, and says so", async () => {
+  const user = userEvent.setup();
+  const calls = show([{ ...SIGNED, acting: true }], ["demo-service:pat@example.com"], {
+    "POST settings": () => saved(["demo-service:pat@example.com"], []),
+    "POST sign-ins/demo/service/stop-acting?account=demo-service%3Apat%40example.com": () => ({ revoke: "unsupported", url: "http://localhost:9090/login?reading=1", ticket: null }),
+  });
+  await user.click(await switchOf("Demo service (pat@example.com)"));
+  await waitFor(() => expect(opened.location.href).toBe("http://localhost:9090/login?reading=1"));
+  const order = calls.map((c) => c.route).filter((r) => r.startsWith("POST"));
+  expect(order).toEqual(["POST settings", "POST sign-ins/demo/service/stop-acting?account=demo-service%3Apat%40example.com"]);
+  const note = await screen.findByRole("alert");
+  expect(note).toHaveTextContent("Sign in again to keep reading Demo service (pat@example.com).");
+  expect(note).toHaveTextContent("The service keeps the wider access until you remove it in its own settings.");
 });
 
 test("a service with no acting access to ask for can't be switched on, and says so", async () => {

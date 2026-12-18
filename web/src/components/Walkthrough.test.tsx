@@ -142,7 +142,6 @@ const available = (id: string, over: Partial<S["PackView"]> = {}): S["PackView"]
   homepage: null,
   homepage_domain: null,
   install: "",
-  demo: false,
   compatible: true,
   installed_version: null,
   enabled: false,
@@ -221,7 +220,7 @@ function routes(
     // The server's one rule for a typed name: a first and a last name (two words or more) reads as a person.
     "POST setup/people-paste/preview": (body: unknown) => {
       const text = String((body as { text?: string }).text ?? "").trim();
-      return text.split(/\s+/).length >= 2 ? { people: [{ name: text, relation: null, address: null, on_file: false }], left_out: [] } : { people: [], left_out: [text] };
+      return text.split(/\s+/).length >= 2 ? { people: [{ name: text, relation: null, address: null, kind: "new", matches: [] }], left_out: [] } : { people: [], left_out: [text] };
     },
     "GET ai/endpoints": () => [],
     "GET ai/accounts": () => [],
@@ -985,6 +984,31 @@ describe("each screen", () => {
     expect(calls.filter((c) => c.route === "POST projects").map((c) => c.body)).toEqual(WORKS_ON.map((name) => ({ name, parent: "PRJ-2" })));
   });
 
+  test("Work: a line another side already holds is still added to this side, with no error", async () => {
+    const user = userEvent.setup();
+    const other = { id: "PRJ-8", name: WORKS_ON[0], parent: "PRJ-3" } as unknown as S["ProjectView"];
+    const calls = fakeApi(
+      routes(
+        {
+          "GET projects": () => [other],
+          "POST setup/business": (body) => ({ project: "PRJ-2", name: (body as { name: string }).name, kind: "business", created: true, changeset: "CS-1" }),
+          "POST projects": () => ({ id: "PRJ-9" }),
+        },
+        CORE.map((id) => step(id)),
+        { step: "work" },
+      ),
+    );
+    open();
+    await user.click(await screen.findByRole("checkbox", { name: "My own business" }));
+    await user.type(screen.getByLabelText("What is your business called?"), SHOP);
+    await user.click(await screen.findByLabelText(`Which projects does ${SHOP} have?`));
+    await user.paste(WORKS_ON[0]);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(calls.filter((c) => c.route === "POST projects").map((c) => c.body)).toEqual([{ name: WORKS_ON[0], parent: "PRJ-2" }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   test("Work: a bare tick, with nothing typed under it, is kept across a reload (Y07-5)", async () => {
     const user = userEvent.setup();
     fakeApi(routes({}, CORE.map((id) => step(id)), { step: "work" }));
@@ -1390,7 +1414,7 @@ describe("each screen", () => {
   test("Work: Remove takes a side made here back out at once, and the toast's Undo calls the restore route", async () => {
     const user = userEvent.setup();
     const sideA = side("PRJ-2", "job", EMPLOYER);
-    const sideB = side("PRJ-3", "business", SHOP, true);
+    const sideB = { ...side("PRJ-3", "business", SHOP, true), hours: "any" as const };
     let sides = [sideA, sideB];
     const calls = fakeApi(
       routes(
@@ -1410,7 +1434,7 @@ describe("each screen", () => {
     expect(await screen.findByText(`Removed ${SHOP}.`)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST setup/sides/PRJ-3/restore")).toBeDefined());
-    expect(calls.find((c) => c.route === "POST setup/sides/PRJ-3/restore")!.body).toEqual({ kind: "business", position: 1 });
+    expect(calls.find((c) => c.route === "POST setup/sides/PRJ-3/restore")!.body).toEqual({ kind: "business", position: 1, hours: "any" });
     expect(await screen.findByRole("button", { name: `Rename ${SHOP}` })).toBeInTheDocument();
   });
 
@@ -1593,7 +1617,8 @@ describe("each screen", () => {
     // There is one add row for the whole step, not a form for each side.
     const row = await screen.findByRole("form", { name: "Add someone" });
     expect(screen.getAllByRole("form")).toHaveLength(1);
-    expect(within(row).getAllByRole("textbox")).toHaveLength(1);
+    expect(within(row).getByLabelText("Name")).toBeInTheDocument();
+    expect(within(row).getByLabelText(/^Email/)).toBeInTheDocument();
     expect(within(row).getByLabelText("Where they belong")).toHaveTextContent("Personal");
     expect(within(await snapshotOf(within(row).getByLabelText("Where they belong"))).getAllByRole("option").map((o) => o.textContent)).toEqual(["Personal", EMPLOYER, SHOP]);
     await user.type(within(row).getByLabelText("Name"), "Pat Kin");
@@ -1626,15 +1651,45 @@ describe("each screen", () => {
       expect(calls.find((c) => c.route === "POST people")!.body).toEqual({ full_name: "Pat Kin", aliases: [], side: "personal", relation: null });
     });
 
-    test("a name that is refused says so under the Name box it belongs to, not under the list or the button (G5c)", async () => {
+    test("an email is optional: left blank it is not sent, and one that is typed goes through as how to reach them", async () => {
       const user = userEvent.setup();
-      personalOnly({ "POST people": () => new Refuse(409, "Sam Twin already exists.") });
+      const calls = personalOnly({ "POST people": () => ({ id: "PER-9" }) });
+      open();
+      const form = await addRow();
+      await user.type(within(form).getByLabelText("Name"), "Pat Kin");
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(calls.some((c) => c.route === "POST people")).toBe(true));
+      expect(calls.find((c) => c.route === "POST people")!.body).toEqual({ full_name: "Pat Kin", aliases: [], side: "personal", relation: null });
+      await user.type(within(form).getByLabelText("Name"), "Lee Kin");
+      await user.type(within(form).getByLabelText(/^Email/), "lee@example.com");
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(calls.filter((c) => c.route === "POST people")).toHaveLength(2));
+      expect(calls.filter((c) => c.route === "POST people")[1].body).toEqual({ full_name: "Lee Kin", aliases: [], side: "personal", relation: null, how_to_reach: { email: ["lee@example.com"] } });
+    });
+
+    test("an email that isn't one is said so under the Email box, adds nobody, and keeps what was typed", async () => {
+      const user = userEvent.setup();
+      const calls = personalOnly({ "POST people": () => ({ id: "PER-9" }) });
+      open();
+      const form = await addRow();
+      await user.type(within(form).getByLabelText("Name"), "Lee Kin");
+      await user.type(within(form).getByLabelText(/^Email/), "lee-at-example");
+      await user.click(within(form).getByRole("button", { name: "Add" }));
+      expect(await within(form).findByRole("alert")).toHaveTextContent("That doesn't look like an email address");
+      expect(within(form).getByLabelText(/^Email/)).toHaveAttribute("aria-invalid", "true");
+      expect(within(form).getByLabelText("Name")).toHaveValue("Lee Kin");
+      expect(calls.some((c) => c.route === "POST people")).toBe(false);
+    });
+
+    test("a refusal of what is typed says so under the Name box it belongs to, not under the list or the button (G5c)", async () => {
+      const user = userEvent.setup();
+      personalOnly({ "POST people": () => new Refuse(409, "That address is already Sam's.") });
       open();
       const form = await addRow();
       await user.type(within(form).getByLabelText("Name"), "Sam Twin");
       await user.click(within(form).getByRole("button", { name: "Add" }));
       const said = await within(form).findByRole("alert");
-      expect(said).toHaveTextContent("Sam Twin already exists.");
+      expect(said).toHaveTextContent("That address is already Sam's.");
       // It stands inside the Name field, and the box points to it.
       expect(said.closest("[data-field]")).toContainElement(within(form).getByLabelText("Name"));
       expect(within(form).getByLabelText("Name")).toHaveAttribute("aria-describedby", said.id);
@@ -1934,13 +1989,13 @@ describe("each screen", () => {
       const calls = personalOnly({
         "POST setup/people-paste/preview": () => ({
           people: [
-            { name: "Casey Kin", relation: null, address: null, on_file: false },
-            { name: "Lee Kin", relation: null, address: "lee@example.com", on_file: false },
-            { name: "Pat Kin", relation: null, address: null, on_file: true },
+            { name: "Casey Kin", relation: null, address: null, kind: "new", matches: [] },
+            { name: "Lee Kin", relation: null, address: "lee@example.com", kind: "new", matches: [] },
+            { name: "Pat Kin", relation: null, address: null, kind: "on_file", matches: [] },
           ],
           left_out: [],
         }),
-        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Lee Kin"], skipped: ["Pat Kin"], left_out: [] }),
+        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Lee Kin"], skipped: ["Pat Kin"], asked: [], left_out: [] }),
       });
       open();
       await user.click(await screen.findByRole("button", { name: "Paste a list" }));
@@ -1955,11 +2010,36 @@ describe("each screen", () => {
       expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(false);
       await user.click(within(preview).getByRole("button", { name: "Add 2 people" }));
       await waitFor(() => expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(true));
-      expect(calls.find((c) => c.route === "POST setup/people-paste")!.body).toEqual({ text: "Casey Kin\nLee Kin <lee@example.com>\nPat Kin", side: "personal" });
+      expect(calls.find((c) => c.route === "POST setup/people-paste")!.body).toEqual({ text: "Casey Kin\nLee Kin <lee@example.com>\nPat Kin", side: "personal", answers: {} });
       expect(await screen.findByRole("status")).toHaveTextContent("Added 2 people. You can say how they relate to you in the list above. Already on your list: Pat Kin.");
       // The preview of what was just added is gone, so the same names are never offered to add twice (H2-06).
       expect(screen.queryByRole("region", { name: "These will be added" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Add 2 people" })).toBeNull();
+    });
+
+    test("a pasted name that someone on the side already has asks, and Save sends the chosen answer", async () => {
+      const user = userEvent.setup();
+      const calls = personalOnly({
+        "POST setup/people-paste/preview": () => ({
+          people: [
+            { name: "Casey Kin", relation: null, address: null, kind: "new", matches: [] },
+            { name: "Pat Kin", relation: null, address: null, kind: "ask", matches: [{ id: "p1", name: "Pat Kin", address: "pat@example.com", sides: ["Personal"] }] },
+          ],
+          left_out: [],
+        }),
+        "POST setup/people-paste": () => ({ added: ["Casey Kin", "Pat Kin"], skipped: [], asked: [], left_out: [] }),
+      });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Paste a list" }));
+      await user.type(screen.getByLabelText(/^One name per line/), "x");
+      await user.click(screen.getByRole("button", { name: "Show who will be added" }));
+      const preview = await screen.findByRole("region", { name: "These will be added" });
+      expect(preview).toHaveTextContent("Is Pat Kin the same as Pat Kin (pat@example.com)?");
+      const pick = within(preview).getByLabelText(/^Is Pat Kin the same as/);
+      await user.selectOptions(pick, "someone_else");
+      await user.click(within(preview).getByRole("button", { name: "Add 2 people" }));
+      await waitFor(() => expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(true));
+      expect(calls.find((c) => c.route === "POST setup/people-paste")!.body).toMatchObject({ answers: { "1": "someone_else" } });
     });
 
     test("a pasted list with junk lines shows them as left out and adds only the people, with how they relate", async () => {
@@ -1967,12 +2047,12 @@ describe("each screen", () => {
       const calls = personalOnly({
         "POST setup/people-paste/preview": () => ({
           people: [
-            { name: "Jody Kin", relation: "my sister", address: null, on_file: false },
-            { name: "Drew Kin", relation: "my accountant", address: null, on_file: false },
+            { name: "Jody Kin", relation: "my sister", address: null, kind: "new", matches: [] },
+            { name: "Drew Kin", relation: "my accountant", address: null, kind: "new", matches: [] },
           ],
           left_out: ["12345", "!!!", `${WEB}example.com`],
         }),
-        "POST setup/people-paste": () => ({ added: ["Jody Kin", "Drew Kin"], skipped: [], left_out: ["12345", "!!!", `${WEB}example.com`] }),
+        "POST setup/people-paste": () => ({ added: ["Jody Kin", "Drew Kin"], skipped: [], asked: [], left_out: ["12345", "!!!", `${WEB}example.com`] }),
       });
       open();
       await user.click(await screen.findByRole("button", { name: "Paste a list" }));
@@ -2095,8 +2175,9 @@ describe("each screen", () => {
     open();
     await screenTitle();
     await user.click(screen.getByRole("button", { name: "I'll do this later" }));
-    await user.click(await screen.findByRole("button", { name: "Leave it out" }));
+    // People is passed over in the one press: nothing is asked first.
     expect(await screen.findByRole("heading", { level: 2, name: "Backups" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.some((c) => c.route === "POST setup/people/skip")).toBe(true);
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("heading", { level: 2, name: "People" }, { timeout: 5000 })).toBeInTheDocument();
@@ -2104,6 +2185,17 @@ describe("each screen", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Your AI account" }, { timeout: 5000 })).toBeInTheDocument();
     const kept = calls.filter((c) => c.route === "POST setup/walkthrough").map((c) => (c.body as S["WalkthroughIn"]).step);
     expect(kept).toEqual(expect.arrayContaining(["backup", "people", "ai"]));
+  });
+
+  test("People: Skip for now, the button Continue becomes with nobody added, skips the step in one press with no question (S-1117)", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi(routes({ "GET people": () => [], "POST setup/people/skip": () => ({ ok: "people" }) }, CORE.map((id) => step(id)), { step: "people" }));
+    open();
+    await screenTitle();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Backups" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.filter((c) => c.route === "POST setup/people/skip")).toHaveLength(1);
   });
 
   test("a screen that is done offers Continue, not I'll do this later", async () => {
@@ -2117,12 +2209,12 @@ describe("each screen", () => {
 describe("Mail and calendar", () => {
   /** A fake service that moves through the states the screen shows: not here, installed and off, on and waiting for the
    * restart, then running. The restart changes the app's start so the screen sees it come back. */
-  function service(start: "none" | "off" | "on", over: { signed?: boolean; canRestart?: boolean } = {}) {
+  function service(start: "none" | "off" | "on", over: { signed?: boolean; canRestart?: boolean; assistantOn?: boolean } = {}) {
     const state = { here: start !== "none", enabled: start === "on", running: start === "on", signed: !!over.signed, restarted: 0 };
     const id = "mail-addon";
     const login = "http://localhost:9090/login?x=1";
     const calls = fakeApi({
-      ...routes({}, CORE.map((c) => step(c)), { step: "mail" }),
+      ...routes({}, CORE.map((c) => (over.assistantOn && c === "ai" ? step(c, { done: true }) : step(c))), { step: "mail" }, { first_go_given: !!over.assistantOn }),
       "GET packs": () => ({
         enabled: true,
         feeds: [],
@@ -2313,6 +2405,25 @@ describe("Mail and calendar", () => {
     const reach = within(await row()).getByText("What it can access").closest("details")!;
     expect(within(reach).getByText("Runs these programs on this computer: a-helper")).toBeInTheDocument();
     expect(within(reach).getByText("Needs 2 keys from you")).toBeInTheDocument();
+  });
+
+  test.each([
+    ["skipped", { aiSkipped: true }, /no AI account is on, so nothing in it goes to an AI/],
+    ["removed", {}, /no AI account is on, so nothing in it goes to an AI/],
+    ["waiting", { aiDone: true, given: false }, /saved but the assistant isn't on yet/],
+    ["active", { aiDone: true, given: true }, /While this is on, every message's sender, subject and category go to your AI account/],
+  ])("the mail step's screening words follow the assistant being %s, and connecting stays its own choice (S-0916)", async (_name, state, said) => {
+    const { aiSkipped, aiDone, given } = state as { aiSkipped?: boolean; aiDone?: boolean; given?: boolean };
+    const steps = CORE.map((id) => (id === "ai" ? step(id, { done: !!aiDone, skipped: !!aiSkipped }) : step(id)));
+    fakeApi({
+      ...routes({}, steps, { step: "mail" }, { first_go_given: !!given }),
+      "GET packs": () => ({ enabled: true, feeds: [], available: [available("mail-addon")], installed: [] }),
+    });
+    open();
+    await screen.findByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" });
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    // Connecting is offered whatever the state: the set-aside choice does not hold it back.
+    expect(screen.getByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" })).toBeEnabled();
   });
 
   test("the assistant's sorting of what the rules can't place is on by default and one switch turns it off", async () => {
@@ -2595,7 +2706,7 @@ describe("Mail and calendar", () => {
 
   test("the set-aside choice is one line with Change, which shows the switch in place", async () => {
     const user = userEvent.setup();
-    service("on", { signed: true });
+    service("on", { signed: true, assistantOn: true });
     open();
     const line = (await screen.findByText(/The assistant looks at each message and sorts it itself; your rules only give it hints\./)).closest("[data-set-aside-line]") as HTMLElement;
     expect(screen.queryByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" })).toBeNull();
@@ -2935,7 +3046,7 @@ describe("Mail and calendar", () => {
   });
 
   test("the sorting line says what sorts the mail now, with the day's cost, and keeps no word of the old rule", async () => {
-    service("on", { signed: true });
+    service("on", { signed: true, assistantOn: true });
     open();
     const line = (await screen.findByText(/looks at each message and sorts it itself/)).closest("[data-set-aside-line]") as HTMLElement;
     expect(line).toHaveTextContent(/your rules only give it hints/);
@@ -3620,10 +3731,14 @@ describe("Reginald is turned on in the AI step, the first reading is waited for,
     expect(await screen.findByText(/30 messages/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     expect(screen.getByText("Turn Helper on to go on.")).toBeInTheDocument();
+    // The account is saved but off: that is its own named state, apart from the check and from On (S-0918).
+    expect(screen.getByText("Saved, not on.")).toBeInTheDocument();
+    expect(screen.queryByText("Not tested yet")).toBeNull();
     expect(calls.some((c) => c.route === "POST runs/first-go")).toBe(false); // nothing is started before the person turns it on
     await user.click(screen.getByRole("button", { name: "Turn on" }));
     expect(await screen.findByText("Helper is on.")).toBeInTheDocument();
     expect(calls.filter((c) => c.route === "POST runs/first-go")).toHaveLength(1);
+    expect(screen.queryByText("Saved, not on.")).toBeNull();
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
   });
 
@@ -3708,7 +3823,7 @@ describe("Reginald is turned on in the AI step, the first reading is waited for,
   });
 
   test.each([
-    ["seconds", 40_000, "read again in a minute or so\\."],
+    ["seconds", 40_000, "read again in about a minute\\."],
     ["minutes", 150_000, "read again in a few minutes\\."],
   ])("the Mail step says a wait of %s in words, not by a time of day (H5-07)", async (_name, ms, said) => {
     const until = new Date(Date.now() + ms).toISOString();

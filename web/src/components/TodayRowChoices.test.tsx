@@ -90,7 +90,7 @@ test("a held drop that tells people is never the filled button, and Keep it stay
   const [other, primary] = buttons(row("held:CS-1:1"));
   expect(other).toHaveTextContent("Keep it");
   expect(other).toHaveAttribute("data-variant", "quiet");
-  expect(primary).toHaveTextContent("Drop it and tell them");
+  expect(primary).toHaveTextContent("Drop it and draft a note to them");
   expect(primary).not.toHaveAttribute("data-weight", "filled");
 });
 
@@ -98,6 +98,7 @@ test("a line with one status word its group already says does not say it again",
   show([line("review", { key: "review:1", group: "review", count: 2, outcome: { questions: 2 }, request: "REQ-1", changesets: ["CS-1"], changeset: "CS-1" })]);
   const found = await screen.findByRole("group", { name: /Look over/ });
   expect(within(found).queryByText("Review")).toBeNull();
+  expect(within(found).getAllByText("Look over").filter((el) => el.hasAttribute("data-row-type"))).toHaveLength(1);
 });
 
 test("the lines of many people to send are one line, with the people and items counted, that opens Follow-ups", async () => {
@@ -105,7 +106,8 @@ test("the lines of many people to send are one line, with the people and items c
   const part = (n: number) => line("send", { key: `send:PER-${n}`, group: "send", count: 2, person: `PER-${n}`, person_name: `Person ${n}`, questions: [`Q-${n}`], actions: [`A-${n}`] });
   const { onView } = show([line("sends", { key: "sends", group: "send", count: 6, parts: [part(1), part(2), part(3)], questions: ["Q-1", "Q-2", "Q-3"], actions: ["A-1", "A-2", "A-3"], ready_since: "2020-01-02" })]);
   const found = await screen.findByRole("group", { name: "Send to 3 people (6 items)" });
-  expect(within(found).queryByText("Send")).toBeNull();
+  expect(within(found).getAllByText("Send")).toHaveLength(1);
+  expect(within(found).getByText("Send")).toHaveAttribute("data-row-type", "send");
   await user.click(within(found).getByRole("button", { name: "Review & copy" }));
   expect(onView).toHaveBeenCalledWith("work/followups");
 });

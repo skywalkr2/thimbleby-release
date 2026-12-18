@@ -231,7 +231,7 @@ def test_every_op_that_touches_the_schedule_is_refused_from_a_deleted_invitation
 
 
 def test_the_deleted_mail_prompt_says_an_invitation_is_learning_only():
-    text = (DEMO_A.parent.parent / "engine" / "prompts" / "notes-deleted.md").read_text()
+    text = (DEMO_A.parents[2] / "engine" / "prompts" / "notes-deleted.md").read_text()
     assert "invitation" in text and "learning only" in text
 
 

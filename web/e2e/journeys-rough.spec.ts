@@ -182,7 +182,7 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible();
+    await expect(main.getByText("Works. The check passed.")).toBeVisible();
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
     await turnOnAndGoOn(main);
@@ -319,10 +319,10 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
       }
       await expect.poll(async () => (await starts.count()) !== before, { timeout: 30_000 }).toBe(true);
     }
-    // What was found is lines to look over; they may wait behind "Show N new items" while the cursor is in the list.
-    const found = page.locator('[data-queue-line="intake_review"]');
-    await expect.poll(async () => (await found.count()) + (await page.getByRole("button", { name: /^Show \d+ new items?$/ }).count()), { timeout: 120_000 }).toBeGreaterThan(0);
-    seen.foundLines = await found.count();
+    // What was found is batches to look over; they need no decision, so Handled lists them (design 7.7), not Today.
+    const foundCount = async () => ((await (await page.request.get("api/handled/batches")).json()) as Array<{ kind: string }>).filter((l) => l.kind === "intake_review").length;
+    await expect.poll(foundCount, { timeout: 120_000 }).toBeGreaterThan(0);
+    seen.foundLines = await foundCount();
     const today = await page.evaluate(() => (window as unknown as { __today: { overlaps: string[]; empty: string[] } }).__today);
     seen.overlaps = today.overlaps;
     seen.emptyCards = today.empty;

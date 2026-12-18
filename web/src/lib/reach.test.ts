@@ -1,5 +1,5 @@
 import type { S } from "./api";
-import { narrowedWithout, reachChoices } from "./reach";
+import { narrowedWithout, reachChoices, sideChoices } from "./reach";
 
 const narrow: S["Scope"] = { task_kinds: ["notes"], projects: ["PRJ-1"], scope: "projects" };
 
@@ -31,4 +31,10 @@ test("a leave-out that changes nothing or leaves no project is refused", () => {
   expect(narrowedWithout({ scope: "projects", projects: ["PRJ-1"] }, "PRJ-1")).toBeNull();
   expect(narrowedWithout({ scope: "projects", projects: ["PRJ-1", "PRJ-2"] }, "PRJ-9")).toBeNull();
   expect(narrowedWithout({ scope: "workspace", except: ["PRJ-1"] }, "PRJ-1")).toBeNull();
+});
+
+test("a proposal learned on one side offers that side only first and every side as the person's own pick", () => {
+  const found = sideChoices({ scope: "workspace" }, "Day Job");
+  expect(found.map((c) => c.id)).toEqual(["proposed", "every-side"]);
+  expect(found[0].side).toBe("Day Job");
 });

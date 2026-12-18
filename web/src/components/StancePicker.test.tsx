@@ -5,6 +5,7 @@ import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
 import { fakeApi, Refuse, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { RecordPage } from "./RecordPage";
+import { StancePicker } from "./StancePicker";
 
 // Who a person is to the user (design 6.34): a list on the person's page, saved at once as the user's own edit.
 
@@ -105,4 +106,50 @@ test("a page for anything but a person has no such list", async () => {
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   await screen.findByRole("heading", { level: 1, name: "Harbor" });
   expect(screen.queryByRole("combobox", { name: "How you work with them" })).toBeNull();
+});
+
+// The same choice for a person on a side: it is that side's alone, written to the side's membership.
+const onSide = (extra: Routes = {}, stance: unknown = "watch", trackOnly = false, defaultStance = "alongside") => {
+  const calls = fakeApi({ "GET settings": () => ({ fingerprint: "fp", items: [setting(defaultStance)] }), ...extra });
+  renderApp(<StancePicker person="PER-2" version={3} stance={stance} trackOnly={trackOnly} side="PRJ-a" />);
+  return calls;
+};
+
+test("on a side, the list says the default in words with no raw value, and shows watching as the default for one only tracked", async () => {
+  onSide({}, "report_to");
+  const list = await screen.findByRole("combobox", { name: "How you work with them" });
+  expect(list).toHaveValue("report_to");
+  const options = within(await snapshotOf(list)).getAllByRole("option").map((o) => o.textContent);
+  expect(options).toEqual(["Use my default (I work alongside them)", "I manage them", "I work alongside them", "I report to them", "I only watch them"]);
+  expect(screen.queryByText("report_to")).toBeNull();
+  document.body.innerHTML = "";
+  onSide({}, null, true, "manage");
+  const marked = await screen.findByRole("combobox", { name: "How you work with them" });
+  expect(marked).toHaveValue("");
+  expect(within(await snapshotOf(marked)).getAllByRole("option")[0]).toHaveTextContent("Use my default (I only watch them)");
+});
+
+test("on a side, picking one saves that side's membership at once with Undo, and Use my default clears it", async () => {
+  const user = userEvent.setup();
+  const calls = onSide({ "POST sides/PRJ-a/people/PER-2": () => ({ changeset: "CS-9" }), "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }) });
+  const list = await screen.findByRole("combobox", { name: "How you work with them" });
+  await user.selectOptions(list, "I manage them");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST sides/PRJ-a/people/PER-2")?.body).toEqual({ stance: "manage" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
+  await user.selectOptions(list, "Use my default (I work alongside them)");
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: null }));
+  expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
+});
+
+test("on a side, a choice that couldn't be saved says so and Try again saves the same choice", async () => {
+  const user = userEvent.setup();
+  let fail = true;
+  const calls = onSide({ "POST sides/PRJ-a/people/PER-2": () => (fail ? new Refuse(500, "") : { changeset: "CS-9" }) });
+  await user.selectOptions(await screen.findByRole("combobox", { name: "How you work with them" }), "I manage them");
+  const problem = await screen.findByRole("alert");
+  fail = false;
+  await user.click(within(problem).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2")).toHaveLength(2));
+  expect(calls.filter((c) => c.route === "POST sides/PRJ-a/people/PER-2").at(-1)?.body).toEqual({ stance: "manage" });
 });

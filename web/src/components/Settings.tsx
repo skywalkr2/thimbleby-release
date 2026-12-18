@@ -3,6 +3,7 @@
 // with a toast that reads it back and offers Undo; there is no Save button. Each save carries the fingerprint of the
 // settings as the screen last knew them, so a change made elsewhere meanwhile is refused in plain words and what was
 // typed stays.
+import { useAim } from "../lib/aim";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -266,6 +267,11 @@ export function SettingsFrame(props: {
           {version}
         </p>
       )}
+      {version && runtime?.build_maker && (
+        <p className="hint" data-app-maker="">
+          {t("app.made_by", { maker: runtime.build_maker })}
+        </p>
+      )}
       <div className="settings-layout">
         <div className="settings-side">
           <SearchField
@@ -308,6 +314,8 @@ export function Settings(props: {
 }) {
   const { t, tn, has, locale } = useWords();
   const offline = useConnection().offline;
+  // A link that names a setting (the limit that holds work) takes the cursor to it once it is drawn.
+  useAim();
   const client = useQueryClient();
   const afterSave = useAfterSave();
   const { push } = useToasts();
@@ -501,6 +509,7 @@ export function Settings(props: {
         ["settings"],
         (now) =>
           now && {
+            ...now,
             fingerprint: saved.fingerprint,
             items: now.items.map((item) => {
               const change = saved.changes.find((c) => c.key === item.key);

@@ -37,8 +37,10 @@ def env(tmp_path, monkeypatch):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
     path = ws.config_dir / "ai.yaml"
     raw = yaml.safe_load(path.read_text())
+    raw["providers"]["stub"]["flat_rate"] = False  # these tests spend money: a flat plan's cost never counts
     raw["providers"][OTHER] = {
         "adapter": "stub",
+        "flat_rate": False,
         "models": {"default": "other-a", "harder": "other-b"},
         "allowed_data": ["open", "internal"],
     }
@@ -263,6 +265,35 @@ def test_a_measuring_that_cannot_run_is_failed_not_finished(env, monkeypatch):
     row, _ = skills_of(client, ws, OTHER, "harder")
     assert row["measure"] == "failed" and "couldn't finish" in row["measure_why"]
     assert "RuntimeError" not in str(row) and "stopped" not in str(row)
+
+
+def test_why_a_measuring_couldnt_finish_is_kept_masked_for_the_problem_report(env, monkeypatch):
+    """S-0884: the packaged build's skill check said only that it couldn't finish; the cause was in a log nobody could
+    read. The cause is now kept, masked, in the problem report the person can send, and the check says so; nothing of
+    the error's own text, a key or a path shows on the screen."""
+    from datetime import UTC, datetime
+
+    from engine import problems
+    from engine.storage import Store
+
+    ws, app, client, _priced = env
+
+    def broken(*a, **k):
+        raise RuntimeError("could not read /home/rowan/private/cases.yaml with key sk-abcdefghijklmnopqrstuv1234")
+
+    monkeypatch.setattr(switch_check, "evaluate_on", broken)
+    client.post(f"{api(ws)}/ai/skills/{OTHER}/measure", json={"confirmed": True, "model": "harder"})
+    finish(app)
+    row, _ = skills_of(client, ws, OTHER, "harder")
+    assert "Report a problem" in row["measure_why"] and "RuntimeError" not in str(row)
+    store = Store(ws.db_path)
+    try:
+        lines = problems.recent(ws, store, load_config(ws.config_dir, env={}), datetime.now(UTC))
+    finally:
+        store.close()
+    text = " ".join(str(line) for line in lines)
+    assert "measuring an account" in text and "RuntimeError" in text
+    assert "/home/rowan" not in text and "sk-abcdefghijklmnopqrstuv1234" not in text
 
 
 def test_the_real_check_passes_the_level_to_the_cases_and_the_pairs_and_keeps_the_report_whole(env, monkeypatch):

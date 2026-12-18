@@ -283,6 +283,13 @@ def test_sorting_rules_makes_no_run(tmp_path, account):
 
 # ---- when the run can't be made: the mail is handed in as work, and the reason is given ----------------------------
 
+# A spent limit stops only further charges, never work on a flat plan (S-1134): the stand-in account is flat, so a test
+# of a limit stopping the run says it charges.
+CHARGES = [
+    ("flat_rate: true", "flat_rate: false"),
+    ("prices: {}", "prices: {stub/default: {input_per_million: 1, output_per_million: 1}}"),
+]
+
 CANT = [
     pytest.param(
         [("routine: {use: stub/default, fallback: [], escalate_to: deep}", "routine: {use: '', fallback: []}")],
@@ -290,7 +297,7 @@ CANT = [
         id="no account for the tier",
     ),
     pytest.param(
-        [("notes: {per_day_usd: 1.5}", "notes: {per_day_usd: 1.5}\n    sort-mail: {per_day_usd: 0}")],
+        [*CHARGES, ("notes: {per_day_usd: 1.5}", "notes: {per_day_usd: 1.5}\n    sort-mail: {per_day_usd: 0}")],
         "budget for this kind of work",
         id="over its budget",
     ),
@@ -323,7 +330,7 @@ def test_when_the_run_cant_be_made_the_mail_is_handed_in_as_work_and_the_reason_
 
 
 def test_a_batch_that_cant_run_stops_the_rest_of_the_read_instead_of_trying_each(tmp_path, account):
-    ai = [("notes: {per_day_usd: 1.5}", "notes: {per_day_usd: 1.5}\n    sort-mail: {per_day_usd: 0}")]
+    ai = [*CHARGES, ("notes: {per_day_usd: 1.5}", "notes: {per_day_usd: 1.5}\n    sort-mail: {per_day_usd: 0}")]
     ws, cfg, store = make(tmp_path, [unplaced(n) for n in range(6)], ai=ai, sorting_batch=2)
     try:
         result = read(ws, store)

@@ -13,12 +13,14 @@ then, and only for a run that failed, that output is read as its error report.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -59,6 +61,47 @@ VERSION_CHARS = 200
 IDENTITY_CHARS = 200
 
 Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def _end_tree(process: subprocess.Popen) -> None:
+    """End the program and every process it started: its whole process group where there are groups, its process tree
+    otherwise."""
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    else:
+        subprocess.run(  # noqa: S603, S607 - the system's own tool, arguments as a list, no shell
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False
+        )
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+def run_in_group(args: list[str], *, input: str = "", timeout: float | None = None, **options: Any) -> Any:
+    """`subprocess.run` for a program that may start others: it runs in a group of its own, and when the time is up the
+    whole group is ended, not only the program, so nothing it started keeps running unseen."""
+    options.pop("capture_output", None)
+    group: dict[str, Any] = (
+        {"start_new_session": True} if os.name == "posix" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    )
+    with subprocess.Popen(  # noqa: S603 - the account's own program, arguments as a list, no shell
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **group,
+        **options,
+    ) as process:
+        try:
+            out, err = process.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired as late:
+            _end_tree(process)
+            out, err = process.communicate()
+            raise subprocess.TimeoutExpired(args, timeout or 0, output=out, stderr=err) from late
+        except BaseException:
+            _end_tree(process)
+            raise
+        return subprocess.CompletedProcess(args, process.returncode, out, err)
 
 
 @dataclass(frozen=True)
@@ -136,6 +179,85 @@ def resolve_program(name: str, env: Mapping[str, str] | None = None) -> str | No
     return None
 
 
+class ProgramProblem(Exception):
+    """An agent program that can't be started as it is installed, in plain words saying what to do."""
+
+
+@dataclass(frozen=True)
+class Invocation:
+    """How to start an agent program: the arguments that come before its own, and the one folder (the interpreter's,
+    for a script) that its environment's PATH gains. A native program starts by its own path and gains nothing."""
+
+    argv: tuple[str, ...]
+    path_folders: tuple[str, ...] = ()
+
+    def env(self, base: Mapping[str, str]) -> dict[str, str]:
+        """The program's environment: `base` (the allowlisted one) with only this invocation's folders put first."""
+        env = dict(base)
+        if self.path_folders:
+            env["PATH"] = os.pathsep.join([*self.path_folders, *([env["PATH"]] if env.get("PATH") else [])])
+        return env
+
+
+#: How much of a program's first line is read to see whether it is a script, and which interpreter it names.
+_SHEBANG_BYTES = 512
+
+
+def invocation(name: str, env: Mapping[str, str] | None = None) -> Invocation:
+    """How to start the program `name` (a bare name, or a path the account names), found as `resolve_program` finds
+    it. A native program, and a script whose interpreter is named by its own path, start by the resolved path as they
+    are. A script that asks `env` for its interpreter by name (`#!/usr/bin/env node`, as an npm-installed agent does),
+    when that name isn't on the program's restricted path, starts through the interpreter found by its own path: beside
+    the program's link, beside the file the link points to, then where `resolve_program` looks; never on the person's
+    shell path. Only that interpreter's folder is added to the program's path. Raises `ProgramProblem` with what to do
+    when the program or its interpreter isn't there."""
+    resolved = resolve_program(name, env)
+    if resolved is None:
+        raise ProgramProblem(f"the agent program {name} isn't installed on this computer")
+    real = os.path.realpath(resolved)
+    try:
+        with open(real, "rb") as file:
+            head = file.read(_SHEBANG_BYTES)
+    except OSError:
+        return Invocation((resolved,))
+    if not head.startswith(b"#!"):
+        return Invocation((resolved,))
+    words = head[2:].split(b"\n", 1)[0].decode("utf-8", errors="replace").split()
+    if not words:
+        return Invocation((resolved,))
+    if Path(words[0]).name != "env":
+        return Invocation((resolved,))  # an interpreter named by its own path: the system starts it as it is
+    words = [w for w in words[1:] if w != "-S"]
+    if not words:
+        return Invocation((resolved,))
+    interpreter, extra = words[0], words[1:]
+    path = (env if env is not None else os.environ).get("PATH")
+    if shutil.which(interpreter, path=path):
+        return Invocation((resolved,))  # `env` finds it on the program's own path as it is
+    found = _interpreter(interpreter, resolved, real, env)
+    if found is None:
+        named = Path(interpreter).name
+        raise ProgramProblem(
+            f"the agent program {name} is a script that needs {named}, and {named} isn't beside it or in the usual "
+            "install folders; give the agent's full path in the account's settings, or install it where it brings "
+            "its own"
+        )
+    return Invocation((found, *extra, real), (str(Path(found).parent),))
+
+
+def _interpreter(named: str, link: str, real: str, env: Mapping[str, str] | None) -> str | None:
+    """The interpreter a script names, by its own path: the absolute path it names when that is there, else its name
+    beside the program's link, beside the file the link points to, then where `resolve_program` looks."""
+    if os.path.isabs(named) and Path(named).is_file():
+        return named
+    base = Path(named).name
+    for folder in (Path(link).parent, Path(real).parent):
+        candidate = folder / base
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return resolve_program(base, env)
+
+
 def _text(value: Any) -> str:
     """A program's output as text, whether it came as text, bytes or nothing."""
     if isinstance(value, bytes):
@@ -165,7 +287,7 @@ class CliAgentAdapter:
     #: The program adds its own instructions to every request, so the account check measures that fixed overhead.
     adds_overhead = True
 
-    def __init__(self, settings: Any, secret: str | None = None, *, runner: Runner = subprocess.run):
+    def __init__(self, settings: Any, secret: str | None = None, *, runner: Runner = run_in_group):
         agent = getattr(settings, "agent", None)
         if agent is None or not agent.command:
             raise AiError("other", "this account has no agent command set up")
@@ -235,12 +357,10 @@ class CliAgentAdapter:
         env = self._env(home)
         # The restricted path first, then the usual install folders of the person running the app. The program still
         # sees only the restricted environment.
-        lookup = dict(os.environ)
-        lookup["PATH"] = env.get("PATH", "")
-        resolved = resolve_program(args[0], lookup)
-        if resolved is None:
-            raise AiError("provider_down", f"the agent program {args[0]} isn't installed on this computer", sent=False)
-        args[0] = resolved
+        try:
+            args, env = self._started(args, env)
+        except ProgramProblem as err:
+            raise AiError("provider_down", str(err), sent=False) from None
         if self.agent.max_output_env and max_output:
             env[self.agent.max_output_env] = str(max_output)
         started = time.monotonic()
@@ -287,6 +407,16 @@ class CliAgentAdapter:
                 said = None
             out = said.strip() if isinstance(said, str) else out
         return "\n".join(part for part in (out, stream) if part)
+
+    def _started(self, args: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+        """The arguments and environment that start the program in `args[0]`, the same for a run, the version, the
+        sign-in and so the connection check: found by its own path from the restricted path and the usual install
+        folders (the app's own environment for everything but PATH), a script through its interpreter. Raises
+        `ProgramProblem`."""
+        lookup = dict(os.environ)
+        lookup["PATH"] = env.get("PATH", "")
+        program = invocation(args[0], lookup)
+        return [*program.argv, *args[1:]], program.env(env)
 
     def _env(self, home: Path | None = None) -> dict[str, str]:
         env = {name: os.environ[name] for name in (*BASE_ENV, *self.agent.pass_env) if name in os.environ}
@@ -495,14 +625,19 @@ class CliAgentAdapter:
     def program_version(self) -> str | None:
         """The agent program's own version line, or None when it can't be read (not installed, no answer, an error or
         too slow). It runs with the same allowlisted environment as a run, and never reads the version from a run."""
-        args = self.agent.version_command or [self.agent.command[0], "--version"]
+        try:
+            args, env = self._started(
+                list(self.agent.version_command or [self.agent.command[0], "--version"]), self._env()
+            )
+        except ProgramProblem:
+            return None
         with _scratch() as scratch:
             try:
                 done = self._runner(  # noqa: S603 - the account's own program, arguments as a list, no shell
                     args,
                     input="",
                     cwd=scratch,
-                    env=self._env(),
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -529,13 +664,17 @@ class CliAgentAdapter:
         if not agent.identity_command:
             return IdentityUnknown("this program has no way to say")
         shown = " ".join(agent.identity_command)
+        try:
+            args, env = self._started(list(agent.identity_command), self._env())
+        except ProgramProblem as err:
+            return IdentityUnknown(str(err))
         with _scratch() as scratch:
             try:
                 done = self._runner(  # noqa: S603 - the account's own program, arguments as a list, no shell
-                    agent.identity_command,
+                    args,
                     input="",
                     cwd=scratch,
-                    env=self._env(),
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

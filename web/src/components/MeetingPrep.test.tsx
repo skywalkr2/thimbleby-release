@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
+import { clockTime } from "../lib/dates";
 import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
@@ -171,7 +172,7 @@ test("a promise someone owes you can be followed up from its line: the message i
   });
   const row = await rowOf(`Follow up with ${ANA}: Return the contract has gone quiet`);
   await menuOf(user, row);
-  await user.click(await screen.findByRole("menuitem", { name: "Send a follow-up" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Draft a follow-up" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST acts")).toHaveLength(1));
   expect(calls.find((c) => c.route === "POST acts")?.body).toEqual({
     kind: "message",
@@ -188,7 +189,7 @@ test("a promise the person made has no follow-up to send, and Snooze is a list o
   today([quiet("to")]);
   const row = await rowOf(`Follow up with ${ANA}: Return the contract has gone quiet`);
   await menuOf(user, row);
-  expect(screen.queryByRole("menuitem", { name: "Send a follow-up" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Draft a follow-up" })).toBeNull();
   const days = (await screen.findAllByRole("menuitem")).map((x) => x.textContent);
   expect(days).toHaveLength(2);
   expect(days[0]).toMatch(/^Tomorrow/);
@@ -404,4 +405,58 @@ test("a repeating meeting's line says when there is no agenda and with nobody el
   const row = await rowOf("Prepare for Print sync");
   expect(row).toHaveTextContent("No agenda yet");
   expect(row).not.toHaveTextContent("with 0 others");
+});
+
+// ---- what is known (S-0932) --------------------------------------------------------------------------------------------
+
+const SOURCE = "Studio calendar";
+const known = (over: Partial<NonNullable<Prep["known"]>> = {}): NonNullable<Prep["known"]> => ({
+  time: "checked",
+  checked_at: "2026-10-21T08:42:00-04:00",
+  source: SOURCE,
+  source_status: "current",
+  agenda: "unknown",
+  availability: "unknown",
+  ...over,
+});
+
+test("the prep says its time and attendees as last checked, with that check's time, and the agenda and availability as unknown when they are", async () => {
+  entryPage(prep({ known: known() }));
+  const list = await screen.findByRole("list", { name: "What is known" });
+  // The time is the check's own, on the person's clock.
+  expect(list).toHaveTextContent(`Time and attendees · checked`);
+  expect(list).toHaveTextContent(clockTime("2026-10-21T08:42:00-04:00"));
+  expect(within(list).getByText("Agenda · not known")).toBeInTheDocument();
+  expect(within(list).getByText("Availability · someone hasn't answered")).toBeInTheDocument();
+});
+
+test("a prep whose source is behind says the time is only as last checked, never as checked now", async () => {
+  entryPage(prep({ known: known({ source_status: "waiting" }) }));
+  const list = await screen.findByRole("list", { name: "What is known" });
+  expect(list).toHaveTextContent(`last checked`);
+  expect(list).toHaveTextContent(`${SOURCE} is behind, so this may have changed.`);
+  expect(within(list).queryByText(/^Time and attendees · checked /)).toBeNull();
+});
+
+test("an entry nobody has checked and the person's own entry say so, and a known agenda is not called unknown", async () => {
+  entryPage(prep({ known: known({ time: "unchecked", checked_at: null, source: null, source_status: null, agenda: "known", availability: "nobody" }) }));
+  const list = await screen.findByRole("list", { name: "What is known" });
+  expect(list).toHaveTextContent("Time and attendees · not checked yet");
+  expect(list).toHaveTextContent("Agenda · on the entry");
+  expect(list).not.toHaveTextContent("Availability");
+  cleanup();
+  entryPage(prep({ known: known({ time: "yours", checked_at: null, source: null, source_status: null }) }));
+  expect(await screen.findByText("Time and attendees · your own entry")).toBeInTheDocument();
+});
+
+test("the guide's outline is marked as a suggestion, not a fact about the meeting", async () => {
+  entryPage(
+    prep({
+      role: "attend",
+      known: known(),
+      guide: [{ key: "raise", items: [item({ kind: "promised_to", id: "ACT-1", text: "Send the cover" })] }],
+    }),
+  );
+  const mark = await screen.findByText("Suggestion");
+  expect(mark.closest("[data-suggestion]")).toHaveTextContent("It isn't a fact about this meeting.");
 });

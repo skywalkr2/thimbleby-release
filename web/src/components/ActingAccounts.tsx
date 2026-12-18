@@ -36,7 +36,8 @@ export function ActingAccounts() {
     // browser lets it through, and sent to the service once its address is known.
     // In the app's own window no pop-up opens: the service's page opens in the person's own browser instead.
     const away = inAppWindow();
-    const win = on && account.sign_in && !away ? window.open("", "_blank") : null;
+    // Turning it off opens the page too: the account signs in again for reading only.
+    const win = account.sign_in && !away ? window.open("", "_blank") : null;
     if (on && account.sign_in && !away && !win) {
       setProblem(t("sign_in.window.blocked"));
       return;
@@ -65,7 +66,28 @@ export function ActingAccounts() {
         rememberFingerprint(client, saved.fingerprint);
         openInBrowser(started.url);
       }
+      // Turning it off on a signed-in account asks the service to drop the wider access and signs in again for reading only.
+      const stopped = !on && account.sign_in ? await api.stopActing(account.sign_in, account.id, away) : null;
+      if (stopped?.url && win) {
+        win.location.href = stopped.url;
+      } else if (stopped?.url && away) {
+        openInBrowser(stopped.url);
+      } else if (!started) {
+        // A window already sent to the service's page stays open; one with nothing to show is closed.
+        closeWindow();
+      }
       await afterSave(saved, { message: t(on ? "acting.on_toast" : "acting.off_toast", { account: account.label }) });
+      if (stopped && stopped.revoke !== "reading_only") {
+        setProblem(
+          [
+            t("acting.off.sign_in_again", { account: account.label }),
+            stopped.revoke === "unsupported" ? t("acting.off.service_keeps", { account: account.label }) : "",
+            stopped.revoke === "failed" ? t("acting.off.revoke_failed", { account: account.label }) : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        );
+      }
       await client.invalidateQueries({ queryKey: ["act-accounts"] });
     } catch (err) {
       closeWindow();

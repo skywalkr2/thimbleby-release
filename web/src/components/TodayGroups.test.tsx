@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -75,24 +75,43 @@ afterEach(() => {
   forgetLine();
 });
 
-const groupOf = (name: string) => screen.getByRole("heading", { level: 3, name: new RegExp(`^${name}`) }).closest("section") as HTMLElement;
-/** The group once its lines are drawn (while they load, its heading stands over placeholders). */
-const loaded = (name: string) =>
+/** What setup has not finished is its own card, under its own heading. */
+const setupCard = () => screen.getByRole("heading", { level: 3, name: /^Finish setting up/ }).closest("section") as HTMLElement;
+/** The one Needs you list: every row is in it, whatever its type. */
+const listOf = () => document.querySelector<HTMLElement>("[data-queue-list]") as HTMLElement;
+/** The list once its lines are drawn (while they load, placeholders stand in it); the setup card for "Finish setting up". */
+const loaded = (type?: string) =>
   waitFor(() => {
-    const group = groupOf(name);
-    expect(rowsOf(group).length).toBeGreaterThan(0);
-    return group;
+    const list = type === "Finish setting up" ? setupCard() : listOf();
+    expect(list && rowsOf(list).length).toBeGreaterThan(0);
+    return list;
   });
 /** The lines a group draws: the queue's own and the accounts'. */
 const rowsOf = (group: HTMLElement) => Array.from(group.querySelectorAll<HTMLElement>("[data-queue-line], [data-account-line]"));
 
 // ---- an account that is not being read --------------------------------------------------------------------------------------
 
+test("an account that isn't being read is an undated At-risk row: it comes after the lines that rank ahead of one, never above a decision or overdue work", async () => {
+  const ahead = { ahead_of_undated_risk: true };
+  show(
+    [
+      { ...decision(1, "risk"), ...ahead },
+      { ...decision(2), ...ahead },
+      { ...decision(3, "review") },
+    ],
+    { "GET watch": () => [expired()] },
+  );
+  const list = await loaded();
+  await waitFor(() => expect(list.querySelector("[data-account-line]")).not.toBeNull());
+  const order = rowsOf(list).map((row) => (row.hasAttribute("data-account-line") ? "account" : (row.textContent ?? "").match(/Question \w+ \d/)?.[0]));
+  expect(order).toEqual(["Question risk 1", "Question decide 2", "account", "Question review 3"]);
+});
+
 test("an expired account is the first line at risk, naming its side and since when, tinted, with the screen's one filled Sign in again, and it is counted", async () => {
   show([decision(1, "risk")], { "GET watch": () => [expired()] });
   const risk = await loaded("At risk");
   const first = rowsOf(risk)[0];
-  expect(first).toHaveTextContent(/^Your Example mail account's mail isn't being read · since /);
+  expect(first).toHaveTextContent(/^At riskYour Example mail account's mail isn't being read · since /);
   expect(first).not.toHaveTextContent("@example.com");
   expect(within(first).getByRole("button", { name: /Sign in again/ })).toHaveAttribute("data-weight", "filled");
   // It is the only tinted row of the group, and the only filled button on the screen: the question under it is a plain row with an outlined button.
@@ -182,22 +201,21 @@ test("an assistant that worked and then stopped is At risk, not a gap in setup",
 
 // ---- a heavy day ---------------------------------------------------------------------------------------------------------------
 
-test("on a heavy day each group shows its first five lines and a button for the rest, and the page ends with the open to-dos", async () => {
+test("on a heavy day each type shows its first five lines in the one list, with one button for the rest, and the page ends with the open to-dos", async () => {
   const user = userEvent.setup();
   const lines = [...Array.from({ length: 12 }, (_, n) => decision(n + 1)), ...Array.from({ length: 22 }, (_, n) => decision(n + 1, "risk")), ...Array.from({ length: 8 }, (_, n) => decision(n + 1, "review"))];
   const waiting = { changed: { total: 0, new: 0 }, handled: { total: 0, new: 0 }, followups: { total: 0, new: 0 }, open: { total: 112, new: 0 } };
   const { onView } = show(lines, { "GET waiting": () => waiting });
-  const decide = await loaded("Decide");
-  expect(rowsOf(decide)).toHaveLength(5);
-  expect(rowsOf(groupOf("At risk"))).toHaveLength(5);
-  expect(rowsOf(groupOf("Review"))).toHaveLength(5);
-  await user.click(within(decide).getByRole("button", { name: "Show 7 more" }));
-  expect(rowsOf(groupOf("Decide"))).toHaveLength(12);
+  const list = await loaded();
+  const typed = (type: string) => rowsOf(list).filter((row) => row.querySelector(`[data-row-type="${type}"]`));
+  expect([typed("decide"), typed("risk"), typed("review")].map((rows) => rows.length)).toEqual([5, 5, 5]);
+  await user.click(within(list).getByRole("button", { name: "Show 27 more" }));
+  expect(rowsOf(listOf())).toHaveLength(42);
   expect(await screen.findByText("112 open to-dos")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Open To-dos" }));
   expect(onView).toHaveBeenCalledWith("work/open");
-  await user.click(within(groupOf("Decide")).getByRole("button", { name: "Show fewer" }));
-  expect(rowsOf(groupOf("Decide"))).toHaveLength(5);
+  await user.click(within(listOf()).getByRole("button", { name: "Show fewer" }));
+  expect(rowsOf(listOf())).toHaveLength(15);
 });
 
 test("a day below the threshold shows every line, and no count of open to-dos", async () => {
@@ -234,4 +252,51 @@ test("no part of an account's address is on Today: one account of a service is n
   show([], { "GET watch": () => [expired({ ...several, connector_label: "" })], "GET sign-ins": () => [] });
   expect(await screen.findByText(/^Your account's mail isn't being read/)).toBeInTheDocument();
   expect(all()).not.toMatch(/@|harper|quinn/i);
+});
+
+// ---- a side is read from the server, and only its own answer is drawn under it -------------------------------------------------
+
+test("under a side only that side's answer is drawn, even when the older Everything answer arrives last", async () => {
+  const everywhere: Line = { ...decision(1), key: "question:Q-all", text: "Everything-only question?", question: "Q-all", blocks: [{ action: "ACT-B", text: "Reply to the Lantern printer", due: "2026-10-19T08:00:00+00:00" }], needed_by: "2026-10-19T08:00" };
+  const own: Line = { ...decision(2), key: "question:Q-own", text: "Own question?", question: "Q-own", side: SIDE.project, needed_by: "2026-10-19T12:00" };
+  let releaseEverything: (lines: Line[]) => void = () => undefined;
+  let releaseSide: (lines: Line[]) => void = () => undefined;
+  const slowEverything = new Promise<Line[]>((resolve) => (releaseEverything = resolve));
+  const slowSide = new Promise<Line[]>((resolve) => (releaseSide = resolve));
+  show([], { "GET today/queue": () => slowEverything, [`GET today/queue?side=${SIDE.project}`]: () => slowSide });
+  // Under Everything the answer has not come; the person picks side A.
+  await act(async () => setSideChoice(SIDE.project));
+  const nothingFromEverything = () => {
+    expect(screen.queryByText("Everything-only question?")).toBeNull();
+    expect(screen.queryByText(/Lantern printer/)).toBeNull();
+    expect(screen.queryByText(/needed by .*8:00|needed by .*08:00/i)).toBeNull();
+  };
+  nothingFromEverything();
+  // A's answer comes first: only A's rows show.
+  await act(async () => releaseSide([own]));
+  expect(await screen.findByText("Own question?")).toBeInTheDocument();
+  nothingFromEverything();
+  // The older Everything answer arrives last: it is not drawn under A.
+  await act(async () => releaseEverything([everywhere, own]));
+  await act(async () => undefined);
+  nothingFromEverything();
+  expect(Array.from(document.querySelectorAll("[data-queue-line]")).map((row) => row.getAttribute("data-line-key"))).toEqual(["question:Q-own"]);
+});
+
+test("with a side chosen Today's count is that side's own list: two sides with different totals, each as many as its rows", async () => {
+  const mine = (side: string, n: number): Line[] => Array.from({ length: n }, (_, i) => line("decision", { key: `question:Q-${side}-${i}`, group: "decide", text: `${side} question ${i}?`, question: `Q-${side}-${i}`, side }));
+  const own: Record<string, Line[]> = { [SIDE.project]: mine(SIDE.project, 1), [OTHER.project]: mine(OTHER.project, 3) };
+  const routes: Routes = { "GET today/queue": () => [...own[SIDE.project], ...own[OTHER.project]] };
+  for (const side of [SIDE.project, OTHER.project]) routes[`GET today/queue?side=${side}`] = () => own[side];
+  const heading = () => document.querySelector("h1, [data-page-header]")?.parentElement?.textContent ?? "";
+  for (const side of [SIDE.project, OTHER.project]) {
+    setSideChoice(side);
+    show([], routes);
+    await waitFor(() => expect(document.querySelectorAll("[data-queue-list] > li [data-queue-line]")).toHaveLength(own[side].length));
+    const shown = own[side].length;
+    expect(heading()).toMatch(new RegExp(`\\b${shown} things? on the .* side needs? you`, "i"));
+    expect(heading()).not.toMatch(new RegExp(`\\b${own[SIDE.project].length + own[OTHER.project].length} things? .*need`, "i"));
+    cleanup();
+  }
+  expect(own[SIDE.project].length).not.toBe(own[OTHER.project].length);
 });

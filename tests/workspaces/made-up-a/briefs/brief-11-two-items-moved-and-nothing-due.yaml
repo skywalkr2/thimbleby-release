@@ -1,0 +1,18 @@
+id: brief-11-two-items-moved-and-nothing-due
+sample: 1
+title: Two promises' dates moved overnight and nothing is due, so both are named and the brief is not quiet
+received: '2026-10-26'
+now: '2026-10-26T09:00'
+form: morning
+given:
+- {kind: action, id: ACT-91, fields: {text: Send the draft deadline plan, owners: [{person: PER-1}], promised_to: [PER-2], due: '2026-11-03'}}
+- {kind: action, id: ACT-92, fields: {text: Send the review notes, owners: [{person: PER-1}], promised_to: [PER-3], due: '2026-11-04'}}
+then:
+- at: '2026-10-25T20:00'
+  update: {kind: action, id: ACT-91, rule: calendar, fields: {due: '2026-11-05'}}
+- at: '2026-10-25T20:05'
+  update: {kind: action, id: ACT-92, rule: calendar, fields: {due: '2026-11-06'}}
+expect:
+  changed:
+  - {kind: moved, change: meeting, text: Send the review notes, day: '2026-11-06', link: [action, ACT-92]}
+  - {kind: moved, change: meeting, text: Send the draft deadline plan, day: '2026-11-05', link: [action, ACT-91]}

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from engine.ai import pricing, spending
+from engine.ai.account_state import operational_fingerprint
 from engine.ai.adapters import Adapter, make_adapter
 from engine.ai.borrow import Borrowed, borrowed_path, chain
 from engine.ai.calibration import Calibration, estimate_tokens, learn_from_run, lookup, scaled
@@ -28,6 +29,7 @@ from engine.ai.task import (
 )
 from engine.config import Config
 from engine.legacy_names import private_dir
+from engine.made_up import made_up_hidden
 from engine.secrets import SecretError, resolve_secret
 from engine.storage import Store, WriteContext
 
@@ -207,21 +209,23 @@ def choices(
         raise NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier_name)), no_account=True)
     picked: list[Choice] = []
     refused: list[str] = []
+    stand_ins: list[str] = []
     blocked: list[str] = []
     waiting_on_identity: list[IdentityHeld] = []
-    for place, ref in enumerate([use] if use is not None else [tier_cfg.use, *tier_cfg.fallback]):
+    from engine.ai.chain import effective_chain
+
+    # The tier's effective chain: each distinct account and model once, so a backup naming exactly the main account and
+    # model is not tried again, and a different model of the same account is (`engine.ai.chain`).
+    refs = [use] if use is not None else [link.ref for link in effective_chain(cfg, tier_name)]
+    for place, ref in enumerate(refs):
         provider_name, _, model_key = ref.partition("/")
         provider = cfg.ai.providers.get(provider_name)
         if provider is None:
             refused.append(f"{provider_name} isn't one of your AI accounts")
             continue
-        # A fallback entry that names the account already doing the tier's work is not another account.
-        if (
-            use is None
-            and tier_cfg is not None
-            and place > 0
-            and provider_name == (tier_cfg.use or "").partition("/")[0]
-        ):
+        if provider.adapter == "stub" and made_up_hidden():
+            stand_ins.append(provider_name)
+            refused.append(f"{provider_name} isn't an AI account")
             continue
         # Only a backup waits for its check: the tier's main account is never one, even when it is also listed as one.
         if use is None and place > 0 and (tier_name, ref) in unchecked:
@@ -248,6 +252,8 @@ def choices(
     if not picked:
         if waiting_on_identity:
             raise waiting_on_identity[0]
+        if stand_ins and len(stand_ins) == len(refused):
+            raise NoProvider(_NO_ACCOUNT.format(work=work_in_words(tier_name)), no_account=True)
         raise NoProvider(
             "no AI account can take this: " + "; ".join(refused),
             level=data_level if blocked else None,
@@ -421,27 +427,35 @@ class Router:
         request is already waiting for the network, so a call that again finds none is not recorded as another run.
         `spend_limit` and `unpriced_ok`: what the person allowed for this run; an account in line whose estimate is
         above the limit, or unknown when an unpriced run isn't allowed, is never called."""
-        self._check_budget(task.kind)
+        # A limit already used up stops further charges, not work a flat plan pays for: the stop is kept here and each
+        # account in line is judged against it once chosen (a flat-rate account is admitted, a paid one refused).
+        stopped = self._budget_stop(task.kind)
         last: AiError | None = None
-        picked = choices(
-            self.cfg,
-            task.kind,
-            data_level,
-            tier=tier,
-            use=use,
-            content=content,
-            independent=independent,
-            unchecked=self._unchecked(),
-            identity_held=self._identity_held(task.kind, tier, use),
-        )
+        try:
+            picked = choices(
+                self.cfg,
+                task.kind,
+                data_level,
+                tier=tier,
+                use=use,
+                content=content,
+                independent=independent,
+                unchecked=self._unchecked(),
+                identity_held=self._identity_held(task.kind, tier, use),
+            )
+        except NoProvider:
+            if stopped is not None:
+                raise stopped from None  # with no account to judge, the spent limit is what the person is told
+            raise
         if task.audio is not None:
             options = self._that_transcribe(picked)
         elif task.image is not None:
             options = self._that_fit(task, self._that_read_images(picked))
         else:
             options = self._that_fit(task, list(picked))
-        paused: dict[str, datetime] = {}
-        offline = 0  # accounts that could not be reached at all
+        paused: dict[str, datetime] = {}  # each paused account, with when its limit resets
+        paused_choices = 0  # the choices not tried for a pause: one account's pause covers every model of it
+        offline = 0  # choices whose account could not be reached at all
         over: list[Choice] = []  # accounts in line that would cost more than the person allowed
         step_began = time.monotonic()
         step_limit = self.cfg.steward.ai_step_deadline_minutes * 60.0
@@ -457,10 +471,13 @@ class Router:
                 ) or (cost is not None and cost > spend_limit):
                     over.append(choice)
                     continue
+            if stopped is not None and not pricing.is_flat(self.cfg, choice.provider):
+                continue  # a limit used up: no account that charges is called
             held = self.pauses.until(choice.provider)
             if held is not None:
                 # A usage limit isn't over: this account isn't called, and the next in line takes the work.
                 paused[choice.provider] = held
+                paused_choices += 1
                 continue
             settings = self.cfg.ai.providers[choice.provider]
             started = self.now()
@@ -505,6 +522,7 @@ class Router:
                     if until is not None:
                         self.pauses.pause(choice.provider, until)
                         paused[choice.provider] = until
+                        paused_choices += 1
                     if err.kind in FALLBACK_ON:
                         continue
                     raise
@@ -518,7 +536,7 @@ class Router:
                 # An answer proves the limit has lifted, whatever reset time was written down earlier.
                 self.pauses.clear(choice.provider)
             return result, choice, run_id
-        if paused and len(paused) == len(options):
+        if paused and paused_choices == len(options):
             account, until = min(paused.items(), key=lambda item: item[1])
             lent = self._lent(options[0].tier, independent) if use is None else None
             if lent is not None:
@@ -549,12 +567,14 @@ class Router:
                 else waiting_text(self.cfg, account, until, self.now(), data_level=data_level),
                 tier=options[0].tier,
             )
+        if last is None and stopped is not None:
+            raise stopped  # every account left to try would charge
         if last is None and over:
             raise BudgetReached(
                 "the accounts left to try would cost more than you allowed for this run, or their price isn't known"
             )
         assert last is not None
-        if offline and offline + len(paused) + len(over) == len(options):
+        if offline and offline + paused_choices + len(over) == len(options):
             raise NetworkOffline(last.detail)
         raise last
 
@@ -647,9 +667,26 @@ class Router:
         limits = self.cfg.ai.rate_limits
         held = held if held is not None else _Held()
         estimate = self._price_of(task, choice)
+        flat = pricing.is_flat(self.cfg, choice.provider)
+        if flat:
+            estimate = None  # a flat plan's call holds no money: only money actually charged counts toward a limit
         for attempt in range(limits.tries if wait else 1):
             started, clock = self.now(), time.monotonic()
-            held.hold = spending.admit(self.store, self.cfg.ai.budgets, task.kind, estimate, started)
+            held.hold = spending.admit(
+                self.store,
+                self.cfg.ai.budgets,
+                task.kind,
+                estimate,
+                started,
+                about={
+                    "provider": choice.provider,
+                    "model": choice.model_id,
+                    "tier": choice.tier,
+                    "request": request_id,
+                    "settings": operational_fingerprint(self.cfg, choice.provider),
+                },
+                flat=flat,  # a flat plan charges nothing, so a spent limit never stops it
+            )
             try:
                 return adapter.run(self._for_model(adapter, task, choice), choice.model_id)
             except AiError as err:
@@ -848,6 +885,15 @@ class Router:
             return None
         return options[0] if options else None
 
+    def blocked_for(self, kind: str, data_level: str = "internal") -> tuple[str, ...]:
+        """The accounts that would take a run of `kind` but may not see material at `data_level`; none when an account
+        takes the work or when no account is set up for it."""
+        try:
+            choices(self.cfg, kind, data_level, tier=self._tier_for(kind), unchecked=self._unchecked())
+        except NoProvider as err:
+            return tuple(dict.fromkeys(ref.partition("/")[0] for ref in err.blocked)) if err.level else ()
+        return ()
+
     def _tier_for(self, kind: str) -> str:
         """The tier a kind of work runs on now: the workspace's `ai.tasks.<kind>.tier`, then the tier the kind declares,
         then its role's tier, then the usual one; a plugin's own tier, once the person mapped it, is itself, and else
@@ -902,9 +948,18 @@ class Router:
         return spending.totals(self.store, self.now(), kind)
 
     def _check_budget(self, kind: str | None = None) -> None:
-        """Refuse before anything is chosen when a limit is already used up. The call itself is admitted, with its
-        estimate, on the account it runs on (`_run_paced`)."""
+        """Raise `BudgetReached` when a limit is already used up. The call itself is admitted, with its estimate, on the
+        account it runs on (`_run_paced`)."""
         spending.check(self.store, self.cfg.ai.budgets, kind, self.now())
+
+    def _budget_stop(self, kind: str | None = None) -> BudgetReached | None:
+        """The refusal for a limit already used up, or None. It stops further charges only: an account that charges
+        is never called while it stands, and a flat-rate account goes on."""
+        try:
+            self._check_budget(kind)
+        except BudgetReached as err:
+            return err
+        return None
 
     def _that_transcribe(self, options: list[Choice]) -> list[Choice]:
         """Keep only the accounts whose model is listed as turning speech into text, by the model's catalog entry or
@@ -1087,6 +1142,10 @@ class Router:
             "provider": choice.provider,
             "model": result.model_served if result else choice.model_id,
             "tier": choice.tier,
+            # The settings the call began under, kept on its hold when it was admitted: settings saved while it ran
+            # are never credited with it.
+            "settings": (hold.about.get("settings") if hold is not None else None)
+            or operational_fingerprint(self.cfg, choice.provider),
             "input_chars": task.size,
             "output_chars": len(result.text) if result else 0,
             "packet_parts": packet_tokens_by_part(task),
@@ -1108,6 +1167,6 @@ class Router:
             "started_at": started.isoformat(),
             "knowledge": task.knowledge,
         }
-        run_id = spending.settle(self.store, hold, data, _SYSTEM)
+        run_id = spending.settle(self.store, hold, spending.flat_apart(self.cfg, data), _SYSTEM)
         self._learn(choice, task, result)
         return run_id

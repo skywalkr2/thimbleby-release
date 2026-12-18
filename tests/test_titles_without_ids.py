@@ -22,7 +22,7 @@ from engine.id_words import title_of
 from engine.intake import hand_in
 from engine.ops import OP_MODELS
 from engine.storage import Store, WriteContext
-from engine.today_queue import queue
+from engine.today_queue import queue, routine_queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
 from tests.test_corrections import NOW, pm_of
@@ -134,7 +134,7 @@ def review_line(env, *, also_hold: bool = False):
     handed = hand_in(ws, store, pasted=RAW, now=NOW)
     cs_id = process(ws, store, cfg, Router(cfg, store, env={}), handed.request, now=NOW)
     assert all(o["status"] == "applied" for o in store.read().get("changeset", cs_id).data["ops"])
-    return action, next(line for line in queue(ws, store, cfg, NOW) if line.kind == "review")
+    return action, next(line for line in routine_queue(ws, store, cfg, NOW) if line.kind == "review")
 
 
 def test_a_review_line_is_titled_by_the_item_and_holds_no_id(env):
@@ -245,7 +245,7 @@ def test_the_sweep_rewords_an_old_label_from_the_record(env):
     title = words(store.read().get("action", action).data)
     assert f"'{title}'" in label and not ID.search(label)
     assert outward.sweep_ids(store, cfg) == 0  # nothing left to do
-    line = next(line for line in queue(ws, store, cfg, NOW) if line.kind == "review")
+    line = next(line for line in routine_queue(ws, store, cfg, NOW) if line.kind == "review")
     assert line.subject == ADDED and not ID.search(line.subject)
 
 

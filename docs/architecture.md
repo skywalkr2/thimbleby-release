@@ -12,8 +12,8 @@ does; the plugin contract is in [`plugin-guide.md`](plugin-guide.md).
 - **`web/`** is the screens, in React and TypeScript. The API serves the built screens.
 - **`plugins/`** holds the define-your-own kit and an example plugin. Anything that belongs to one kind of work is a plugin;
   the core imports nothing from a plugin.
-- **`deploy/`** holds what the installers for Windows and macOS need, and **`workspaces/`** holds two made-up workspaces for
-  tests and the demo.
+- **`deploy/`** holds what the installers for Windows and macOS need, and **`tests/workspaces/`** holds two made-up workspaces,
+  used only by the tests.
 
 ## The loop
 

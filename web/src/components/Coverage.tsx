@@ -9,7 +9,7 @@ import { EmptyState } from "../ui/EmptyState";
 import styles from "./Today.module.css";
 
 export interface Part {
-  kind: "read" | "looked" | "unread" | "stale" | "pending";
+  kind: "read" | "looked" | "unread" | "throttled" | "stale" | "quiet" | "older" | "pending";
   text: string;
   key: string;
 }
@@ -25,8 +25,24 @@ function useParts(found: Coverage): Part[] {
     const today = todayOn(new Date(found.last)) === todayOn(now);
     parts.push({ kind: "read", key: "read", text: today ? tn("coverage.read", found.read.length, { when }) : tn("coverage.read_earlier", found.read.length, { when }) });
   }
-  // Said once for each day, however many mailboxes were taken in from it.
-  for (const from of new Set(found.read.map((source) => source.looked_back_to).filter(Boolean))) {
+  // Mail the person chose to leave out (From now on) is said for its account, with the day the choice began; it is never "not read
+  // yet", because it is never going to be. One line for each account, and the earliest day any of its sources began on, so the
+  // line is true for every one of them.
+  const chosen = new Map<string, string>();
+  for (const source of found.read) {
+    if (!source.from_now_on) continue;
+    const who = source.account || source.label;
+    const kept = chosen.get(who);
+    if (kept === undefined || source.from_now_on < kept) chosen.set(who, source.from_now_on);
+  }
+  for (const [who, from] of chosen) parts.push({ kind: "looked", key: `from-now:${who}`, text: t("coverage.from_now", { account: who, date: day(from) }) });
+  // Older mail that waits for the person's answer to how far back is said so, naming the account: it is not "not read yet", because
+  // nothing reads it until they choose.
+  const waiting = new Set<string>();
+  for (const source of found.read) if (source.older_waits && !source.from_now_on) waiting.add(source.account || source.label);
+  for (const who of waiting) parts.push({ kind: "looked", key: `waits:${who}`, text: t("coverage.older_waits", { account: who }) });
+  // Older mail that is still to be read is said once for each day, however many mailboxes were taken in from it.
+  for (const from of new Set(found.read.filter((source) => !source.from_now_on && !source.older_waits).map((source) => source.looked_back_to).filter(Boolean))) {
     parts.push({ kind: "looked", key: `looked:${from}`, text: t("coverage.not_looked_at", { date: day(from as string) }) });
   }
   // The sources of one account that couldn't be read are one part naming the account, not one part for each of them.
@@ -61,7 +77,16 @@ function useParts(found: Coverage): Part[] {
       : t(`coverage.${kind}.never`, { label });
     parts.push({ kind: "unread", key: `unread:${source.id}`, text });
   }
+  // A service that asked the app to slow down says so, with when it tries again when that is known: waiting is never "read".
+  for (const source of found.throttled) {
+    const retry = source.last?.retry_at;
+    const text = retry ? t("coverage.throttled.until", { label: source.label, when: whenWords(retry, now, t) }) : t("coverage.throttled.untimed", { label: source.label });
+    parts.push({ kind: "throttled", key: `throttled:${source.id}`, text });
+  }
   for (const source of found.stale) parts.push({ kind: "stale", key: `stale:${source.id}`, text: t("coverage.stale.since", { label: source.label, when: whenWords(source.read_at!, now, t) }) });
+  // A folder with no new file, and a source serving an older copy, are said as they are: never "read, nothing new".
+  for (const source of found.quiet) parts.push({ kind: "quiet", key: `quiet:${source.id}`, text: t("coverage.quiet.since", { label: source.label, date: day(source.quiet_since!) }) });
+  for (const source of found.older) parts.push({ kind: "older", key: `older:${source.id}`, text: t("coverage.older_copy", { label: source.label }) });
   for (const source of found.pending) parts.push({ kind: "pending", key: `pending:${source.id}`, text: t("coverage.pending", { label: source.label }) });
   return parts;
 }

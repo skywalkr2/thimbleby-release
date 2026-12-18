@@ -176,6 +176,8 @@ def proposal_ids(view: Any, state: CatchUp | None) -> set[str]:
         return set()
     chosen = {s for g in state.groups for s in g.signals}
     found = set(state.rules)
+    if not chosen:
+        return found  # nothing was chosen, so no record cites a chosen correction
     for kind in (*knowledge.KINDS, "rule"):
         for stored in view.list(kind):
             data = stored.data
@@ -242,6 +244,7 @@ def move_held_rules(store: Any, cfg: Any, now: datetime) -> list[str]:
                 now=now.isoformat(),
                 hold_days=settings.discards_hold_days,
                 alike=settings.discard_similarity,
+                cfg=cfg,
             )
             quote = ((outcome["op"].get("evidence") or {}).get("quote")) or None
             evidence = {"source": source or "note", "quote": quote} if quote else None
@@ -342,7 +345,9 @@ def queue_learning(ws: Any, store: Any, cfg: Any, router: Any = None, now: datet
     now = now or datetime.now(UTC)
     with changing(state_path(store)):
         view = store.read()
-        requests = {sid: r for r in view.list("request") if (sid := learn.signal_of(r.data)) is not None}
+        # Only the learning requests are read: the database passes over the others by their task.
+        learning = view.shared_valued("request", "task", learn.LEARNING_TASKS)
+        requests = {sid: r for r in learning if (sid := learn.signal_of(r.data)) is not None}
         picked = [s for g in waiting(view, state) if (s := _to_learn_from(view, g, requests)) is not None]
         if not picked:
             return []

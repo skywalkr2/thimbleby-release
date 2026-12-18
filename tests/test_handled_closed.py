@@ -53,9 +53,9 @@ def test_mail_stays_listed_for_the_keep_days_then_leaves_both_lists_and_no_recor
             len(store.read().ledger()),
         )
         day_29 = handled.listing(ws, store, cfg, "set_aside", "reason", "", NOW + timedelta(days=29))
-        assert day_29["counts"] == {"set_aside": 1, "read": 1} and day_29["kept_days"] == 30
+        assert day_29["counts"] == {"work": 0, "set_aside": 1, "read": 1} and day_29["kept_days"] == 30
         day_31 = handled.listing(ws, store, cfg, "set_aside", "reason", "", NOW + timedelta(days=31))
-        assert day_31["counts"] == {"set_aside": 0, "read": 0} and day_31["groups"] == []
+        assert day_31["counts"] == {"work": 0, "set_aside": 0, "read": 0} and day_31["groups"] == []
         assert handled.listing(ws, store, cfg, "read", "reason", "", NOW + timedelta(days=31))["groups"] == []
         after = (
             {(r.id, r.version) for kind in ("snapshot", "request", "source") for r in store.read().list(kind)},
@@ -74,7 +74,7 @@ def test_the_keep_days_setting_decides_how_long(tmp_path):
         assert cfg.watch.handled_keep_days == 7
         assert handled.listing(ws, store, cfg, "read", "reason", "", NOW + timedelta(days=6))["counts"]["read"] == 1
         late = handled.listing(ws, store, cfg, "read", "reason", "", NOW + timedelta(days=8))
-        assert late["counts"] == {"set_aside": 0, "read": 0} and late["kept_days"] == 7
+        assert late["counts"] == {"work": 0, "set_aside": 0, "read": 0} and late["kept_days"] == 7
     finally:
         store.close()
 
@@ -101,11 +101,11 @@ def test_the_api_lists_nothing_older_than_the_keep_days_and_says_how_long_mail_i
     for tab in ("set_aside", "read"):
         body = client.get(f"{api}/handled", params={"tab": tab}).json()
         assert body["groups"] == [] and body["kept_days"] == 30
-        assert body["counts"] == {"set_aside": 0, "read": 0}
+        assert body["counts"] == {"work": 0, "set_aside": 0, "read": 0}
     fresh_ws, fresh_cfg, fresh_store, _ = aged(tmp_path / "fresh", 2)
     fresh_store.close()
     client, api = client_for(fresh_ws, fresh_cfg)
-    assert client.get(f"{api}/handled").json()["counts"] == {"set_aside": 1, "read": 1}
+    assert client.get(f"{api}/handled").json()["counts"] == {"work": 0, "set_aside": 1, "read": 1}
 
 
 def test_the_keep_days_setting_refuses_zero(tmp_path):
@@ -142,7 +142,7 @@ def test_a_change_a_rule_closed_is_a_row_with_its_rule_its_reason_and_its_kind_o
     assert row["item"] == "other", "the test source is neither mail, a file nor a page"
     (group,) = view["groups"]
     assert group["key"] == group["label"] == row["reason"] and group["count"] == 1
-    assert view["counts"] == {"set_aside": 1, "read": 0}
+    assert view["counts"] == {"work": 0, "set_aside": 1, "read": 0}
     assert view["kinds"] == [{"item": "other", "count": 1}]
     assert client.get(f"{api}/handled/counts").json() == {**view["counts"], "today": 0}
 
@@ -262,7 +262,7 @@ def test_the_set_aside_tab_lists_both_a_set_aside_mail_and_a_file_a_rule_closed_
     body = closed_view(client, api)
     rows = [i for g in body["groups"] for i in g["items"]]
     assert {(r["tab"], r["item"]) for r in rows} == {("set_aside", "mail"), ("closed", "file")}
-    assert body["counts"] == {"set_aside": 2, "read": 0} and body["tab"] == "set_aside"
+    assert body["counts"] == {"work": 0, "set_aside": 2, "read": 0} and body["tab"] == "set_aside"
     assert {k["item"] for k in body["kinds"]} == {"mail", "file"}
     mail_row = next(r for r in rows if r["item"] == "mail")
     file_row = next(r for r in rows if r["item"] == "file")

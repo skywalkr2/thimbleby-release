@@ -14,6 +14,7 @@ from engine.ai.adapters.stub import set_responder
 from engine.evaluate import load_cases
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, connection_answer, fixture_records
+from tests.followup_copy import copy_of
 
 TOKEN = "test-token-value"
 
@@ -49,7 +50,7 @@ def hand_in_case(client, base, worker, case_id: str) -> dict:
     r = client.post(f"{base}/handin", json={"note": c.get("note", ""), "pasted": c.get("pasted", "")})
     assert r.status_code == 200
     assert worker.run_pending() == 1
-    return next(item for item in client.get(f"{base}/changes").json() if item["id"] == r.json()["request"])
+    return client.get(f"{base}/changes/{r.json()['request']}").json()
 
 
 def test_a_hand_in_is_processed_and_shows_in_what_changed(api):
@@ -156,7 +157,9 @@ def test_followups_put_the_pm_first_and_mark_sent_clears_a_person(api):
     editor = by_role("Editor")
     sec = next(s for s in sections if s["person"] == editor["id"])
     assert sec["to_send"] > 0 and sec["message"]
-    counts = client.post(f"{base}/followups/{editor['id']}/mark-sent", json={"text": sec["message"]}).json()
+    counts = client.post(
+        f"{base}/followups/{editor['id']}/mark-sent", json={"text": sec["message"], "held": copy_of(sec)}
+    ).json()
     assert counts["questions"] + counts["actions"] == sec["to_send"]
     sec = next(s for s in client.get(f"{base}/followups").json() if s["person"] == editor["id"])
     assert sec["to_send"] == 0 and sec["message"] == ""
@@ -169,7 +172,7 @@ def _waiting_action_of_the_editor(client, base):
     """Mark the editor's message sent, and return the editor's id and one action now waiting on them."""
     editor = by_role("Editor")
     sec = next(s for s in client.get(f"{base}/followups").json() if s["person"] == editor["id"])
-    client.post(f"{base}/followups/{editor['id']}/mark-sent", json={"text": sec["message"]})
+    client.post(f"{base}/followups/{editor['id']}/mark-sent", json={"text": sec["message"], "held": copy_of(sec)})
     sec = next(s for s in client.get(f"{base}/followups").json() if s["person"] == editor["id"])
     return editor["id"], sec["actions"][0]["id"]
 
@@ -251,7 +254,7 @@ def test_a_shared_first_name_asks_who_and_releases_with_the_choice(api):
     choice = ask["options"][0]["id"]
     url = f"{base}/changesets/{item['changeset']['id']}/ops/{held['index']}/release"
     assert client.post(url, json={"person": choice}).status_code == 200
-    after = next(i for i in client.get(f"{base}/changes").json() if i["id"] == item["id"])
+    after = client.get(f"{base}/changes/{item['id']}").json()
     assert after["changeset"]["ops"][held["index"]]["status"] == "applied"
 
 
@@ -277,7 +280,7 @@ def test_mark_sent_can_be_undone(api):
     client, base, _ = api
     editor = by_role("Editor")["id"]
     before = next(s for s in client.get(f"{base}/followups").json() if s["person"] == editor)
-    sent = client.post(f"{base}/followups/{editor}/mark-sent", json={}).json()
+    sent = client.post(f"{base}/followups/{editor}/mark-sent", json={"held": copy_of(before)}).json()
     body = {"question_ids": sent["question_ids"], "action_ids": sent["action_ids"]}
     assert client.post(f"{base}/followups/{editor}/unmark-sent", json=body).status_code == 200
     after = next(s for s in client.get(f"{base}/followups").json() if s["person"] == editor)
@@ -291,7 +294,7 @@ def test_answering_a_who_question_releases_the_item(api):
     url = f"{base}/questions/{held['ask']['id']}/answer"
     assert client.post(url, json={"text": "no"}).status_code == 422
     assert client.post(url, json={"person": held["ask"]["options"][1]["id"]}).status_code == 200
-    after = next(i for i in client.get(f"{base}/changes").json() if i["id"] == item["id"])
+    after = client.get(f"{base}/changes/{item['id']}").json()
     assert after["changeset"]["ops"][held["index"]]["status"] == "applied"
 
 
@@ -337,7 +340,7 @@ def _stopped_request(client, base, worker):
 
 
 def _item(client, base, req):
-    return next(i for i in client.get(f"{base}/changes").json() if i["id"] == req)
+    return client.get(f"{base}/changes/{req}").json()
 
 
 def test_a_stopped_request_can_be_dismissed_and_put_back(api):
@@ -398,7 +401,9 @@ def test_a_reply_is_handed_in_against_its_question_and_closes_it(api):
 def test_people_can_be_added_renamed_and_removed_when_unused(api):
     client, base, _ = api
     new = client.post(f"{base}/people", json={"full_name": "Pat Example", "role": "Proofreader"}).json()["id"]
-    assert client.post(f"{base}/people", json={"full_name": "pat example"}).status_code == 409
+    twin = client.post(f"{base}/people", json={"full_name": "pat example"})
+    assert twin.status_code == 200 and twin.json()["id"] != new  # a name never settles who someone is
+    assert client.post(f"{base}/people/{twin.json()['id']}/remove").status_code == 200
     assert client.post(f"{base}/people/{new}", json={"full_name": "Pat Sample"}).status_code == 200
     names = {p["id"]: p["name"] for p in client.get(f"{base}/people").json()}
     assert names[new] == "Pat Sample"
@@ -504,7 +509,7 @@ def test_a_filed_note_says_which_project_it_went_under(api):
         worker,
         [{"op": "note", "text": "under", "project": project["id"]}, {"op": "note", "text": "loose"}],
     )
-    item = client.get(f"{base}/changes").json()[0]
+    item = client.get(f"{base}/changes/{client.get(f'{base}/changes').json()[0]['id']}").json()
     under, loose = item["changeset"]["ops"]
     assert under["meta"]["project"] == project["name"] and loose["meta"]["project"] is None
 
@@ -548,6 +553,19 @@ def test_a_test_on_the_accounts_own_row_clears_the_untested_state_through_the_ro
     answered = client.post(f"{base}/ai/accounts/{name}/test").json()
     assert answered[0]["ok"] is True
     assert client.get(f"{base}/status").json()["ai"] == {"state": "ok", "detail": None}
+
+
+def test_the_status_the_setup_steps_and_the_hand_in_line_agree_on_an_account_in_use_that_is_untested(api, monkeypatch):
+    """S-1136: an account in use whose test is stale is one answer on every screen: the status says it needs a check,
+    the AI setup step is done (so the summary and the guide never call it skipped), and the hand-in line names it."""
+    client, base, worker = api
+    monkeypatch.setattr("engine.ai.smoke.stand_in", lambda cfg: False)
+    assert client.post(f"{base}/setup/ai/skip").status_code == 200
+    assert client.get(f"{base}/status").json()["ai"]["state"] == "untested"
+    step = next(s for s in client.get(f"{base}/setup").json()["steps"] if s["id"] == "ai")
+    assert step["done"] is True and step["skipped"] is False
+    line = client.get(f"{base}/disclosure", params={"kind": "hand_in"}).json()
+    assert line["account"] is not None and line["blocked_accounts"] == []
 
 
 def _record_run(store, cost: float, when) -> None:

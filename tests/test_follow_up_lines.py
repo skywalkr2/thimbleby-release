@@ -19,10 +19,12 @@ env = test_promise_lines.env  # the promise lines' workspace fixture
 # ---- the backup line -------------------------------------------------------------------------------------------------
 
 
-def backing_up(env, *, target: bool, **status):
-    """Set the workspace's backups: a target or none, and what the last attempt left in the status file."""
+def backing_up(env, *, target: bool, locked: bool = True, **status):
+    """Set the workspace's backups: a target or none (its copies locked with a key unless `locked` is false), and what
+    the last attempt left in the status file."""
     ws, cfg, _ = env
     cfg.storage.backups.targets = [BackupTarget(path="/backups/example", label="drive")] if target else []
+    cfg.storage.backups.encrypt = "backup-key" if target and locked else ""
     if status:
         backup._save(ws, {"/backups/example": status})
     return [line for line in lines(env) if line.kind == "backup"]

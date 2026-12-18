@@ -26,6 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from engine import routines, sides, week_plan
+from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.facts import superseded_by
 from engine.firm_due import firm_due
@@ -164,7 +165,7 @@ def _agenda_items(store: Any, cfg: Any, now: datetime, first: date, last: date) 
 def _fact_items(store: Any, first: date, last: date) -> list[Item]:
     view = store.read()
     found = []
-    for fact in view.list("fact"):
+    for fact in view.marked("fact", "on"):  # only a fact with a day is a deadline
         d = fact.data
         on = _day(d.get("on"))
         if on is None or not first <= on <= last or superseded_by(view, fact.id) is not None:
@@ -183,14 +184,14 @@ def _fact_items(store: Any, first: date, last: date) -> list[Item]:
     return found
 
 
-def _action_items(store: Any, cfg: Any, first: date, last: date) -> list[Item]:
+def _action_items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list[Item]:
     view = store.read()
     people = People(store, cfg)
     pm = people.pm
     found = []
-    for a in view.list("action"):
+    for a in open_only(view):
         d = a.data
-        if d.get("status") != "open" or d.get("reply_owed") or standing_hold(view, d, people):
+        if d.get("reply_owed") or standing_hold(view, d, people, now=now):
             continue
         day = firm_due(d)
         if day is None or not first <= day <= last:
@@ -263,7 +264,7 @@ def items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list[
     found = [
         *_agenda_items(store, cfg, now, first, last),
         *_fact_items(store, first, last),
-        *_action_items(store, cfg, first, last),
+        *_action_items(store, cfg, now, first, last),
         *_routine_items(store, cfg, first, last),
     ]
     return sorted(found, key=lambda i: (i.first, _ORDER.index(i.kind), i.title.lower(), i.id))
@@ -272,8 +273,11 @@ def items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list[
 def candidates(ws: Any, store: Any, cfg: Any, now: datetime) -> list[Item]:
     """The week's things that Today holds no line for: what a row may be made from."""
     first, last = ahead(cfg, now.astimezone(zone(cfg)).date())
+    found = items(store, cfg, now, first, last)
+    if not found:
+        return []  # nothing to check against Today's lines, so they are not read
     held = on_today(ws, store, cfg, now)
-    return [i for i in items(store, cfg, now, first, last) if i.id not in held]
+    return [i for i in found if i.id not in held]
 
 
 def touched_families(store: Any, after: int, kinds: list[str]) -> list[str]:
@@ -707,8 +711,8 @@ def card_of(ws: Any, store: Any, cfg: Any, now: datetime) -> Card:
     start, _ = ahead(cfg, today)
     most = cfg.steward.week_ahead.max_rows
     plan = week_plan.plan_of(view, People(store, cfg).pm, first)
-    held = on_today(ws, store, cfg, now)
     mine = {i.id: i for i in items(store, cfg, now, start, last)}
+    held = on_today(ws, store, cfg, now) if mine else set()  # Today's lines only matter to a week that has things
     aside = set(plan.data.get("set_aside") or []) if plan is not None else set()
     shown = [i for i in mine.values() if i.id not in held and i.id not in aside]
     off, _ = days_off_of(store, cfg, start, last)

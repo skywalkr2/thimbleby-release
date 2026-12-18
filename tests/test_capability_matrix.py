@@ -246,7 +246,7 @@ def test_an_evaluate_run_with_the_stand_in_fills_the_matrix(tmp_path):
         s: 2 for s in case["skills"] if s not in ("use-term", "use-lesson")
     }
     assert stored["use-term"]["runs"] == 1 and stored["use-lesson"]["runs"] == 1
-    assert set(stored["use-term"]["sets"]) == {"pairs:demo-b"}
+    assert set(stored["use-term"]["sets"]) == {"pairs:made-up-b"}
 
 
 def test_an_evaluate_run_without_a_workspace_keeps_nothing(tmp_path):
@@ -305,7 +305,7 @@ def test_the_route_calls_a_measurement_stale_when_the_cases_changed(tmp_path):
     # Measured against a smaller set of golden cases than the workspace has now.
     matrix.record_report(
         ws,
-        report([run("one", True, "stub/scripted")], case_set={"one": ["dates"]}, template="demo-b"),
+        report([run("one", True, "stub/scripted")], case_set={"one": ["dates"]}, template="made-up-b"),
         stale_days=60,
         today=utc_today(),
     )

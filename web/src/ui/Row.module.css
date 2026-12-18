@@ -31,10 +31,14 @@
 .mark > :global([data-pill]) { max-width: 100%; height: auto; min-height: var(--pill-h); white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .main { grid-column: 2; min-width: 0; }
 .title :global(a) { color: inherit; text-decoration-line: none; }
+/* A row whose title link opens the row's own page (`data-row-link` on the link): the link covers the whole row, so the blank part opens it
+   too, with no second tab stop. The row's buttons and menu paint above it (positioned, later in the row), so they keep their own action. */
+.title :global(a[data-row-link])::after { content: ""; position: absolute; inset: 0; }
+.actions { position: relative; }
 .title :global(a):is(:hover, :focus-visible) { text-decoration-line: underline; }
-.title { margin: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--row-title-weight); overflow-wrap: anywhere; }
+.title { margin: 0; font-size: var(--text-md); line-height: var(--row-lh-title); font-weight: var(--row-title-weight); overflow-wrap: anywhere; }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
-.meta { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
+.meta { margin: var(--row-meta-gap) 0 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--row-lh-meta); overflow-wrap: anywhere; }
 /* An expandable row's title is one button that covers the whole text of the row (the meta opens it too): plain text to look at,
    with the title underlined under the pointer. */
 .expandable { position: relative; }

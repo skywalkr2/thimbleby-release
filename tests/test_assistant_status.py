@@ -175,4 +175,65 @@ def test_work_that_finished_is_no_longer_working_on(served):
 def test_the_held_route_says_how_many_wait_and_when_with_none_held_on_a_fresh_workspace(served):
     client, _, _ = served
     held = client.get("/api/today/held").json()
-    assert held == {"count": 0, "until": None}
+    assert held == {"count": 0, "until": None, "sides": []}
+
+
+def test_the_header_and_the_accounts_readiness_agree_on_a_failing_account(served):
+    """The header's failure and the Settings row read one readiness (Batch 1C): the account that took the latest work
+    failing by its own runs shows on both, and a measurement's error shows on neither."""
+    client, store, main = served
+    now = datetime.now(UTC)
+    add_run(store, main, now - timedelta(seconds=3))
+    add_run(store, main, now - timedelta(seconds=2), outcome="error", error_kind="provider_down")
+    status = client.get("/api/status").json()["assistant"]
+    readiness = {r["account"]: r for r in status["readiness"]}
+    assert status["last_run_failed"] is True and readiness[main]["state"] == "failing"
+    add_run(store, main, now - timedelta(seconds=1))
+    status = client.get("/api/status").json()["assistant"]
+    readiness = {r["account"]: r for r in status["readiness"]}
+    assert status["last_run_failed"] is False and readiness[main]["state"] == "ready"
+
+
+def test_each_kind_of_work_says_whether_it_can_be_done_now_apart_from_any_accounts_health(served):
+    """One account failing is not the assistant unavailable: while a backup takes the work it is available through the
+    backup, and only with every account in the chain failing or paused is the kind of work unavailable."""
+    client, store, main = served
+    now = datetime.now(UTC)
+    status = client.get("/api/status").json()["assistant"]
+    routine = next(a for a in status["availability"] if a["tier"] == "routine")
+    assert routine["state"] == "available" and routine["account"] == main and routine["blocked"] == []
+    add_run(store, main, now - timedelta(seconds=3))
+    add_run(store, main, now - timedelta(seconds=2), outcome="error", error_kind="provider_down")
+    status = client.get("/api/status").json()["assistant"]
+    readiness = {r["account"]: r for r in status["readiness"]}
+    routine = next(a for a in status["availability"] if a["tier"] == "routine")
+    assert readiness[main]["state"] == "failing"  # the account's own health
+    assert routine["state"] in ("through_backup", "unavailable") and main in routine["blocked"]
+
+
+def test_the_status_reads_the_queued_requests_once_and_the_days_runs_once(tmp_path, monkeypatch):
+    """The queued requests' fields are one statement for the counts and the assistant's state, and the runs since a day
+    one for the account states, the assistant's state and the spending (S-1183)."""
+    import engine.storage.store as store_module
+
+    seen: list[str] = []
+    real = store_module.connect
+
+    def tracing(path, *args, **kwargs):
+        conn = real(path, *args, **kwargs)
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(store_module, "connect", tracing)
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={}, flags={})
+    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui")
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        seen.clear()
+        assert client.get("/api/status").status_code == 200
+        looked = list(seen)
+    # The queued requests and the running ones: each is one statement, not one for the counts and one for the state.
+    queued = [s for s in looked if "json_type(data, '$.dismissed')" in s]
+    runs = [s for s in looked if "FROM records" in s and "substr(json_extract(data, '$.started_at')" in s]
+    assert len(queued) == 2, queued
+    assert len(runs) == 1, runs

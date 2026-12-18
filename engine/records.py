@@ -7,6 +7,8 @@ Each type has a kind (its table name in exports) and an id prefix. Plugins add r
 from __future__ import annotations
 
 import functools
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated, Any, ClassVar, Literal
@@ -276,19 +278,29 @@ class DateRange(BaseModel):
         description="For a period read from an absence calendar: where it came from and the days as read. Empty for a "
         "period the person or an input gave.",
     )
+    open: bool = Field(
+        False,
+        description="True when the return is not known yet: away from the first day on, until a period from the same "
+        "first day with a last day replaces it. It has no last day.",
+    )
 
     @model_validator(mode="after")
     def _in_order(self) -> DateRange:
         if self.end is not None and self.end < self.start:
             raise ValueError("the last day can't come before the first")
+        if self.open and self.end is not None:
+            raise ValueError("a period with no return date has no last day")
         return self
 
     @model_serializer(mode="wrap")
     def _no_empty_read(self, handler: Any) -> Any:
-        """A period that wasn't read from a calendar is kept as it always was, with no `read`."""
+        """A period that wasn't read from a calendar is kept as it always was, with no `read`, and one with a known
+        return with no `open`."""
         data = handler(self)
         if isinstance(data, dict) and data.get("read") is None:
             data.pop("read", None)
+        if isinstance(data, dict) and not data.get("open"):
+            data.pop("open", None)
         return data
 
     @property
@@ -352,6 +364,11 @@ class OnHold(BaseModel):
         description="The id of the calendar entry that put it on hold because the entry was called off: the hold "
         "ends when the entry has a new date, or the person decides about the to-do when the entry is dropped.",
     )
+    until: datetime | None = Field(
+        None,
+        description="When the hold ends on its own: the start of the day it was given, in the person's time zone. From "
+        "then the to-do is due, chased and shown again by its own dates; nothing else moves.",
+    )
 
     @field_validator("on")
     @classmethod
@@ -364,7 +381,7 @@ class OnHold(BaseModel):
     def _leave_out_an_unnamed_blocker(self, handler: Any) -> dict[str, Any]:
         """A hold with only words is stored as it always was, with no blocker key."""
         data = handler(self)
-        for key in ("on", "entry"):
+        for key in ("on", "entry", "until"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -388,6 +405,77 @@ class ActionNews(BaseModel):
     )
 
 
+class Role(BaseModel):
+    """One part a person plays on a side, such as "beta reader". A fact sits on a role only when it can differ by
+    role."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120, description="What the part is, in plain words.")
+    note: str | None = Field(
+        None, max_length=400, description="Something true of this part only, such as which book or which product."
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_filled(cls, value: str) -> str:
+        return _filled(value)
+
+
+class ImportantDate(BaseModel):
+    """A named date in someone's life, such as a birthday or an anniversary. A yearly date needs only its month and day;
+    the year is kept when known. A 29 February falls on the last day of February in other years."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80, description="What the date is, such as Birthday or Anniversary.")
+    month: int = Field(ge=1, le=12, description="The month, 1 to 12.")
+    day: int = Field(ge=1, le=31, description="The day of the month.")
+    year: int | None = Field(None, ge=1, le=9999, description="The year, when known.")
+
+    @field_validator("name")
+    @classmethod
+    def _name_filled(cls, value: str) -> str:
+        return _filled(value)
+
+    @model_validator(mode="after")
+    def _a_real_day(self) -> ImportantDate:
+        try:
+            date(self.year if self.year is not None else 2000, self.month, self.day)  # 2000 has a 29 February
+        except ValueError:
+            raise ValueError("that day doesn't exist in that month") from None
+        return self
+
+
+class Membership(BaseModel):
+    """A person on one side of the person's life: the facts that hold for them there (design 6.34). One person has one
+    membership per side; work on a side reads only that side's (`engine/person_facts.py`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    side: Annotated[str, RefTo("project", blocks_delete=False)] = Field(
+        description="The side, as the id of its top-level project."
+    )
+    roles: list[Role] = Field(default_factory=list, description="The parts they play on this side.")
+    org: Annotated[str | None, RefTo("organization")] = Field(
+        None, description="The id of the organization they are with on this side."
+    )
+    team: str | None = Field(None, description="The id of the team they belong to on this side.")
+    stance: Literal["manage", "alongside", "report_to", "watch"] | None = Field(
+        None,
+        description="Who they are to the person on this side (design 6.34). Empty means the workspace's default "
+        "stance.",
+    )
+    why_they_matter: str | None = Field(None, description="Why they matter to the work on this side.")
+    track_only: bool = Field(False, description="True when on this side they are only observed, not given work.")
+    since: date | None = Field(None, description="The day they joined this side, when known.")
+    dates: list[ImportantDate] = Field(
+        default_factory=list,
+        description="Named dates in their life, such as a birthday. Kept on the person's personal side only, so work "
+        "never reads them.",
+    )
+
+
 class Person(Record):
     """Someone the workspace works with or tracks. Added by `person.add`; role, org, why_they_matter, side and relation
     change through `record.set`; a period they are away is added by `person.away`; the person edits the rest (the
@@ -398,7 +486,7 @@ class Person(Record):
     layout: ClassVar[str | None] = "people/{full_name}"
     #: How someone relates to the person is the person's to say: what an input says about it is proposed and waits for
     #: their yes.
-    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"relation": ()}
+    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"relation": (), "facts_side": ()}
 
     full_name: str = Field(min_length=1, description="The name shown wherever the person appears.")
 
@@ -445,6 +533,14 @@ class Person(Record):
         "work alongside each other), report_to (the person reports to them) or watch (the person only watches). "
         "Empty means the workspace's default stance; someone marked track_only counts as watch.",
     )
+    facts_side: str | None = Field(
+        None,
+        description="For someone on two or more sides: the side (the id of its top project) that their role, "
+        "organization, team, stance and why they matter hold for, or `all` when they hold for every side. Work on a "
+        "side reads those values only when this is that side or `all`; empty on such a person means those values "
+        "apply to no side's work until the person says which side they are for. Only the person sets it. Not used "
+        "for someone on one side.",
+    )
 
     @field_validator("how_to_reach", mode="before")
     @classmethod
@@ -471,6 +567,23 @@ class Person(Record):
         description="How they relate to the person this app is for, in plain words ('my sister', 'our neighbor'); "
         "shown only on the personal side.",
     )
+    memberships: list[Membership] = Field(
+        default_factory=list,
+        description="What they are on each side they are on (design 6.34): one membership per side, each side one of "
+        "`sides`. Work on a side reads only that side's membership; the flat role, organization, team, stance and why "
+        "they matter are values not yet on a side.",
+    )
+
+    @field_validator("memberships")
+    @classmethod
+    def _one_per_side(cls, value: list[Membership]) -> list[Membership]:
+        seen: set[str] = set()
+        for m in value:
+            if m.side in seen:
+                raise ValueError("a person has one membership per side")
+            seen.add(m.side)
+        return value
+
     status: Literal["active", "left"] = Field(
         "active", description="active: still around. left: no longer part of the work."
     )
@@ -491,13 +604,20 @@ def _filled(value: str) -> str:
 
 class Organization(Record):
     """A company, client, supplier or other body people work for (design 5.1). Its name lives here only: people refer
-    to it by id, so a rename shows everywhere at once."""
+    to it by id, so a rename shows everywhere at once. Two organizations may share a name, on one side too, when the
+    person or the evidence says they are two; a name alone never settles which one is meant
+    (`engine/organizations.py`)."""
 
     record_kind: ClassVar[str] = "organization"
     prefix: ClassVar[str] = "ORG"
-    unique: ClassVar[tuple[tuple[str, ...], ...]] = (("name",),)
 
     name: str = Field(min_length=1, description="The name shown wherever the organization appears.")
+    side: str | None = Field(
+        None,
+        description="The side (the id of its top project) this organization belongs to, when one of the same name "
+        "exists on another side: two organizations of one name on different sides stay two records. None for one that "
+        "is not placed on a side (every organization an older workspace holds).",
+    )
 
     @field_validator("name")
     @classmethod
@@ -552,7 +672,7 @@ class Project(Record):
     record_kind: ClassVar[str] = "project"
     prefix: ClassVar[str] = "PRJ"
     content_levels_field: ClassVar[str | None] = "content_levels"
-    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"priority": (), "organization": ()}
+    person_only: ClassVar[dict[str, tuple[Any, ...]]] = {"priority": (), "organization": (), "holidays": ()}
 
     name: str = Field(min_length=1, description="The name shown wherever the project appears.")
 
@@ -580,6 +700,11 @@ class Project(Record):
         "contains one as a whole word is filed under the project's side.",
     )
     summary: str | None = Field(None, description="A short description of what the project is.")
+    holidays: dict[str, bool] = Field(
+        default_factory=dict,
+        description="For a work side, the person's own choice of which holidays of the workspace's calendar it takes "
+        "off, by the holiday's name: true takes it off, false works it. A holiday not listed follows the calendar.",
+    )
     owner: str | None = Field(None, description="The id of the person responsible for the project.")
     organization: Annotated[str | None, RefTo("organization")] = Field(
         None,
@@ -650,6 +775,32 @@ class ByKind(BaseModel):
     learned_on: date = Field(description="The day the entry was learned: the day of the person's correction.")
     owners_before: list[str] = Field(
         default_factory=list, description="The owners the action would have had without the guess, by person id."
+    )
+
+
+class DraftOffer(BaseModel):
+    """A draft the assistant offered to write for a to-do it made from outside text: whom it is to, what it is about and
+    the words of the input that ask for it. The offer is untrusted words and drafts nothing; the person's own
+    `action.create_draft` queues the one drafting run, and `action.decline_draft` takes the offer away."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: Annotated[str, RefTo("person")] = Field(description="The id of the person the message would be to.")
+    about: str = Field(
+        min_length=1,
+        max_length=80,
+        description="What the message is about, in a few words. The assistant's own words from outside text, so they "
+        "are kept as untrusted text.",
+    )
+    quote: str = Field(description="The exact words of the input that ask for the message.")
+    state: Literal["offered", "drafting", "declined"] = Field(
+        "offered",
+        description="offered: waiting for the person. drafting: the person said yes and the drafting run was queued. "
+        "declined: the person said Not now.",
+    )
+    request: str | None = Field(None, description="The drafting run's request, once the person said yes.")
+    act: Annotated[str | None, RefTo("act", blocks_delete=False)] = Field(
+        None, description="The pending message the drafting run made, once it did."
     )
 
 
@@ -763,6 +914,12 @@ class Action(Record):
     )
     source: str | None = Field(None, description="The id of the source it came from, if any.")
     evidence: Evidence | None = Field(None, description="The words in the source that justify the action.")
+    draft_offer: DraftOffer | None = Field(
+        None,
+        description="A draft the assistant offered to write for this to-do, from the outside text it was made from: "
+        "whom it is to and what it is about. Set only when the to-do is added; the person's own Create draft or Not "
+        "now settles it, and the to-do stays open either way.",
+    )
     filed_by: FiledBy | None = Field(
         None,
         description="Why the assistant filed it under its project, when it chose the project itself (design 6.32): "
@@ -851,6 +1008,23 @@ class HeldFor(BaseModel):
         return {k: v for k, v in data.items() if v is not None}
 
 
+class ActSidesAllowed(BaseModel):
+    """The person's explicit yes to an act using information from sides other than its own: exactly which sides, whether
+    the ones that could not be told were allowed, and what the act was when they said it. It covers an act only while
+    the act is still that (`covers`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sides: list[str] = Field(description="The added sides allowed, by side id.")
+    unknown: bool = Field(False, description="Whether sides that could not be told were allowed as well.")
+    covers: str = Field(
+        description="The hash of the act's content, recipients, channel and the rest it was when this was given; a "
+        "different act is not covered."
+    )
+    by: Annotated[str, RefTo("person")] = Field(description="The person who allowed them.")
+    at: AwareDatetime = Field(description="When they did.")
+
+
 class Question(Record):
     """A question for a person; a decision is a question to the person. Added by `question.add` or by the engine,
     closed by `question.done`; the person sends, drops or answers them in the app."""
@@ -884,6 +1058,13 @@ class Question(Record):
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The id of the series it belongs to; it sits on the series' next instance."
     )
+    needed_by: str | None = Field(
+        None,
+        description="When the decision or answer is needed by: a day (YYYY-MM-DD), or a day with a time "
+        "(YYYY-MM-DDTHH:MM, with an offset when the source gave one), as precise as the source said and no more. "
+        "Empty when nobody said. Today lists the question by it.",
+        json_schema_extra={"day_or_time": True},
+    )
     batch: Literal["now", "later"] = Field(
         "now", description="Whether it is ready to go out now or waits for a later batch."
     )
@@ -904,6 +1085,11 @@ class Question(Record):
         "wait for an answer and never changes when the question was first sent (`sent_at`).",
     )
     answer: str | None = Field(None, description="The answer, once answered.")
+    kept_open_by: str | None = Field(
+        None,
+        description="Set by the engine: the request that judged the person's answer and kept the question open because "
+        "the answer points at something that wasn't read. Cleared when a later judged answer reopens or rewords it.",
+    )
     source: str | None = Field(None, description="The id of the source it came from, if any.")
     options: list[str] = Field(default_factory=list, description="Choices offered, for routing and decisions.")
     resolves: dict[str, Any] | None = Field(None, description="What answering it releases, e.g. a held op.")
@@ -929,12 +1115,46 @@ class Question(Record):
         description="What the answer should change (a field of a record, a setting or the owner of an item), as the "
         "question named it. The run that handles the answer is given it.",
     )
+    provenance: dict[str, Any] | None = Field(
+        None,
+        description="What the packet of the run that wrote the question carried: {sides, level, unknown, bound}, "
+        "copied by the engine from that run's request and never from the model's answer. None for a question the "
+        "person wrote or the engine made.",
+    )
+    home_side: str | None = Field(
+        None, description="The side the question is about: that of its project or source; None when nothing places it."
+    )
+    added_sides: list[str] = Field(
+        default_factory=list,
+        description="The sides its provenance holds other than its own (or every one, when its own can't be told). The "
+        "person must allow them before a message with it is copied or marked sent.",
+    )
+    sides_unknown: bool = Field(False, description="Whether it may use information from a side that could not be told.")
+    sides_allowed: ActSidesAllowed | None = Field(
+        None, description="The person's allowance of the added sides; a change to the question voids it."
+    )
     asker: Annotated[str | None, RefTo("person")] = Field(
         None,
         description="The id of the person who asked it, when the input says who asked (a question someone put to the "
         "person). Empty for a question the assistant or the person made up, and for a name that isn't one known "
         "person: it is never guessed. The asker's page lists it as a question they asked.",
     )
+
+    @field_validator("needed_by")
+    @classmethod
+    def _a_day_or_a_time(cls, value: str | None) -> str | None:
+        """A day, or a day with a time, kept as written: a day never gains a time."""
+        if value is None or not value.strip():
+            return None
+        text = value.strip()
+        try:
+            if "T" in text:
+                datetime.fromisoformat(text)
+            else:
+                date.fromisoformat(text)
+        except ValueError:
+            raise ValueError("give a day (YYYY-MM-DD) or a day with a time (YYYY-MM-DDTHH:MM)") from None
+        return text
 
 
 class Watched(BaseModel):
@@ -1112,6 +1332,11 @@ class Answer(Record):
     request: str = Field(description="The ask it answers.")
     text: str = Field(description="The answer.")
     cites: list[Cite] = Field(default_factory=list, description="The words the answer rests on.")
+    asks: str | None = Field(
+        None,
+        description="The question the answer puts to the person, when it needs their reply before it can answer; shown "
+        "apart from the answer and kept word for word in the next message's packet.",
+    )
 
 
 class SettingProposal(Record):
@@ -1345,11 +1570,63 @@ class WatchRun(Record):
         description="The source served a copy made before the newest one it has served: nothing was compared, stored "
         "or filed, and the newest copy's state and time were kept.",
     )
+    readable: bool | None = Field(
+        None,
+        description="Whether the read listed everything the source holds: false for a read that lists only what "
+        "changed and for a listing that was cut off (a folder that stopped answering part way, a part it could not "
+        "open). A listing that was cut off concludes no removal. None for a read made before this was kept.",
+    )
+    last_change_seen: datetime | None = Field(
+        None,
+        description="The newest time any item the read found says it was changed (the newest file time of a folder); "
+        "none when the read found no item with a time. It is the time on the items, never the time of the read, and "
+        "says nothing about whether the source is still being kept up to date.",
+    )
+    freshness_verified: bool = Field(
+        False,
+        description="True only when the source carries its own time (`generated_at`) and it was not older than the "
+        "source's normal refresh, so the read can say nothing changed. False for a plain folder, whatever its files "
+        "say.",
+    )
+    removal_hold: dict[str, Any] | None = Field(
+        None,
+        description="For a folder read that would have removed every item it held, or a share of them at or above "
+        "`watch.mass_removal_share` (and at least five): the read handed in no removals and kept the last trusted "
+        "baseline. `keys` are the items that were missing, `known` how many items the folder held, `since` when it "
+        "was first held, and `answered` is `wait` once the person chose to wait for them to come back. None when "
+        "nothing is held; files that return clear it.",
+    )
+    copy_baseline: datetime | None = Field(
+        None,
+        description="Set when the person chose to use the copy this older-copy read served from now on (the "
+        "`watch.accept_copy` op): the source's newest-copy mark becomes this time, so the next read compares with "
+        "that copy. None when nothing was accepted.",
+    )
+    copy_baseline_was: datetime | None = Field(
+        None,
+        description="The newest-copy mark before `copy_baseline` was set, kept so Undo and the person can see it.",
+    )
+    copy_made_at: datetime | None = Field(
+        None,
+        description="For an older-copy read: when the older copy the source served was made, as it said.",
+    )
     looked_back_to: date | None = Field(
         None,
         description="For a source's first read that took it in quietly: the day before which its mail was not "
         "looked at. A look further back moves it earlier; none for a source with no mail or another kind of first "
         "read.",
+    )
+    from_now: date | None = Field(
+        None,
+        description="For a mail source's first read that took it in quietly: the day the person's choice of From now "
+        "on began for it. Mail before that day was left out by their choice, from this source and from every source "
+        "its `from_now_covers` names. None when the person made no such choice, or when part of the source's first "
+        "window had already started when they made it.",
+    )
+    from_now_covers: list[str] = Field(
+        default_factory=list,
+        description="For a first read with `from_now`: the sources (their ids) the choice was shown for when it was "
+        "made, so a source of the same account that is read later takes it and one added afterwards does not.",
     )
     full_read: int | None = Field(
         None,
@@ -1387,6 +1664,17 @@ class WatchRun(Record):
         None,
         description="For a source's first read that took it in quietly: when a read of older mail last ran to its end "
         "or stopped for the person to deal with. The look at who the person deals with looks again after it.",
+    )
+    authorization: dict[str, dict[str, Any]] | None = Field(
+        None,
+        description="For a source's first read that took it in quietly: the goes the person gave for reading this "
+        "source, one entry per scope granted (`first_window`, `reach`). Each holds `days` and `max_items` (how far "
+        "back and how many messages it covers), `granted_at`, `by` (the person's id, or `connect` for the go that "
+        "connecting the source gives), `spending` (the policy: `first_window_capped` for the import limits and the "
+        "daily and monthly limits whatever the estimate, `reach_as_shown` for the reach, its count, maximum and "
+        "estimate as the choice showed them), `estimate_usd` (none when no price was known) and `price_known`. A "
+        "`reach` entry also holds `covered`, the ids of the sources it was shown for. Later reads, slices and "
+        "restarts run under it and never ask again; anything past it is held as a new choice.",
     )
     asks_full_read: bool = Field(
         False,
@@ -1737,6 +2025,37 @@ class About(BaseModel):
     id: str = Field(description="The record's id.")
 
 
+class SideProposal(BaseModel):
+    """A step of a run on no side that would link to a record on a side, held until the person says which side the run
+    was for: where it is kept and what it was, in one plain line."""
+
+    model_config = ConfigDict(extra="forbid")
+    changeset: str = Field(description="The change that holds the step.")
+    index: int = Field(ge=0, description="The step's place in that change.")
+    text: str = Field(description="What the step would do, in one line; marked as the run's own words.")
+
+
+class NeedsSide(BaseModel):
+    """A run on no side asked for outward work, or proposed a step that would link to a record on a side. It waits for
+    the person to say which side it is for."""
+
+    model_config = ConfigDict(extra="forbid")
+    wants: str = Field(
+        "",
+        description="The outward work the run said was asked, one short plain sentence, or empty when only steps are "
+        "waiting. It is the run's own words, so it is kept as untrusted text and never taken as an instruction.",
+    )
+    proposed: list[SideProposal] = Field(
+        default_factory=list,
+        description="The steps held for the side: each is applied after the pick when what it names is on that side, "
+        "and dropped, with a note, when it is not.",
+    )
+    asked_at: datetime = Field(description="When the run said it.")
+    side: str | None = Field(None, description="The side the person picked (the id of its top project).")
+    left: bool = Field(False, description="The person left it with no side: nothing is drafted.")
+    drafting: str | None = Field(None, description="The scoped drafting request the pick queued.")
+
+
 class StoppedRound(BaseModel):
     """One round of a request's work that was sent back or refused, and why."""
 
@@ -1898,6 +2217,86 @@ class Request(Record):
         "shown and never sent to a model.",
     )
     project: str | None = Field(None, description="The project the person said a hand-in is about, if they did.")
+    side: str | None = Field(
+        None,
+        description="For an ask: the side (the id of its top project) the person chose to ask about. The packet then "
+        "holds only that side's items and the ask keeps its ops; with none, an ask spans every side and offers no op "
+        "that makes content for another person.",
+    )
+    pointed: dict[str, Any] | None = Field(
+        None,
+        description="For a hand-in or an ask whose own words point at a link or a file: what was read from what is "
+        "saved and what wasn't, set by the engine and never taken from the model: {read, unread}. `read`: each saved "
+        "input read, as {source}, with {file, name} for a file. `unread`: each reference as the person wrote it, "
+        "with its {reason} (unreadable: couldn't be read here, ambiguous: more than one file has the name, with the "
+        "{choices} as {file, source}, limit: past the limit, with the {limit}). A request with unread parts lacks that "
+        "evidence.",
+    )
+    opened_from: About | None = Field(
+        None,
+        description="For an ask opened from a record's page or beside a search result: that record, kept so that "
+        "Continue in a conversation can open the thread on it. It changes what the ask reads in no way.",
+    )
+    thread: str | None = Field(
+        None,
+        description="For an ask that is a turn of a thread of asks kept in Ask itself: the id of the first ask of the "
+        "thread (which names itself once the person chose Continue in a conversation). Each later ask names the "
+        "first one, and Ask lists the thread as one row.",
+    )
+    carries: list[str] = Field(
+        default_factory=list,
+        description="For the first ask of a conversation the person chose to continue: the saved inputs (their ids) "
+        "the ask read or cited that the conversation may read, kept so the next message reads them again, only where "
+        "its own side may. Set by the engine, never taken from the model.",
+    )
+    included: list[str] | None = Field(
+        None,
+        description="For work the person made from a private discussion: the saved inputs (their ids) they ticked "
+        "to go "
+        "with their confirmed instruction, which is the request's note. The work reads those, only where its own side "
+        "may read them, checked again when it runs, and nothing of the discussion. An empty list is work with the "
+        "instruction alone. Set by the engine, never taken from the model.",
+    )
+    attached: list[str] = Field(
+        default_factory=list,
+        description="For a message in a conversation that came with files or pictures: the saved inputs (their ids) "
+        "made from them, read again for the packet only where the message's own side may read them. A picture's "
+        "reading is added when it has been read. Set by the engine.",
+    )
+    not_attached: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="For a message that came with a file that couldn't be used: each as {name, reason}, named under "
+        "the "
+        "message while the message still went. Set by the engine.",
+    )
+    for_message: str | None = Field(
+        None,
+        description="For the reading of a picture attached to a message: the message (an ask's id) it is read for. The "
+        "reading is kept as a saved input and added to the message's `attached`, and the message waits for it to be "
+        "read, or to stop, before it runs. Set by the engine.",
+    )
+    picked: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="For an ask asked again after the person was asked which of several same-named files they meant: "
+        "each choice as {words, file}, the reference as the person wrote it and the file's id. The id is read, never "
+        "the name, and checked again against what the request may read when it runs.",
+    )
+    needs_side: NeedsSide | None = Field(
+        None,
+        description="For a run on no side (a note or an Ask spanning every side) that said it was asked for outward "
+        "work: what it wants and which side the person picked, if they did. Today asks which side it is for.",
+    )
+    drafts_for: str | None = Field(
+        None,
+        description="For the drafting run a pick of a side queued: the request whose words and `wants` it drafts.",
+    )
+    provenance: dict[str, Any] | None = Field(
+        None,
+        description="What the packet of its latest run carried, known by the server and never taken from the "
+        "model: {sides, level, unknown, bound}. `sides`: the sides of what it held; `level`: the highest data level "
+        "that applies, the most private when `unknown` (a part's side could not be told); `bound`: it was limited to "
+        "the sides of the item it is about. Set before the call is made.",
+    )
     auto_closed: dict[str, str] | None = Field(
         None, description="For a watched change a triage rule closed: {rule, reason}. Taking a closer look clears it."
     )
@@ -1954,6 +2353,19 @@ class Request(Record):
         description="For a request taken in from a new source: it came from the read of older mail (the full read the "
         "person chose), not from the source's first window. The first reading does not wait for these.",
     )
+    scope: Literal["first_window", "reach", "look_back"] | None = Field(
+        None,
+        description="For a request taken in from a source (`intake`): which of the person's goes covers it. The first "
+        "window (what connecting the source starts), the reach the person chose for reading further back, or a look "
+        "further back asked for on its own. A go approves only held requests of its own scope; none (a request made "
+        "before the scope existed) is approved by any go.",
+    )
+    awaits_reach: bool = Field(
+        False,
+        description="For a request of a source's first window that is held because the person has not yet answered "
+        "how far back to read that account's mail: it starts only with their answer, never on a guess. Cleared when "
+        "the answer starts it.",
+    )
     older_item: bool = Field(
         False,
         description="For a request taken in from a changed item whose time is earlier than its saved copy's: it may "
@@ -1997,7 +2409,11 @@ class Request(Record):
     )
     created_at: datetime = Field(description="When the request was made.")
     changeset: str | None = Field(None, description="The id of the changeset the assistant proposed for it.")
-    previous: str | None = Field(None, description="The request this one redoes after the person sent it back.")
+    previous: str | None = Field(
+        None,
+        description="The request this one redoes after the person sent it back, or the ask it asks again with a file "
+        "the person picked.",
+    )
     returned_from: str | None = Field(
         None,
         description="The request about the person's answer or correction to a question whose run changed nothing, "
@@ -2046,7 +2462,15 @@ class Changeset(Record):
     trust: Literal["trusted", "untrusted"] = Field(
         description="Whether the input it was made from was trusted; records its ops create carry the same mark."
     )
-    reviewed: bool = Field(False, description="True once the person has looked at it and accepted it.")
+    reviewed: bool = Field(
+        False, description="True once nothing waits for a look at it: the person accepted it, or the app closed it."
+    )
+    reviewed_by: Literal["person", "app"] | None = Field(
+        None,
+        description="Who marked it reviewed: the person with their own Looks good, or the app for a read with nothing "
+        "to do and an answer that changed nothing else. Empty while it is not reviewed, and on one marked before this "
+        "was kept, which counts as the person's.",
+    )
     followups: list[str] = Field(
         default_factory=list,
         description="The ids of the changes made because of this one (the notes drafted to the people told about "
@@ -2268,6 +2692,11 @@ class Rule(Record):
     learned_at: datetime | None = Field(None, description="When the rule was learned or added.")
     kept_by: str | None = Field(None, description="The id of the person who made it active.")
     kept_at: datetime | None = Field(None, description="When it was made active.")
+    every_side: bool = Field(
+        False,
+        description="The person chose, when they kept it, that it reaches every side. Without it, an entry whose "
+        "evidence is on one side reaches only that side (design 6.22).",
+    )
     constrains: list[str] = Field(
         default_factory=list,
         description="What it is about, so a run's log can tell a rule that applied from one that was only present: "
@@ -2446,6 +2875,18 @@ class CalendarEntry(Record):
         None,
         description="For an entry the person adds: whether they run it, attend it or only want it in the brief (a "
         "daily stand-up has no prep page). None reads as attend. Only the person sets it.",
+    )
+    window: bool = Field(
+        False,
+        description="A stretch of time the person doesn't attend at a moment (a parking reservation, a stay, a rental "
+        "car): it shows on the schedule and never makes a clash. Recorded by the assistant when it makes the entry; "
+        "an entry with none is one the person attends.",
+    )
+    same_as: str | None = Field(
+        None,
+        description="The calendar event (its saved item and start, as `snapshot#start`) the person said this entry is "
+        "the same appointment as, so the two are one entry that keeps both sources. Only the person sets it, by "
+        'answering "Are these the same?".',
     )
     invitation: bool = Field(False, description="It came as an invitation: someone else asked the person to it.")
     sequence: int | None = Field(
@@ -2637,10 +3078,15 @@ class KnowledgeEvidence(BaseModel):
     changeset: Annotated[str | None, RefTo("changeset")] = Field(
         None, description="The change the correction was about."
     )
+    watch: str | None = Field(
+        None,
+        description="The watched source (its id in the settings) the message the entry was learned from was read "
+        "from, when that message was not saved as an input.",
+    )
 
     @model_validator(mode="after")
     def _says_something(self) -> KnowledgeEvidence:
-        if not any((self.quote, self.source, self.request, self.signal, self.changeset)):
+        if not any((self.quote, self.source, self.request, self.signal, self.changeset, self.watch)):
             raise ValueError("evidence names the words or the record they came from")
         return self
 
@@ -2657,6 +3103,11 @@ class KnowledgeRecord(Record):
     fixed_fields: ClassVar[tuple[str, ...]] = ("origin", "pack", "trust", "learned_at", "evidence", "more_evidence")
 
     text: str = Field(min_length=1, description="The entry in plain words: what is kept, and what is shown.")
+    every_side: bool = Field(
+        False,
+        description="The person chose, when they kept it, that it reaches every side. Without it, an entry whose "
+        "evidence is on one side reaches only that side (design 6.22).",
+    )
     guess_until_kept: bool = Field(
         False,
         description="Learned from the person's own correction and waiting for their Keep (it grants power): until "
@@ -2835,6 +3286,26 @@ class PackSearch(BaseModel):
     sent: list[str] = Field(default_factory=list, description="The ids of the results the packet function received.")
 
 
+class SectionBound(BaseModel):
+    """What one section of a packet held and what it left out (design 6.6): the section is chosen within a budget before
+    it is written, and this says how many candidates it looked at, how many it gave the run, and how many it left out
+    and why, so a gap in what the assistant knew is traced to the budget and never guessed at."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    section: str = Field(description="The section: lessons, people, open to-dos, open questions, calendar or facts.")
+    candidates: int = Field(0, description="How many entries it looked at.")
+    kept: int = Field(0, description="How many it gave the run.")
+    left_out: int = Field(0, description="How many it left out.")
+    why: dict[str, int] = Field(
+        default_factory=dict,
+        description="How many were left out for each reason: over the section's budget, or no match to the input.",
+    )
+    left_out_ids: list[str] = Field(
+        default_factory=list, description="The ids of the entries left out (the first ones, when there are many)."
+    )
+
+
 class RunKnowledge(BaseModel):
     """The knowledge log of one run (design 6.22): what it was given and what it searched for, so a bad result can be
     traced to knowledge that was missing or ignored."""
@@ -2878,6 +3349,11 @@ class RunKnowledge(BaseModel):
         description="The names of the checks that refused this call's answer, each once, including refusals the answer "
         "was sent back to fix.",
     )
+    sections: list[SectionBound] = Field(
+        default_factory=list,
+        description="For each section of the packet that was chosen within a budget: what it looked at, what it gave "
+        "the run and what it left out and why.",
+    )
 
 
 class Run(Record):
@@ -2907,6 +3383,12 @@ class Run(Record):
     output_tokens: int | None = Field(None, description="Tokens received, when the provider reports them.")
     cached_input_tokens: int | None = Field(None, description="Tokens sent that were read from the provider's cache.")
     cost_usd: float | None = Field(None, description="What the call cost in US dollars; none when it can't be told.")
+    equivalent_usd: float | None = Field(
+        None,
+        description="On a flat-plan account (a subscription, or a model on this computer) a call costs nothing more, "
+        "so its cost_usd stays empty; this is what the same call would have cost on a pay-per-use key, as an "
+        "estimate. It is shown, labelled as an estimate, and never counted toward a spending limit.",
+    )
     cost_basis: Literal["estimated", "maybe_charged"] | None = Field(
         None,
         description="How the cost is known when it isn't the service's own figure or worked out from the tokens it "
@@ -2915,6 +3397,17 @@ class Run(Record):
         "slept), so its estimate is counted until the service's own figures say otherwise.",
     )
     seconds: float = Field(0.0, description="How long the call took, in seconds.")
+    call: str | None = Field(
+        None,
+        description="The id of the admitted call this run records, so a call noted while it ran is recorded once: "
+        "never again from its note after a stop.",
+    )
+    settings: str | None = Field(
+        None,
+        description="A fingerprint of how the account's calls were made when this call started (its adapter, address, "
+        "key, agent, models and request settings), so its readiness counts only the history under its present "
+        "settings. None on runs recorded before it was kept.",
+    )
     outcome: Literal["ok", "invalid_output", "error", "refused"] = Field(
         description="ok: an answer came back. invalid_output: the answer wasn't in the expected shape. error: the "
         "call failed. refused: the provider said it refused the work under its own policy (its reason is in "
@@ -2974,6 +3467,7 @@ class Signal(Record):
         "answer_helpful",
         "answer_not_helpful",
         "confirmed",
+        "dismissed",
     ] = Field(
         description="What the person did: sent_back, undone, dropped or reworded something the assistant made; "
         "pulled_back an automatic change; draft_edited a draft before approving it; held_declined a held op; "
@@ -2994,7 +3488,9 @@ class Signal(Record):
         "answer_helpful or answer_not_helpful, said one answer from Ask helped or didn't (the ref is the answer; "
         'the note is "taken back" once the person undid it; a measure that teaches nothing by itself); confirmed, '
         'said "All looks good" to a batch of the assistant\'s work on Today (the ref is the request, one signal for '
-        'each; the note is "taken back" once the person undid it; a measure, not a correction).'
+        'each; the note is "taken back" once the person undid it; a measure, not a correction); dismissed, let go of a '
+        'batch in which every item was refused (the ref is the request; the note is "taken back" once the person '
+        "undid it; the person saw it and let it go, so it is neither a confirmation nor a correction)."
     )
     refs: list[str] = Field(default_factory=list, description="The ids of the records the correction is about.")
     run: str | None = Field(None, description="The id of the AI run whose work was corrected, when there was one.")
@@ -3004,6 +3500,16 @@ class Signal(Record):
     note: str | None = Field(None, description="What the person said or changed, if anything.")
     person: Annotated[str | None, RefTo("person")] = Field(
         None, description="The person who made the correction, when it is counted for them (a missed one)."
+    )
+    corrected: list[str] = Field(
+        default_factory=list,
+        description="The ids of the questions or other records a send back of chosen items sent back, when the items "
+        "made records.",
+    )
+    resolved_by: str | None = Field(
+        None,
+        description="Set when the redo that answered this correction added nothing and instead named a question that "
+        "was already open as covering what was corrected: that question's id.",
     )
     learned: list[str] = Field(
         default_factory=list,
@@ -3348,9 +3854,33 @@ class Act(Record):
     sensitivity: Literal["open", "internal", "restricted"] = Field(
         "internal", description="The most sensitive level of what it draws on."
     )
+    provenance: dict[str, Any] | None = Field(
+        None,
+        description="What the packet of the run that wrote the draft carried: {sides, level, unknown, bound}, copied "
+        "by the engine from that run's request and never from the model's answer. None for what the person wrote by "
+        "hand, the engine's own reminders and notices.",
+    )
+    home_side: str | None = Field(
+        None,
+        description="The side the act is about: that of the saved message, calendar entry or request it is about; None "
+        "when nothing places it.",
+    )
+    added_sides: list[str] = Field(
+        default_factory=list,
+        description="The sides its provenance holds other than its own (or every one, when its own can't be told). The "
+        "person must allow them before a yes.",
+    )
+    sides_unknown: bool = Field(
+        False,
+        description="Whether the information it uses may come from a side that could not be told; the person must "
+        "allow that explicitly too.",
+    )
+    sides_allowed: ActSidesAllowed | None = Field(
+        None, description="The person's allowance of the added sides; any change to the act voids it."
+    )
     why: list[str] = Field(
         default_factory=list,
-        description="Codes for why it is stale (content, target, template or channel), uncertain (part_done, "
+        description="Codes for why it is stale (content, target, template, channel or sides), uncertain (part_done, "
         "lost_answer, no_status or no_channel) or withdrawn (reminder_moved or reminder_ended); the screens word them.",
     )
 
@@ -3559,6 +4089,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("target.recipients[].person", "person"),
         ("approved.by", "person"),
         ("was_approved.by", "person"),
+        ("sides_allowed.by", "person"),
         ("approved.standing_yes", "standing_yes"),
         ("reminder", "action"),
         ("run", "run"),
@@ -3568,7 +4099,13 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("project", "project"),
     ],
     "standing_yes": [("person", "person")],
-    "person": [("team", "team"), ("org", "organization"), ("sides[]", "project")],
+    "person": [
+        ("team", "team"),
+        ("org", "organization"),
+        ("sides[]", "project"),
+        ("memberships[].org", "organization"),
+        ("memberships[].side", "project"),
+    ],
     "team": [("members[]", "person")],
     "project": [
         ("owner", "person"),
@@ -3591,6 +4128,8 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("proposed_event", "event"),
         ("occurrence_of", "action"),
         ("on_hold.on", "person"),
+        ("draft_offer.to", "person"),
+        ("draft_offer.act", "act"),
         ("on_hold.on", "action"),
         ("on_hold.on", "question"),
         ("source", "source"),
@@ -3604,6 +4143,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("held_for.event", "event"),
         ("held_for.series", "series"),
         ("source", "source"),
+        ("sides_allowed.by", "person"),
     ],
     "source": [("projects[]", "project"), ("author", "person")],
     "request": [
@@ -3691,6 +4231,42 @@ def referrers(view: Any, kind: str, record_id: str) -> list[tuple[str, str]]:
         for stored in view.list(other_kind):
             if any(record_id in values_at(stored.data, p) for p in paths):
                 found.append((other_kind, stored.id))
+    return found
+
+
+def referrers_among(view: Any, kind: str, record_ids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
+    """`referrers` of each of several records of one kind: the same answer for each id (same kinds in the same order,
+    the records of a kind in id order). A reference held in a field of its own, or a list of its own, is matched in the
+    database without reading the record; one nested deeper is found among the records that mention an id, so only
+    those are parsed."""
+    from engine.storage.store import dumps, id_number
+
+    ids = list(dict.fromkeys(record_ids))
+    found: dict[str, list[tuple[str, str]]] = {record_id: [] for record_id in ids}
+    needles = [dumps(record_id) for record_id in ids]
+    for other_kind, refs in REFERENCES.items():
+        paths = [path for path, target in refs if target == kind]
+        if not paths:
+            continue
+        hits: dict[str, set[str]] = {}
+        deep: list[str] = []
+        for path in paths:
+            plain = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(\[\])?", path)
+            if plain is None:
+                deep.append(path)
+                continue
+            for stored_id, target in view.referring(other_kind, plain.group(1), ids, many=bool(plain.group(2))):
+                hits.setdefault(stored_id, set()).add(target)
+        if deep:
+            wanted = set(ids)
+            for stored in view.shared_mentioning_any(other_kind, needles):
+                for path in deep:
+                    for value in values_at(stored.data, path):
+                        if isinstance(value, str) and value in wanted:
+                            hits.setdefault(stored.id, set()).add(value)
+        for stored_id in sorted(hits, key=lambda i: (id_number(i) or 0, i)):
+            for record_id in hits[stored_id]:
+                found[record_id].append((other_kind, stored_id))
     return found
 
 

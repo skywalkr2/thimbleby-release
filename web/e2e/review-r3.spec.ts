@@ -210,7 +210,12 @@ test.describe("S-0347: Today never names an area with a chopped word", () => {
     await open(page, "today");
     const line = page.locator('[data-queue-line="area"]');
     await expect(line).toBeVisible(LOADED);
-    await expect(line.locator("[data-row-title]")).toHaveText("Start the area Swatches");
+    // The area's own title, apart from the row's kind of work before it: its full name, visible and not cut.
+    const title = line.locator('[data-row-title] [id$="-title"]');
+    await expect(title).toHaveText("Start the area Swatches");
+    await expect(title).toBeVisible();
+    await expect(line.locator("[data-row-title]")).not.toHaveAttribute("data-clamped", "");
+    expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "the name is not clipped sideways").toBe(true);
     const meta = line.locator("p").first();
     // The line that names the to-dos ends at a whole to-do or says the rest on hover, never a cut word at its end.
     const shown = (await meta.innerText()).trim();

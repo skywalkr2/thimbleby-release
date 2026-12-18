@@ -100,6 +100,32 @@ def test_handing_an_action_over_queues_one_request_for_it_and_changes_nothing_el
     assert after.version == before.version and after.data == before.data
 
 
+def test_the_work_handed_over_is_found_without_parsing_a_request_for_other_work(env, monkeypatch):
+    import engine.storage.store as store_mod
+
+    _, _, store = env
+    action = make_action(store)
+    request = action_work.hand_over(store, action)
+    with store.transaction() as tx:
+        for _ in range(40):
+            data = {"task": "summarize", "state": "done", "created_at": NOW.isoformat(), "origin": "schedule"}
+            tx.create("request", {**data, "waiting": ""}, _PM)
+    parsed = []
+    real = store_mod._stored
+
+    def counted(row):
+        record = real(row)
+        if record.kind == "request" and record.data.get("task") != action_work.TASK:
+            parsed.append(record.id)
+        return record
+
+    monkeypatch.setattr(store_mod, "_stored", counted)
+    view = store.read()
+    assert [(h.action, h.request, h.state) for h in action_work.handed(view)] == [(action, request, "working")]
+    assert action_work.with_the_assistant(view, action)
+    assert parsed == []  # none of the 40 requests for other work was read
+
+
 def test_only_an_open_action_can_be_handed_over(env):
     _, _, store = env
     done = make_action(store, status="done", done_by=[OWNER])

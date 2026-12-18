@@ -163,11 +163,30 @@ def answer(request: str, stable: str) -> dict[str, Any]:
 _READY_TO_VIEW = re.compile(r"\b(?:is|are)\s+(?:now\s+)?(?:available|ready)\b|\bready to (?:view|download)\b", re.I)
 
 
+#: A subject that is only a routine, standalone code: set aside.
+_ROUTINE_CODE = re.compile(
+    r"\b(?:verification|security|sign-?in|login|one-time|use this) code\b|\bone-time (?:code|password)\b"
+    r"|\byour code is\b|\bpasscode\b",
+    re.I,
+)
+#: A subject about a sign-in, an account or its security: it may ask for something or report a change, so it comes
+#: through unless it is only a routine code.
+_ACCOUNT_SECURITY = re.compile(
+    r"security|sign[- ]?in|signed in|log[- ]?in|password|recovery|verify|confirm|suspicious|locked|your account"
+    r"|action (?:needed|required)|new device",
+    re.I,
+)
+_KIND_OF_HINT = re.compile(r"words suggest: (bill|order|delivery)")
+
+
 def sort_mail(request: str) -> dict[str, Any]:
-    """Sorting mail headers: the stand-in weighs the built-in rules' `hints` the way the prompt asks a real model to.
-    Mail sent to many or filed under promotions, social or forums is sales; an automated notice not written to the
-    person alone is a notice; a notice written to the person alone, and anything with no such hint, is work. It reads
-    nothing else, so it hides nothing on a guess."""
+    """Sorting mail headers: the stand-in weighs what each header carries the way the prompt asks a real model to. A
+    subject that is only a routine code is a notice; any other subject about a sign-in, an account or its security is
+    work; an automated "it is ready to view" with no amount in its header is a notice, whatever its kind. A kind the
+    word lists suggest (a bill, an order, a delivery) is otherwise work with that kind. Then the built-in rules'
+    `hints`: mail sent to many or filed under promotions, social or forums is sales; an automated
+    notice not written to the person alone is a notice; a notice written to the person alone, and anything with no such
+    hint, is work. It reads nothing else, so it hides nothing on a guess."""
     answers = []
     for line in request.splitlines():
         if not line.startswith("{"):
@@ -177,13 +196,16 @@ def sort_mail(request: str) -> dict[str, Any]:
         except ValueError:
             continue
         hints = " ".join(str(h) for h in row.get("hints") or []).lower()
-        if (
-            "automated notice" in hints
-            and _READY_TO_VIEW.search(str(row.get("subject") or ""))
-            and not re.search(r"\d", str(row.get("subject") or ""))
-        ):
-            word = "notice"  # an automated "it is ready to view" with nothing owed in its header
-        elif "written to you alone" in hints:
+        subject = str(row.get("subject") or "")
+        suggested = _KIND_OF_HINT.search(str(row.get("hint") or ""))
+        kind = suggested.group(1) if suggested else "none"
+        if _ROUTINE_CODE.search(subject):
+            word = "notice"  # a routine one-time code on its own
+        elif _ACCOUNT_SECURITY.search(subject):
+            word = "work"  # it may ask for an action or report a change, so it comes through
+        elif "automated notice" in hints and _READY_TO_VIEW.search(subject) and not re.search(r"\d", subject):
+            word = "notice"  # an automated "it is ready to view" with nothing owed in its header, whatever its kind
+        elif suggested or "written to you alone" in hints:
             word = "work"
         elif any(c in hints for c in ("promotions", "social", "forums")):
             word = "sales"
@@ -193,7 +215,8 @@ def sort_mail(request: str) -> dict[str, Any]:
             word = "sales"
         else:
             word = "work"
-        answers.append({"id": row.get("id"), "answer": word})
+        # A kind is named only for mail that is tracked: a notice or a sales mailing carries the kind "none".
+        answers.append({"id": row.get("id"), "answer": word, "kind": kind if word == "work" else "none"})
     return {"answers": answers}
 
 
@@ -201,6 +224,35 @@ def follow_on() -> dict[str, Any]:
     """A follow-on run's answer: nothing is changed, because a plain rule can't judge what a moved date means for the
     records tied to it."""
     return {"summary": "Nothing tied needed a change.", "ops": []}
+
+
+def side_draft() -> dict[str, Any]:
+    """A drafting run's answer on a side the person picked: nothing is drafted, because a plain rule can't write for
+    someone else."""
+    return {"summary": "Nothing was drafted.", "ops": []}
+
+
+_OFFER_TO = re.compile(r"to (?P<name>[^()\n]+?) \((?P<person>[A-Z]+-\d+)\)\.")
+_OFFER_ABOUT = re.compile(r"The offer: a message about (?P<about>[^\n]+)")
+
+
+def offer_draft(request: str) -> dict[str, Any]:
+    """The answer to a draft the person asked for from an offer: a plain message to the person offered, saying what it
+    is about, because a plain rule can't write more than that. It is a draft the person reads and rewrites before
+    anything is sent."""
+    to = _OFFER_TO.search(request)
+    about = _OFFER_ABOUT.search(request)
+    if to is None or about is None:
+        return {"summary": "Nothing was drafted.", "ops": []}
+    first = to.group("name").split()[0]
+    subject = about.group("about").strip()
+    op = {
+        "op": "act.draft",
+        "channel": "copy",
+        "target": {"kind": "message", "recipients": [{"person": to.group("person"), "kind": "email"}]},
+        "parts": {"subject": subject, "body": f"Hello {first},\n\nThis is about {subject}."},
+    }
+    return {"summary": f"Drafted a message to {first} about {subject}.", "ops": [op]}
 
 
 def guess_fit() -> dict[str, Any]:

@@ -13,9 +13,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import AttentionChosen, NotNowDone
+from api.scoped import read_scoped
 from engine import attention_learning, suggestions
 from engine import settings as config_screens
 from engine.config import Config, ConfigError, load_config
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -23,7 +25,7 @@ from engine.workspace import Workspace
 
 
 def build_attention_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def current() -> Config:
         try:
@@ -33,7 +35,7 @@ def build_attention_router(ws: Workspace, cfg: Config, store: Store, events: Eve
 
     def known(kind: str) -> None:
         if kind not in suggestions.KINDS:
-            raise HTTPException(status_code=404, detail=f"{kind} isn't a kind of suggestion")
+            raise HTTPException(status_code=404, detail=said("routes.kind_isnt_a_kind_of_suggestion", kind=kind))
 
     def keep(kind: str, state: str | None) -> AttentionChosen:
         known(kind)

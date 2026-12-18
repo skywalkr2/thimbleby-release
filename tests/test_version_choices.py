@@ -52,17 +52,17 @@ def start(folder, *names):
 
 
 def test_files_with_unrelated_names_linked_by_hand_are_one_document(folder):
-    root, ws, cfg, store = start(folder, "Budget plan.md", "Cost sheet v2.md")
+    root, ws, cfg, store = start(folder, "Budget plan v1.md", "Cost sheet v2.md")
     # without the link the two are separate documents: an edit to the plan is read
-    save(root, "Budget plan.md", "plan edited", 10)
+    save(root, "Budget plan v1.md", "plan edited", 10)
     got = read(root, ws, cfg, store, 1)
     assert not store.read().get("request", got.changed[0]).data.get("auto_closed")
-    made = version_choices.link(ws, current(ws), store, saved_of(store, "Budget plan.md").id, "Cost sheet v2.md")
+    made = version_choices.link(ws, current(ws), store, saved_of(store, "Budget plan v1.md").id, "Cost sheet v2.md")
     assert [c["key"] for c in made.changes] == [version_choices.SAME]
     assert made.signal and signals(store, "edited")
     # now the plan is an older version of the cost sheet, and its next edit closes itself
     cfg = current(ws)
-    save(root, "Budget plan.md", "plan edited again", 11)
+    save(root, "Budget plan v1.md", "plan edited again", 11)
     got = read(root, ws, cfg, store, 2)
     closed = store.read().get("request", got.changed[0]).data["auto_closed"]
     assert closed == {"rule": VERSION_RULE, "reason": "an older version; the current one is Cost sheet v2.md"}
@@ -186,19 +186,19 @@ def test_the_answer_names_the_current_copy_and_the_other_closes_itself(folder):
     assert len(questions(store)) == 1
 
 
-def test_a_question_set_aside_leaves_the_modified_time_to_decide(folder):
+def test_a_question_set_aside_leaves_both_copies_open_and_is_not_asked_again(folder):
     root, ws, cfg, store = start(folder, "Plan.md", "Plan DRAFT.md")
     save(root, "Plan.md", "edited", 10)
     read(root, ws, cfg, store, 1)
     (asked,) = questions(store)
     with store.transaction() as tx:
         tx.update("question", asked.id, {"status": "dropped"}, version_choices._PM, read_version=asked.version)
-    save(root, "Plan.md", "edited", 20)
-    save(root, "Plan DRAFT.md", "edited", 11)
+    save(root, "Plan.md", "edited again", 20)
+    save(root, "Plan DRAFT.md", "edited too", 11)
     got = read(root, ws, cfg, store, 2)
-    # Plan.md was modified last, so Plan DRAFT.md is the older version; no second question
-    older = [store.read().get("request", r).data.get("auto_closed") for r in got.changed]
-    assert [x["reason"] for x in older if x] == ["an older version; the current one is Plan.md"]
+    # Plan.md was modified last, but the time never orders copies: neither closes, and nobody is asked again
+    assert len(got.changed) == 2
+    assert not any(store.read().get("request", r).data.get("auto_closed") for r in got.changed)
     assert len(questions(store)) == 1
 
 
@@ -212,7 +212,7 @@ def test_a_family_where_version_and_date_disagree_is_asked_about(folder):
 
 
 def test_a_new_version_that_settles_it_needs_no_question(folder):
-    root, ws, cfg, store = start(folder, "Plan.md")
+    root, ws, cfg, store = start(folder, "Plan v1.md")
     save(root, "Plan v2.md", "new", 10)
     save(root, "Plan v3.md", "newer", 11)
     read(root, ws, cfg, store, 1)
@@ -220,17 +220,17 @@ def test_a_new_version_that_settles_it_needs_no_question(folder):
 
 
 def test_a_file_split_off_can_still_be_said_to_be_the_same_document_as_another(folder):
-    root, ws, cfg, store = start(folder, "Agenda 2030-03-01.md", "Agenda 2030-03-08.md", "Minutes.md")
+    root, ws, cfg, store = start(folder, "Agenda 2030-03-01.md", "Agenda 2030-03-08.md", "Minutes 2030-02-01.md")
     split = saved_of(store, "Agenda 2030-03-01.md").id
     version_choices.split(ws, current(ws), store, split)
-    version_choices.link(ws, current(ws), store, split, "Minutes.md")
+    version_choices.link(ws, current(ws), store, split, "Minutes 2030-02-01.md")
     versions = current(ws).watch.versions
     assert versions.not_same == {"s": [digest(store, "Agenda 2030-03-01.md")]}
     assert [(x.source, x.files) for x in versions.same_document] == [
-        ("s", sorted([digest(store, "Agenda 2030-03-01.md"), digest(store, "Minutes.md")]))
+        ("s", sorted([digest(store, "Agenda 2030-03-01.md"), digest(store, "Minutes 2030-02-01.md")]))
     ]
     # the split file is in Minutes' family now (the dated one, so the current copy); the other agenda stands alone
-    save(root, "Minutes.md", "edited", 10)
+    save(root, "Minutes 2030-02-01.md", "edited", 10)
     got = read(root, ws, current(ws), store, 1)
     closed = store.read().get("request", got.changed[0]).data["auto_closed"]
     assert closed["reason"] == "an older version; the current one is Agenda 2030-03-01.md"
@@ -300,14 +300,16 @@ def test_a_split_stays_split_when_the_file_is_renamed(folder):
 
 
 def test_a_file_edited_in_place_keeps_its_choices_and_the_settings_follow_it(folder):
-    root, ws, cfg, store = start(folder, "Budget plan.md", "Cost sheet v2.md")
-    version_choices.link(ws, current(ws), store, saved_of(store, "Budget plan.md").id, "Cost sheet v2.md")
+    root, ws, cfg, store = start(folder, "Budget plan v1.md", "Cost sheet v2.md")
+    version_choices.link(ws, current(ws), store, saved_of(store, "Budget plan v1.md").id, "Cost sheet v2.md")
     before = set(current(ws).watch.versions.same_document[0].files)
-    save(root, "Budget plan.md", "plan edited", 10)
+    save(root, "Budget plan v1.md", "plan edited", 10)
     got = read(root, ws, current(ws), store, 1)
     assert store.read().get("request", got.changed[0]).data["auto_closed"]  # still an older version of the cost sheet
     after = set(current(ws).watch.versions.same_document[0].files)
-    assert after != before and digest(store, "Cost sheet v2.md") in after and digest(store, "Budget plan.md") in after
+    assert (
+        after != before and digest(store, "Cost sheet v2.md") in after and digest(store, "Budget plan v1.md") in after
+    )
 
 
 def test_choices_an_earlier_version_wrote_as_paths_are_turned_into_hashes_once(folder):

@@ -19,13 +19,17 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from engine import (
+    act_sides,
     acts,
+    answer_pointed,
     audience,
     called_off,
+    cross_side,
     dated_scan,
     decision_lines,
     deliveries,
     draft_checks,
+    draft_offer,
     endings,
     fact_pause,
     fact_use,
@@ -34,13 +38,16 @@ from engine import (
     knowledge,
     learn,
     outward,
+    person_facts,
     proposals,
+    provenance,
     read_back,
     redactions,
     reminder_entries,
     reply_lines,
     rule_contradiction,
     scope,
+    sender_link,
     sides,
     signature_contact,
     singling_out,
@@ -52,7 +59,7 @@ from engine import agenda as agenda_module
 from engine import facts as facts_module
 from engine import search as workspace_search
 from engine import series as series_module
-from engine.blocked import blocker_problem
+from engine.blocked import blocker_problem, hold_ends, standing_hold
 from engine.check_text import numbered_questions, quoted_passages, without_links, words_of
 from engine.cleaning import normalize
 from engine.config import Config, ConfigError, load_config
@@ -65,6 +72,7 @@ from engine.language_words import language_words
 from engine.learning import request_learns
 from engine.local_day import day_of, day_text, zone_of
 from engine.names import People
+from engine.names_aside import NamesAside, terms_of
 from engine.new_refs import NewRefs, WithMade, created_in, referenced, replaced
 from engine.note_titles import note_text
 from engine.ops import (
@@ -82,6 +90,8 @@ from engine.ops import (
     ActEditOp,
     ActionAddOp,
     ActionCloseOp,
+    ActionCreateDraftOp,
+    ActionDeclineDraftOp,
     ActionDropOp,
     ActionHoldOp,
     ActionMoveOp,
@@ -112,16 +122,22 @@ from engine.ops import (
     PersonAddOp,
     PersonAwayOp,
     PersonContactOp,
+    PersonFactsSideOp,
     PersonForgetOp,
+    PersonJoinOp,
     PersonKeepOfferOp,
+    PersonLeaveOp,
+    PersonMembershipOp,
     PersonOfferOp,
     PersonStanceOp,
     ProjectAddOp,
     ProjectRoleOp,
     QuestionAddOp,
+    QuestionAllowSidesOp,
     QuestionAskAgainOp,
     QuestionDoneOp,
     QuestionDropOp,
+    QuestionKeepOpenOp,
     QuestionMarkSentOp,
     QuestionMoveOp,
     QuestionUpdateOp,
@@ -131,6 +147,8 @@ from engine.ops import (
     RecordSetOp,
     ReminderEntryOp,
     ReportDraftOp,
+    RequestNeedsSideOp,
+    RequestPickSideOp,
     RoutingAddOp,
     RuleAddOp,
     RuleRetireOp,
@@ -141,10 +159,12 @@ from engine.ops import (
     SourceWidenOp,
     StageMoveOp,
     TextAcceptOp,
+    TextCopyOp,
     TextDiscardOp,
     TextDraftOp,
     TextEditOp,
     TextProposeOp,
+    WatchAcceptCopyOp,
     WeekGoalsOp,
     WeekReadOp,
     WorkDraftOp,
@@ -157,6 +177,7 @@ from engine.plugin_api import NeedsPerson
 from engine.records import REGISTRY, entry_problem, model_for
 from engine.replies_owed import questions_in
 from engine.reply_split import split_message
+from engine.review_batches import applied_payload
 from engine.rule_use import RULE_CHECK, failing_rules
 from engine.storage import Store, StoreError, WriteContext
 from engine.storage.store import Tx
@@ -189,10 +210,15 @@ class Inputs:
     note: str
     trust: Literal["trusted", "untrusted"]
     cites: str | None = None  # what the input is cited as when it isn't a saved source, e.g. "<kind>:<id>"
+    # The saved inputs the person's own words pointed at, as (source id, words) for each part the packet carried.
+    parts: tuple[tuple[str, str], ...] = ()
 
     def evidence_source(self, quote: str) -> str | None:
         """The source id (or what the input is cited as, or "note") that contains the quote, if any does."""
         q = normalize(quote)
+        for part_source, words in self.parts:
+            if q and q in normalize(words):
+                return part_source
         cited = self.source or self.cites
         if cited and q and q in normalize(self.raw_input):
             return cited
@@ -434,6 +460,9 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         ops += signature_contact.proposals(
             ctx.inputs.raw_input, view, ctx.cfg, ctx.people, contact_kind(ctx.cfg, "phone"), ops
         )
+        ops += sender_link.proposals(
+            ctx.inputs.raw_input, view, ctx.cfg, ctx.people, contact_kind(ctx.cfg, "email"), ops
+        )
     if ctx.actor != "pm" and not ctx.confirmed_by_pm and "fact" in ctx.allowed_ops:
         ops += _found_dates(ctx, view, ops)
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
@@ -498,7 +527,8 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     lints = ctx.cfg.checks.lints
     known_actions = view.list("action")
     similarity = ctx.cfg.checks.tuning.near_duplicate_action.similarity
-    first_week = _FirstWeek(ctx, view)
+    names_aside = NamesAside(view)
+    first_week = _FirstWeek(ctx, view, names_aside)
     assistant_names = outward.assistant_names(view, ctx.cfg.workspace.assistant_name)
     record_names = outward.not_people(view, assistant_names)
     id_prefixes = id_words.prefixes(plugins.records)
@@ -520,14 +550,14 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         else []
     )
 
-    def lint(i: int, name: str, message: str) -> None:
+    def lint(i: int, name: str, message: str, passage: str | None = None, guidance: str | None = None) -> None:
         severity = lints.get(name, "off")
         if severity == "return" and name in WORDING_LINTS and not _reaches_someone_else(cs.ops[i], ctx):
             severity = "warn"  # wording on an item that stays internal only warns; no fix round is spent on it
         if severity == "return" and name in OWNER_WORDING_LINTS and not _owned_by_someone_else(cs.ops[i], ctx):
             severity = "warn"  # an action only the person reads is theirs to word; the lint says so without a fix round
         if severity != "off":
-            problems.append(Problem(name, severity, i, message))
+            problems.append(Problem(name, severity, i, message, passage, guidance))
 
     for i, op in enumerate(cs.ops):
         name = op.op
@@ -583,6 +613,13 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     "a to-do for the person",
                 )
                 continue
+            if (
+                isinstance(op, ActDraftOp)
+                and ctx.actor != "pm"
+                and (why := draft_offer.draft_problem(ctx, view, op, cs.ops))
+            ):
+                refuse(i, "act-offer-recipient", why)
+                continue
             if isinstance(op, ActDraftOp) and ctx.actor != "pm" and (why := acts.stranger_problem(ctx, op)) is not None:
                 refuse(i, "act-recipient", why)
                 continue
@@ -636,7 +673,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             name in PERSON_ONLY_OPS
             and ctx.actor != "pm"
             and not (name == "question.mark_sent" and _from_pm(view, ctx))
-            and not (isinstance(op, QuestionUpdateOp) and _judging_answer(view, ctx, op.id))
+            and not (isinstance(op, (QuestionUpdateOp, QuestionKeepOpenOp)) and _judging_answer(view, ctx, op.id))
         ):
             refuse(i, "person-only", f"only the person can use {name}")
             continue
@@ -657,6 +694,16 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             why = _text_target(ctx.store, view, op.record.kind, op.record.id, op.field)
             if why:
                 refuse(i, "targets", why)
+                continue
+        if isinstance(op, TextCopyOp):
+            why = _text_target(ctx.store, view, op.source.kind, op.source.id, op.source_field) or _text_target(
+                ctx.store, view, op.record.kind, op.record.id, op.field
+            )
+            if why:
+                refuse(i, "targets", why)
+                continue
+            if view.get(op.source.kind, op.source.id).version != op.source_version:
+                refuse(i, "record-changed", f"{op.source.kind} {op.source.id} changed since it was read")
                 continue
         if isinstance(op, (TextAcceptOp, TextDiscardOp)):
             pending = view.get("text_version", op.version)
@@ -821,6 +868,9 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     if made_here
                     else f"there is no project {project}",
                 )
+        # The assistant never links records across sides: a run on a side refuses it, a run on no side waits for the
+        # person's pick of the side (design 6.18).
+        problems += cross_side.problems(view, ctx.cfg, ctx, i, op)
         if isinstance(op, EventAddOp) and op.start is not None and (why := entry_problem(op.start, op.end)) is not None:
             refuse(i, "targets", f"calendar entry {op.title!r}: {why}")
         if isinstance(op, SCHEDULE_OPS) and ctx.actor != "pm" and _request_data(ctx).get("source_invitation"):
@@ -943,6 +993,10 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             why = action_hold_problem(view, op)
             if not why and isinstance(op, ActionHoldOp) and op.on:
                 why = blocker_problem(view, op.id, op.on)
+            if not why and isinstance(op, ActionHoldOp) and op.until:
+                held_from = local_day(datetime.fromisoformat(ctx.store.clock()), zone(ctx.cfg))
+                if op.until <= held_from:
+                    why = f"the day it comes back, {op.until.isoformat()}, isn't after today"
             if why:
                 refuse(i, "targets", why)
             elif evidence is not None and not _shares_words(evidence.quote, view.get("action", op.id).data["text"]):
@@ -988,10 +1042,18 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 target.data["status"] == "answered" and not _judging_answer(view, ctx, op.id)
             ):
                 refuse(i, "targets", f"question {op.id} is already closed")
+            elif (why := answer_pointed.unread_problem(view, ctx.inputs.request, op.id, cs.ops)) is not None:
+                # A reference in the answer that wasn't read keeps the question open, whatever else the answer says.
+                refuse(i, "targets", why)
             elif evidence is not None and not _shares_words(evidence.quote, target.data["title"] + " " + op.answer):
                 lint(i, "evidence-fit", f"the quote doesn't seem to answer question {op.id}")
+        if isinstance(op, QuestionKeepOpenOp):
+            said = answer_pointed.check(ctx, view, op)
+            if said:
+                refuse(i, "targets", "; ".join(said))
+                continue
         if isinstance(op, ActionReplyOp):
-            why = action_reply_problem(view, op)
+            why = action_reply_problem(view, op, datetime.fromisoformat(ctx.store.clock()))
             if why:
                 refuse(i, "targets", why)
         if isinstance(op, (QuestionUpdateOp, QuestionMoveOp, QuestionDropOp, QuestionAskAgainOp, QuestionMarkSentOp)):
@@ -1027,8 +1089,14 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             why = edit_problem(ctx.store, view, op)
             if not why and op.record.kind == "project":
                 why = (
-                    None if ctx.side_removal else sides.side_field_problem(view, ctx.cfg, op.record.id, dict(op.fields))
-                ) or sides.no_target_problem(view, ctx.cfg, op.record.id, dict(op.fields))
+                    (
+                        None
+                        if ctx.side_removal
+                        else sides.side_field_problem(view, ctx.cfg, op.record.id, dict(op.fields))
+                    )
+                    or sides.no_target_problem(view, ctx.cfg, op.record.id, dict(op.fields))
+                    or _project_name_problem(view, ctx, op.record.id, dict(op.fields))
+                )
             if why:
                 refuse(i, "targets", why)
         if isinstance(op, RecordSetOp):
@@ -1041,6 +1109,8 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 refuse(i, "targets", why)
             elif op.kind == "person" and _side_problem(view, ctx.cfg, op):
                 refuse(i, "targets", _side_problem(view, ctx.cfg, op))
+            elif op.kind == "question" and op.field == "needed_by" and (why := _needed_by_problem(op, target, ctx)):
+                refuse(i, "targets", why)
             elif op.kind == "action" and op.field == "due" and target.data.get("status") not in ("open", "held"):
                 refuse(
                     i,
@@ -1071,13 +1141,23 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if isinstance(op, FactOp) and op.group == dated_scan.GROUP and not _persons_own(view, ctx):
             # A date the rules found in an input is not the person's own words: it waits for their yes.
             problems.append(Problem("dated-confirm", "hold", i, DATED_WAITS))
-        if isinstance(op, PersonContactOp):
+        about = (
+            op.person
+            if isinstance(op, PersonContactOp)
+            else op.id
+            if isinstance(op, RecordSetOp) and op.kind == "person"
+            else None
+        )
+        if about is not None and not _persons_own(view, ctx) and (why := _from_another_side(view, ctx, op, about)):
+            refuse(i, "targets", why)
+        elif isinstance(op, PersonContactOp):
             why = contact_problem(view, ctx.cfg, op)
             if why:
                 refuse(i, "targets", why)
             elif ctx.actor != "pm" and not ctx.confirmed_by_pm:
                 # Whoever proposes it, a way to reach someone waits for the person.
-                problems.append(Problem("contact-confirm", "hold", i, CONTACT_WAITS))
+                linked = sender_link.is_sender_link(view, ctx.inputs.raw_input, op)
+                problems.append(Problem("contact-confirm", "hold", i, SENDER_WAITS if linked else CONTACT_WAITS))
         if isinstance(op, (PersonAwayOp, AwayReadOp)) and view.get("person", op.person) is None:
             refuse(i, "targets", f"there is no person {op.person}")
         if isinstance(op, AwayReadOp) and ctx.actor != "absence":
@@ -1093,6 +1173,13 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             from engine import week_goals
 
             said = week_goals.check(ctx, op)
+            if said:
+                refuse(i, "targets", "; ".join(said))
+                continue
+        if isinstance(op, RequestNeedsSideOp):
+            from engine import side_needed
+
+            said = side_needed.check(ctx, op)
             if said:
                 refuse(i, "targets", "; ".join(said))
                 continue
@@ -1112,7 +1199,11 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 continue
             for entry in op.people:  # the person reads the reason: warn only, `person_look.plain_reason` rewords it
                 _for_reader(
-                    i, entry.why, ctx, lambda i, name, message, p=problems: p.append(Problem(name, "warn", i, message))
+                    i,
+                    entry.why,
+                    ctx,
+                    lambda i, name, message, p=problems: p.append(Problem(name, "warn", i, message)),
+                    names_aside,
                 )
         if isinstance(op, PersonKeepOfferOp):
             from engine import person_look
@@ -1121,6 +1212,16 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             if said:
                 refuse(i, "targets", "; ".join(said))
                 continue
+        if isinstance(op, PersonFactsSideOp):
+            found = view.get("person", op.id)
+            if found is None:
+                refuse(i, "targets", f"there is no person {op.id}")
+            elif why := person_facts.problem(view, ctx.cfg, found.data, op.side):
+                refuse(i, "targets", why)
+        # What a person is on one side is not what they are on another: the assistant's change to a person on two or
+        # more sides waits for the person, who says which side it is for (design 6.34).
+        if ctx.actor != "pm" and not ctx.confirmed_by_pm and (held := _person_sides_held(view, ctx, op)):
+            problems.append(Problem("person-sides", "hold", i, held))
         if isinstance(op, PersonStanceOp):
             if view.get("person", op.id) is None:
                 refuse(i, "targets", f"there is no person {op.id}")
@@ -1130,7 +1231,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 from engine.scope import stance_of
 
                 # A proposed stance they already have changes nothing, so it is never what a correction teaches.
-                if stance_of(view, ctx.cfg.steward, op.id) == op.stance:
+                if stance_of(view, ctx.cfg.steward, op.id, _single_side(_item_sides(view, ctx, op))) == op.stance:
                     refuse(
                         i,
                         "targets",
@@ -1138,8 +1239,10 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                         "says another way",
                     )
         if isinstance(op, ProjectAddOp):
-            taken = {p.data["name"].strip().lower() for p in view.list("project")}
-            if op.name.strip().lower() in taken:
+            # A name is taken only within a side: the same name on another side is another project (design 5.1).
+            from engine.project_names import project_name_problem
+
+            if project_name_problem(view, ctx.cfg, op.name, op.parent) is not None:
                 refuse(i, "targets", f"there is already a project called {op.name}")
             if op.parent is not None and view.get("project", op.parent) is None:
                 refuse(i, "targets", f"there is no project {op.parent}")
@@ -1181,6 +1284,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 similarity=ctx.cfg.checks.tuning.already_known.similarity,
                 asking_words=language_words(ctx.cfg.language, "asking_words"),
                 level=ctx.data_level,
+                sides=_search_sides(view, ctx, op),
             )
             if known is not None:
                 lint(
@@ -1203,6 +1307,8 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             refuse(i, found[0], found[1])
         if isinstance(op, SourceWidenOp) and (why := source_widen_problem(view, ctx, op)) is not None:
             refuse(i, "targets", why)
+        if isinstance(op, WatchAcceptCopyOp) and (why := accept_copy_problem(view, ctx, op)) is not None:
+            refuse(i, "targets", why)
         # questions to other people
         if isinstance(op, QuestionAddOp):
             resolved = ctx.people.resolve(op.to)
@@ -1220,10 +1326,10 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 refuse(i, "conflict-sides", why)
             if (why := _closed_question_problem(ctx, view, op, resolved.person)) is not None:
                 refuse(i, "question-asked-before", why)
-            _wording(i, op.title + " " + op.text, ctx, lint, _quotes_in(op, ctx))
-            _item_text(i, op.title, ctx, lint, _quotes_in(op, ctx), asks=True)
+            _wording(i, op.title + " " + op.text, ctx, lint, names_aside, _quotes_in(op, ctx))
+            _item_text(i, op.title, ctx, lint, names_aside, _quotes_in(op, ctx), asks=True)
             if not to_pm:
-                _for_reader(i, op.title + " " + op.text, ctx, lint)
+                _for_reader(i, op.title + " " + op.text, ctx, lint, names_aside)
             minimum = ctx.cfg.checks.tuning.several_questions.minimum
             if numbered_questions(op.text) >= minimum:
                 lint(
@@ -1232,7 +1338,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     f"the text holds {minimum} or more numbered questions; ask each as its own question, so each has "
                     "its own answer and follow-through",
                 )
-            _vague_question(i, op, ctx, lint, _quotes_in(op, ctx))
+            _vague_question(i, op, ctx, lint, names_aside, _quotes_in(op, ctx))
             if ctx.actor != "pm" and not op.term and (why := _changes_nothing(op, view, cs)) is not None:
                 lint(i, "question-changes-nothing", why)
             if not to_pm and not (op.matters_for or "").strip():
@@ -1247,21 +1353,21 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             ):
                 lint(i, "question-reworded-before", said)
             if lints.get("near-duplicate-question", "off") != "off":
-                match = _near_duplicate_question(ctx, view, op.title, resolved.person)
+                match = _near_duplicate_question(ctx, view, op.title, resolved.person, _item_sides(view, ctx, op))
                 if match is not None:
                     state = "answered question" if match.data["status"] == "answered" else "open question"
                     lint(i, "near-duplicate-question", f"looks like {state} {match.id}: {match.data['title']}")
         if isinstance(op, ActionAddOp):
             quotes = _quotes_in(op, ctx)
             reads = words_of(op.text, quotes)
-            _wording(i, op.text, ctx, lint, quotes)
+            _wording(i, op.text, ctx, lint, names_aside, quotes)
             if op.reply:
-                _wording(i, op.reply, ctx, lint, quotes)
-                _for_reader(i, op.reply, ctx, lint)
+                _wording(i, op.reply, ctx, lint, names_aside, quotes)
+                _for_reader(i, op.reply, ctx, lint, names_aside)
                 _single_out(i, [op.reply], singling_out.group_of_message(ctx.people, ctx.inputs.raw_input), ctx, lint)
             if any(sep in reads for sep in language_words(ctx.cfg.language, "run_on_separators")):
                 lint(i, "run-on-list", "the action crams several items into one line; make one action per task")
-            _item_text(i, op.text, ctx, lint, quotes)
+            _item_text(i, op.text, ctx, lint, names_aside, quotes)
             if not _stands_alone(without_links(op.text), ctx):
                 lint(
                     i,
@@ -1276,6 +1382,8 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     "one promise per owner: for two people who each owe it, add one action each; for work they do "
                     'together, keep one action with both owners and leave "promised_to" out',
                 )
+            if (why := draft_offer.offer_problem(ctx, op)) is not None:
+                refuse(i, "draft-offer", why)
             if ctx.actor != "pm" and _request_data(ctx).get("source_role") == "deleted":
                 refuse(
                     i,
@@ -1364,8 +1472,9 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 due, _ = _due(view, ctx, ctx.inputs.source, op.due_words, op.due)
                 if not _exact_repeat(same, op, ctx.inputs.source, due, ctx):
                     lint(i, "near-duplicate-promise", _looks_like_promise(same, ctx))
+            own_items = provenance.own_items(view, ctx.cfg, _item_sides(view, ctx, op))
             for existing in [] if same is not None or again else known_actions:
-                if _similar(op.text, existing.data["text"]) >= similarity:
+                if own_items(existing) and _similar(op.text, existing.data["text"]) >= similarity:
                     state = {"done": "done action", "dropped": "dropped action"}.get(
                         existing.data["status"], "open action"
                     )
@@ -1390,7 +1499,13 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     (_projects_of(op) or [about_project])[0],
                 ):
                     lint(i, found_name, found)
-                for found_name, found in scope.stance_findings(op, view, ctx.people, ctx.cfg.steward):
+                for found_name, found in scope.stance_findings(
+                    op,
+                    view,
+                    ctx.people,
+                    ctx.cfg.steward,
+                    _single_side(_item_sides(view, ctx, op)),
+                ):
                     lint(i, found_name, found)
                 if isinstance(op, QuestionAddOp):
                     here = zone(ctx.cfg)
@@ -1482,6 +1597,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             # The engine's reminders, past the checks above (which refused anything that isn't exactly a reminder),
             # draft a reminder act and approve one under the standing yes.
             and not (ctx.actor == "reminders" and isinstance(op, (ActDraftOp, ActApproveOp)))
+            and not _drafts_on_the_persons_go(view, ctx, op)
         ):
             problems.append(Problem("tier", "hold", i, ACT_WAITS))
     problems += _inference_holds(cs, ctx, view)
@@ -1503,6 +1619,8 @@ STANCE_PLAIN = {
 }
 #: Why a contact detail or a project the assistant found waits, as the held line says it.
 CONTACT_WAITS = "A way to reach someone waits for your confirmation."
+#: Why a message's From address, offered for someone saved with only a name, waits: yes saves it and links the message.
+SENDER_WAITS = sender_link.WAITS
 DATED_WAITS = "A day found in the words of a message waits for you to say it is right."
 #: Why an act the assistant drafted waits: nothing goes out, and nothing is even drafted, until the person says so.
 ACT_WAITS = "Something to send waits for your confirmation; nothing goes out until you say yes."
@@ -1689,6 +1807,22 @@ def _inference_holds(cs: ChangesetIn, ctx: Context, view: Any) -> list[Problem]:
     return held
 
 
+def _from_another_side(view: Any, ctx: Context, op: Any, person_id: str) -> str | None:
+    """Why an input on one side may not write about a person who is only on others, or None. What a message on one side
+    says never adds a contact detail, a relation or a role to someone the person keeps on another side: two people
+    with one name on two sides are not the same person on the input's word."""
+    from engine import sides
+
+    found = view.get("person", person_id)
+    came_from = _item_sides(view, ctx, op)
+    if found is None or not came_from:
+        return None
+    held = set(sides.person_sides(view, ctx.cfg, dict(found.data)))
+    if held and not held & set(came_from):
+        return "that person is kept on another side than the one this came from"
+    return None
+
+
 def contact_problem(view: Any, cfg: Config, op: PersonContactOp) -> str | None:
     """Why a contact detail can't be set, or None: the person exists and the kind is one the workspace offers."""
     if view.get("person", op.person) is None:
@@ -1709,6 +1843,16 @@ def _judging_answer(view: Any, ctx: Context, question_id: str) -> bool:
     from engine import answer_effect
 
     return answer_effect.judging_answer(view, ctx.inputs.request, question_id)
+
+
+def _drafts_on_the_persons_go(view: Any, ctx: Context, op: OpModel) -> bool:
+    """Whether a draft is the one the person asked for with their own Create draft: the run's request is that go, it is
+    the run queued for an offer, and the op is its one message to the person offered (checked above). The draft is then
+    made, as a draft; it still waits for its own exact approval before anything is sent."""
+    if not isinstance(op, ActDraftOp) or ctx.actor != "assistant" or not ctx.inputs.request:
+        return False
+    request = view.get("request", ctx.inputs.request)
+    return draft_offer.offered_to(view, request) is not None and _from_pm(view, ctx)
 
 
 def _from_pm(view: Any, ctx: Context) -> bool:
@@ -1742,11 +1886,24 @@ def _quotes_in(op: OpModel, ctx: Context) -> list[str]:
     return quotes
 
 
-def _wording(i: int, text: str, ctx: Context, lint: Any, quotes: list[str] | None = None) -> None:
-    lowered = words_of(text, quotes or []).lower()
+def _wording(i: int, text: str, ctx: Context, lint: Any, names: NamesAside, quotes: list[str] | None = None) -> None:
+    def read(part: str) -> str:
+        return names.aside(words_of(part, quotes or [])).lower()
+
+    lowered = read(text)
+    lines = text.splitlines()
     for phrase in language_words(ctx.cfg.language, "blocked_phrases"):
-        if re.search(r"(?<![a-z])" + re.escape(phrase.lower()) + r"(?![a-z])", lowered):
-            lint(i, "blocked-wording", f"avoid {phrase!r}: say what to do, or ask the real question")
+        found = re.compile(r"(?<![a-z])" + re.escape(phrase.lower()) + r"(?![a-z])")
+        if found.search(lowered):
+            # A field of several lines names the line that tripped it, quoted, so a retry fixes that line only.
+            number = next((n for n, line in enumerate(lines, 1) if found.search(read(line))), None)
+            where = f" on line {number}" if number is not None and len(lines) > 1 else ""
+            lint(
+                i,
+                "blocked-wording",
+                f"avoid {phrase!r}{where}: say what to do, or ask the real question",
+                lines[number - 1].strip() if number is not None and len(lines) > 1 else None,
+            )
             return
 
 
@@ -1756,11 +1913,13 @@ REASONING_WHERE = (
 )
 
 
-def _item_text(i: int, title: str, ctx: Context, lint: Any, quotes: list[str], *, asks: bool = False) -> None:
+def _item_text(
+    i: int, title: str, ctx: Context, lint: Any, names: NamesAside, quotes: list[str], *, asks: bool = False
+) -> None:
     """Checks on the words of a to-do's or a question's title (design 6.7): no reasoning clause in it, and a question is
     asked as one. What marks reasoning and what ends a question are language settings; words quoted from the input are
     the sender's, not the assistant's reasoning."""
-    reads = words_of(title, quotes)
+    reads = names.aside(words_of(title, quotes))
     phrase = next(
         (p for p in language_words(ctx.cfg.language, "reasoning_phrases") if p.strip() and scope.has_word(reads, p)),
         None,
@@ -1807,7 +1966,7 @@ def _record_exists(view: Any, record_id: str) -> bool:
 _CHANGEABLE_KINDS = ("action", "question", "project", "person", "team", "organization", "event", "series", "fact")
 
 
-def _vague_question(i: int, op: QuestionAddOp, ctx: Context, lint: Any, quotes: list[str]) -> None:
+def _vague_question(i: int, op: QuestionAddOp, ctx: Context, lint: Any, names: NamesAside, quotes: list[str]) -> None:
     """A question that asks something wide open ("what should have happened?") with none of what the assistant saw
     quoted and no choices offered goes back once (`vague-question`, a judgment lint): a question says what was seen
     and offers the choices. Only the plainest case is found: a title that holds one of the language's open-question
@@ -1818,10 +1977,11 @@ def _vague_question(i: int, op: QuestionAddOp, ctx: Context, lint: Any, quotes: 
     if op.term:
         return
     settings = ctx.cfg.language
+    title = names.aside(op.title)
     if (
         not quotes
         and not op.links
-        and any(p.strip() and scope.has_word(op.title, p) for p in language_words(settings, "unnamed_item_phrases"))
+        and any(p.strip() and scope.has_word(title, p) for p in language_words(settings, "unnamed_item_phrases"))
     ):
         lint(
             i,
@@ -1830,9 +1990,9 @@ def _vague_question(i: int, op: QuestionAddOp, ctx: Context, lint: Any, quotes: 
             "about it, and link it",
         )
         return
-    if not any(p.strip() and scope.has_word(op.title, p) for p in language_words(settings, "open_question_phrases")):
+    if not any(p.strip() and scope.has_word(title, p) for p in language_words(settings, "open_question_phrases")):
         return
-    asked = f"{op.title} {op.text}"
+    asked = names.aside(f"{op.title} {op.text}")
     if quotes or any(w.strip() and scope.has_word(asked, w) for w in language_words(settings, "choice_words")):
         return
     lint(
@@ -1850,13 +2010,14 @@ def _asked_as_question(title: str, ctx: Context) -> bool:
     return any(ended.endswith(mark) for mark in language_words(ctx.cfg.language, "question_marks") if mark)
 
 
-def _for_reader(i: int, text: str, ctx: Context, lint: Any) -> None:
+def _for_reader(i: int, text: str, ctx: Context, lint: Any, names: NamesAside) -> None:
     """Checks on text written for someone else (design 6.35): none of the app's own ids or terms, and no long passage
     quoted back."""
     ids = "|".join(sorted({model.prefix for model in REGISTRY.values()}, key=len, reverse=True))
     found = re.search(rf"(?<![A-Za-z0-9-])(?:{ids})-\d+(?![A-Za-z0-9])", text)
+    read = names.aside(text)
     term = next(
-        (t for t in language_words(ctx.cfg.language, "internal_terms") if t.strip() and scope.has_word(text, t)), None
+        (t for t in language_words(ctx.cfg.language, "internal_terms") if t.strip() and scope.has_word(read, t)), None
     )
     if found is not None:
         lint(i, "bookkeeping", f"{found.group(0)} is the app's own id: name the thing in words the reader knows")
@@ -2179,6 +2340,121 @@ def action_hold_problem(view: Any, op: Any) -> str | None:
     return None
 
 
+def _item_sides(view: Any, ctx: Context, op: Any) -> frozenset[str] | None:
+    """The sides a new item is on: those of its project, else its input's, else its request's."""
+    project = getattr(op, "project", None)
+    return provenance.item_sides(view, ctx.cfg, project=project, source=ctx.inputs.source, request=ctx.inputs.request)
+
+
+def _search_sides(view: Any, ctx: Context, op: Any) -> frozenset[str] | None:
+    """The sides a look for what is already known may use for a new item: its own, or, when none can be told, only what
+    sits on no side (never every side). None with fewer than two sides."""
+    found = _item_sides(view, ctx, op)
+    if found or not provenance.has_sides(view, ctx.cfg):
+        return found
+    return provenance.UNPLACED
+
+
+class OrganizationAsk(NeedsPerson):
+    """A hold on whether a named organization is one already kept: `asks` is what the screen needs to put the question
+    (the name, the side and the candidates' ids)."""
+
+    def __init__(self, message: str, asks: dict[str, Any]):
+        super().__init__(message)
+        self.asks = asks
+
+
+def _resolve_org(
+    tx: Tx, ctx: Context, w: WriteContext, value: str | None, side: str | None, domains: frozenset[str] = frozenset()
+) -> str | None:
+    """An organization named for something on `side`: the organization of that name on the side, never one of the same
+    name on another. A name never settles who is meant (design 5.1): with evidence beside it (`domains`, the mail
+    domains of the person it is for) that the organization of that name does not have, or with two of that name and
+    nothing to tell them apart, the step waits and asks (`organizations.match`); the person's yes adds another
+    organization on this side, and their naming the one it is (`release(..., organization=)`) links it. The assistant's
+    naming of one that exists only on another side makes a new organization on this side; the person's own note asks
+    whether it is the same one first, and their yes (or their own change) reuses it."""
+    from engine import organizations
+
+    name = value.strip() if isinstance(value, str) else ""
+    if side is None or not name or tx.get("organization", name) is not None:
+        return organizations.resolve(tx, value, w)
+    verdict, found = organizations.match(tx, ctx.cfg, name, side, domains)
+    if verdict == "one":
+        return found
+    if verdict == "candidate":
+        # A lone name match needs confirming: the person's own change, or their own words naming the organization,
+        # confirm it; a note of theirs that doesn't name it confirms nothing. Their answer that it is another
+        # organization (a release) makes one; anything else waits with the question.
+        if ctx.confirmed_by_pm:  # the person's yes to the held question: another organization, as it said
+            return organizations.create(tx, name, w, side)
+        if w.actor == "pm" or (_from_pm(tx, ctx) and _names_it(ctx.inputs.note, name)):
+            return found
+        there = sides.side_names(tx, ctx.cfg).get(side, side)
+        raise OrganizationAsk(
+            f"Is {name} the same organization as the one already kept for {there}? Say it is the same one to use "
+            "that one, or add it as another organization.",
+            {"organization": name, "side": side, "candidates": [found]},
+        )
+    if verdict == "ambiguous":
+        if not (ctx.confirmed_by_pm or w.actor == "pm"):
+            there = sides.side_names(tx, ctx.cfg).get(side, side)
+            raise OrganizationAsk(
+                f"Is {name} the same organization as the one already kept for {there}? Say it is the same one to use "
+                "that one, or add it as another organization.",
+                {
+                    "organization": name,
+                    "side": side,
+                    "candidates": [o.id for o in organizations.candidates_on(tx, ctx.cfg, name, side)],
+                },
+            )
+        return organizations.create(tx, name, w, side)
+    other = organizations.elsewhere(tx, name, side, ctx.cfg)
+    if other is not None and organizations.find(tx, name, side, ctx.cfg) is None:
+        if w.actor != "pm" and _from_pm(tx, ctx):
+            where = ", ".join(
+                sides.side_names(tx, ctx.cfg).get(s, s) for s in sorted(organizations.sides_of(tx, ctx.cfg, other))
+            )
+            raise NeedsPerson(
+                f"Is {name} the same organization as the one kept for {where}? Say yes to use that one; otherwise "
+                "name it another way."
+            )
+        return organizations.resolve(tx, value, w, side=side, cfg=ctx.cfg, same=w.actor == "pm")
+    return organizations.resolve(tx, value, w, side=side, cfg=ctx.cfg)
+
+
+def _names_it(words: str | None, name: str) -> bool:
+    """Whether the person's own words name the organization (as a whole phrase, ignoring capitals and spacing)."""
+    norm = lambda text: " ".join(re.sub(r"[^\w]+", " ", text or "").lower().split())  # noqa: E731
+    return bool(name.strip()) and f" {norm(name)} " in f" {norm(words)} "
+
+
+def _single_side(sides_of: frozenset[str] | None) -> str | None:
+    return next(iter(sides_of)) if sides_of and len(sides_of) == 1 else None
+
+
+def _person_sides_held(view: Any, ctx: Context, op: Any) -> str | None:
+    """Why the assistant's change of a person's role, organization, why they matter or stance waits: the person is on
+    two or more sides, where those may differ, so which side it is for is theirs to say. None for any other op or
+    person."""
+    if isinstance(op, PersonStanceOp):
+        person, field = op.id, "stance"
+    elif isinstance(op, RecordSetOp) and op.kind == "person" and op.field in person_facts.FIELDS:
+        person, field = op.id, op.field
+    else:
+        return None
+    found = view.get("person", person)
+    if found is None or not person_facts.on_many(found.data):
+        return None
+    held = sides.person_sides(view, ctx.cfg, found.data)
+    shown = sides.side_names(view, ctx.cfg)
+    where = " and ".join(shown.get(s, s) for s in held)
+    return (
+        f"{_shown_name(ctx, person)} is on {where}, where their {field.replace('_', ' ')} may differ: this change "
+        "waits for you, and you say which side it is for"
+    )
+
+
 def _same_promise(view: Any, ctx: Context, op: Any) -> Any | None:
     """The open promise a new one looks like (design 6.33): the same one owner, owed to the same people, in nearly the
     same words. This only flags: whether it is the same promise, and which date is right, is the assistant's to say
@@ -2190,8 +2466,11 @@ def _same_promise(view: Any, ctx: Context, op: Any) -> Any | None:
     if owner is None or None in owed:
         return None
     similarity = ctx.cfg.checks.tuning.near_duplicate_action.similarity
+    own = provenance.own_items(view, ctx.cfg, _item_sides(view, ctx, op))
     for existing in view.list("action"):
         data = existing.data
+        if not own(existing):
+            continue
         if data["status"] != "open" or [o.get("person") for o in data.get("owners") or []] != [owner]:
             continue
         if set(data.get("promised_to") or []) == owed and _similar(op.text, data["text"]) >= similarity:
@@ -2348,6 +2627,41 @@ def source_widen_problem(view: Any, ctx: Context, op: SourceWidenOp) -> str | No
     if not found.data.get("audience"):
         return f"source {op.id} isn't limited"
     return _audience_names(ctx, op.people)[1]
+
+
+def accept_copy_problem(view: Any, ctx: Context, op: WatchAcceptCopyOp) -> str | None:
+    """Why a source's older copy can't be taken as the one to use from now on, or None: the source has to be there and
+    be serving an older copy that nothing was compared with."""
+    from engine import watch
+
+    source = next((s for s in ctx.cfg.watch.sources if s.id == op.source), None)
+    if source is None:
+        return f"there is no source {op.source}"
+    found = watch.older_copy(view, source)
+    if found is None:
+        return f"source {op.source} isn't serving an older copy"
+    if found.made_at is None:
+        return f"source {op.source} didn't say when its older copy was made"
+    return None
+
+
+def _accept_copy(tx: Tx, op: WatchAcceptCopyOp, ctx: Context, w: WriteContext) -> list[dict[str, Any]]:
+    """Make the newest-copy mark of a source the time of the older copy it serves now: recorded on the read that served
+    it, with the mark it replaces. Nothing else changes, so Undo puts the earlier state back."""
+    from engine import watch
+
+    source = next(s for s in ctx.cfg.watch.sources if s.id == op.source)
+    found = watch.older_copy(tx, source)
+    run = tx.get("watch_run", found.run)
+    was = watch.newest_copy_mark(watch.worked_runs(tx, source.id))
+    tx.update(
+        "watch_run",
+        run.id,
+        {"copy_baseline": found.made_at, "copy_baseline_was": was.isoformat() if was else None},
+        w,
+        read_version=run.version,
+    )
+    return [{"kind": "watch_run", "id": run.id}]
 
 
 def _change_audience(tx: Tx, op: SourceLimitOp | SourceWidenOp, ctx: Context, w: WriteContext) -> list[dict[str, Any]]:
@@ -2532,9 +2846,10 @@ def _closed_question_problem(ctx: Context, view: Any, op: QuestionAddOp, to: str
     if to is None or op.term or ctx.actor == "pm":
         return None
     key = question_key(to, op.title)
+    own = provenance.own_items(view, ctx.cfg, _item_sides(view, ctx, op))
     for question in view.list("question"):
         data = question.data
-        if data["status"] not in ("answered", "dropped") or data["to"] != to:
+        if data["status"] not in ("answered", "dropped") or data["to"] != to or not own(question):
             continue
         if (data.get("key") or question_key(to, data["title"])) != key:
             continue
@@ -2575,9 +2890,10 @@ def _reworded_closed_question(ctx: Context, view: Any, op: QuestionAddOp, to: st
         return None
     tuning = ctx.cfg.checks.tuning.near_duplicate_question
     own = set(id_words.ID.findall(f"{op.title} {op.text}"))
+    on_side = provenance.own_items(view, ctx.cfg, _item_sides(view, ctx, op))
     for question in view.list("question"):
         data = question.data
-        if data["status"] not in ("answered", "dropped") or data["to"] != to:
+        if data["status"] not in ("answered", "dropped") or data["to"] != to or not on_side(question):
             continue
         if (data.get("key") or question_key(to, data["title"])) == question_key(to, op.title):
             continue  # the same key is the invariant's
@@ -2598,14 +2914,17 @@ def _reworded_closed_question(ctx: Context, view: Any, op: QuestionAddOp, to: st
     return None
 
 
-def _near_duplicate_question(ctx: Context, view: Any, title: str, to: str | None) -> Any | None:
-    """The open question, or the one answered within the configured days, to the same person, whose title is as alike
-    as the configured similarity to `title`; None when there is none."""
+def _near_duplicate_question(
+    ctx: Context, view: Any, title: str, to: str | None, sides_of: frozenset[str] | None = None
+) -> Any | None:
+    """The open question, or the one answered within the configured days, to the same person, on the new question's
+    own sides, whose title is as alike as the configured similarity to `title`; None when there is none."""
+    own = provenance.own_items(view, ctx.cfg, sides_of)
     tuning = ctx.cfg.checks.tuning.near_duplicate_question
     since = datetime.fromisoformat(ctx.store.clock()) - timedelta(days=tuning.days)
     answered: dict[str, datetime] | None = None
     for question in view.list("question"):
-        if question.data["to"] != to:
+        if question.data["to"] != to or not own(question):
             continue
         status = question.data["status"]
         if status in ("open", "sent", "dropped"):
@@ -2627,9 +2946,18 @@ def _near_duplicate_question(ctx: Context, view: Any, title: str, to: str | None
     return None
 
 
-def _similar(a: str, b: str) -> float:
-    wa, wb = set(_WORD.findall(normalize(without_links(a)))), set(_WORD.findall(normalize(without_links(b))))
+def compare_words(text: str) -> frozenset[str]:
+    """The words two texts are compared by: links left out, normalized."""
+    return frozenset(_WORD.findall(normalize(without_links(text))))
+
+
+def similar_words(wa: frozenset[str], wb: frozenset[str]) -> float:
+    """How alike two texts are from their words (`compare_words`): the words they share over all their words."""
     return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
+
+
+def _similar(a: str, b: str) -> float:
+    return similar_words(compare_words(a), compare_words(b))
 
 
 def needs_another_round(problems: list[Problem], *, judgment_asked: bool = False) -> bool:
@@ -2702,6 +3030,7 @@ class OpOutcome:
         None  # the earlier step whose record this one names ($new:<n>) and that waits for the person
     )
     by_kind: dict[str, Any] | None = None  # what was learned, applied here only because the item is of its kind
+    asks: dict[str, Any] | None = None  # for a hold that asks which of the records kept a name means: what to ask
 
 
 def _read_back(op: OpModel, view: Any, ctx: Context) -> dict[str, Any] | None:
@@ -2777,8 +3106,21 @@ def _project_set_problem(view: Any, ctx: Context, op: Any) -> str | None:
     personal project and areas have no target day."""
     fields = {op.field: op.value}
     return (
-        None if ctx.side_removal else sides.side_field_problem(view, ctx.cfg, op.id, fields)
-    ) or sides.no_target_problem(view, ctx.cfg, op.id, fields)
+        (None if ctx.side_removal else sides.side_field_problem(view, ctx.cfg, op.id, fields))
+        or sides.no_target_problem(view, ctx.cfg, op.id, fields)
+        or _project_name_problem(view, ctx, op.id, fields)
+    )
+
+
+def _project_name_problem(view: Any, ctx: Context, project_id: str, fields: dict[str, Any]) -> str | None:
+    """Why a rename or a move of a project is refused: its name is taken in the side it would be in (the one name rule,
+    `engine/project_names.py`). A change that leaves the name and the place as they are always passes."""
+    from engine.project_names import changed_problem
+
+    if changed_problem(view, ctx.cfg, project_id, fields) is None:
+        return None
+    name = fields.get("name") or view.get("project", project_id).data["name"]
+    return f"there is already a project called {name}"
 
 
 def _forgotten_problem(view: Any, op: Any) -> str | None:
@@ -2795,6 +3137,26 @@ def _forgotten_problem(view: Any, op: Any) -> str | None:
         return forgotten_problem(view, op.kind, op.id)
     if getattr(op, "op", "").startswith("person."):
         return forgotten_problem(view, "person", getattr(op, "person", None) or getattr(op, "id", None) or "")
+    return None
+
+
+_TIME_WORDS = re.compile(r"\d{1,2}:\d{2}|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\bnoon\b|\bmidnight\b|o'clock", re.I)
+
+
+def _needed_by_problem(op: RecordSetOp, target: Any, ctx: Context) -> str | None:
+    """Why a set of a question's Needed by can't apply, or None. The assistant sets it only from words that say when
+    (a time only when the words give one), never over a value already there, and never clears it: the person sets,
+    corrects and clears it."""
+    if ctx.actor == "pm":
+        return None
+    if op.value is None:
+        return "only you clear Needed by"
+    if target.data.get("needed_by"):
+        return "Needed by is already set; only you correct it"
+    if isinstance(op.value, str) and "T" in op.value:
+        quote = op.evidence.quote if op.evidence is not None else ""
+        if not _TIME_WORDS.search(quote):
+            return "the words give a day, not a time: set the day alone"
     return None
 
 
@@ -2826,6 +3188,11 @@ def edit_problem(store: Store, view: Any, op: Any) -> str | None:
         _, why = sides.person_write(view, store.plugins.cfg, dict(op.fields))
         if why:
             return why
+        if "facts_side" in op.fields:
+            merged_sides = dict(current.data)
+            merged_sides.update({k: v for k, v in op.fields.items() if k in ("sides", "side")})
+            if why := person_facts.problem(view, store.plugins.cfg, merged_sides, op.fields["facts_side"]):
+                return why
     merged = {**current.data, **op.fields}
     try:
         model.model_validate(merged)
@@ -2863,9 +3230,14 @@ def edit_record(store: Store, tx: Tx, op: Any, w: WriteContext) -> None:
         raise StoreError(why)
     fields = dict(op.fields)
     if op.record.kind == "person":
-        from engine import sides
+        from engine import person_memberships, sides
 
         fields = sides.person_write(tx, store.plugins.cfg, fields)[0]  # `side` and `sides` are kept in step
+        current = tx.get("person", op.record.id)
+        try:  # with no side named, a side's own fields land on a person's only membership, and are refused for several
+            fields = person_memberships.routed(dict(current.data) if current else {}, fields, None)
+        except person_memberships.MembershipProblem as problem:
+            raise StoreError(str(problem)) from None
     before_due = None
     if op.record.kind == "action" and "due" in fields and "text" not in fields:
         was = tx.get("action", op.record.id)
@@ -3091,6 +3463,7 @@ def apply_changeset(
                         tx.sql("ROLLBACK TO plugin_op")
                         del tx.pending[pending:]
                         outcome.status, outcome.reason = "held", str(err)
+                        outcome.asks = getattr(err, "asks", None)
                     except StoreError as err:
                         tx.sql("ROLLBACK TO plugin_op")
                         del tx.pending[pending:]
@@ -3133,12 +3506,15 @@ def apply_changeset(
                 for outcome in outcomes:
                     outcome.answer_group = None
             status = "held" if any(o.status == "held" for o in outcomes) else "applied"
-            if whole:
-                status = "rejected"
+            if whole or (outcomes and all(o.status == "refused" for o in outcomes)):
+                status = "rejected"  # nothing went through: it never reads as applied
             refused = [o for o in outcomes if o.status == "refused"]
             if all_or_nothing and refused:
                 raise _AllOrNothing(outcomes)  # rolls back everything applied above
             _record_changeset(tx, cs_id, cs, outcomes, status, problems, ctx, run, now, extra)
+            from engine import side_needed
+
+            side_needed.keep_proposed(tx, ctx, cs_id, outcomes)
             if finish is not None:
                 finish(tx, cs_id)
     except _AllOrNothing as stopped:
@@ -3167,7 +3543,13 @@ def apply_changeset(
             cs_id = tx.new_id("changeset")
             _record_changeset(tx, cs_id, cs, failed, "rejected", problems, ctx, run, now, extra)
         raise ChangeFailed(cs_id, why) from err
-    ctx.store.plugins.publish("changeset.applied", {"id": cs_id}, follows=cs_id)
+    ctx.store.plugins.publish("changeset.applied", applied_payload(ctx.store, cs_id), follows=cs_id)
+    for done in outcomes:
+        if done.status == "applied" and done.op.get("op") == "request.pick_side":
+            # The person's pick of a side settles the steps that waited for it, each against the side they picked.
+            from engine import side_needed
+
+            side_needed.settle(ctx.store, ctx.cfg, done.op["id"])
     return cs_id
 
 
@@ -4260,7 +4642,10 @@ def _due_differs(tx: Tx, ctx: Context, op: Any) -> str | None:
     named = isinstance(op, ActionAddOp) and bool((op.waiting_for or "").strip())
     if named:
         return None
-    kind, entry = _condition(tx, ctx, source, words, reading.received)
+    own = provenance.item_sides(
+        tx, ctx.cfg, project=getattr(op, "project", None), source=source, request=ctx.inputs.request
+    )
+    kind, entry = _condition(tx, ctx, source, words, reading.received, own)
     found = tx.get("event", entry) if entry else None
     if kind == "hold":
         reads = "as waiting for something to happen, which is a promise on hold (waiting_for)"
@@ -4747,7 +5132,14 @@ def _due_on_day_off(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             complete = True
         if not owners or not complete:
             continue
-        reasons = [days_off.off_on(view, ctx.cfg, pid, op.due, _shown_name(ctx, pid)) for pid in owners]
+        # A team on a record of a person on two sides is read only for work on the side it was said to hold for.
+        item = (
+            _item_sides(view, ctx, op)
+            if isinstance(op, ActionAddOp)
+            else provenance.sides_of_item(view, ctx.cfg, "action", op.id)
+        )
+        side = _single_side(item)
+        reasons = [days_off.off_on(view, ctx.cfg, pid, op.due, _shown_name(ctx, pid), side) for pid in owners]
         if any(r is None for r in reasons):
             continue  # someone who owns it works that day
         quote = op.evidence.quote if op.evidence is not None else None
@@ -5378,7 +5770,9 @@ def _apply_op(
 
         return apply_move(ctx.store, tx, op, w), None
     if "/" in op.op:
-        return ctx.store.plugins.apply(tx, op, w), None
+        return ctx.store.plugins.apply(
+            tx, op, w, links=lambda model, data: cross_side.check_record(tx, ctx.cfg, ctx, model, data)
+        ), None
     if op.op in ("list.add", "list.rename", "list.merge", "list.retire"):
         from engine import lists
 
@@ -5397,13 +5791,18 @@ def _apply_op(
     if op.op in STANDING_YES_OPS:
         return standing_yes.apply(tx, op, ctx, w), None
     if op.op in ACT_OPS:
-        return acts.apply(tx, op, ctx, w), None
+        done = acts.apply(tx, op, ctx, w)
+        if op.op == "act.draft":
+            draft_offer.note_draft(tx, ctx, w, done)
+        return done, None
     if isinstance(op, (QuestionUpdateOp, QuestionMoveOp, QuestionDropOp, QuestionAskAgainOp, QuestionMarkSentOp)):
         return _correct_question(tx, op, ctx, w), None
     if isinstance(op, ActionReplyOp):
         return _review_reply(tx, op, ctx, w), None
     if isinstance(op, (SourceLimitOp, SourceWidenOp)):
         return _change_audience(tx, op, ctx, w), None
+    if isinstance(op, WatchAcceptCopyOp):
+        return _accept_copy(tx, op, ctx, w), None
     if op.op in ("view.add", "view.set", "view.remove"):
         from engine import views
 
@@ -5449,6 +5848,20 @@ def _apply_op(
             note=op.note if proposal else None,
             accept=not proposal,
             unmapped=op.unmapped if proposal else None,
+        )
+        return [{"kind": op.record.kind, "id": op.record.id}, {"kind": "text_version", "id": version.id}], None
+    if isinstance(op, TextCopyOp):
+        from engine.texts import copy_text
+
+        version = copy_text(
+            ctx.store,
+            tx,
+            w,
+            (op.source.kind, op.source.id, op.source_field),
+            op.source_version,
+            op.passages,
+            (op.record.kind, op.record.id, op.field),
+            place=op.place,
         )
         return [{"kind": op.record.kind, "id": op.record.id}, {"kind": "text_version", "id": version.id}], None
     if isinstance(op, TextDraftOp):
@@ -5517,14 +5930,14 @@ def _apply_op(
             # Who runs, designs or watches it, as the same answer said, set with the project (it has no id before).
             data["roles"] = [{"person": ctx.people.resolve(r.person).person, "role": r.role} for r in op.roles]
         if op.organization:
-            from engine.organizations import resolve
-
             if w.actor != "pm" and not _from_pm(tx, ctx):
                 # The person's own note naming their employer says it; outside content only suggests it.
                 raise NeedsPerson("only you can say which organization a project is the work of")
             from engine.organizations import adopt_name
 
-            data["organization"] = resolve(tx, op.organization, w)
+            data["organization"] = _resolve_org(
+                tx, ctx, w, op.organization, sides.side_of_project(tx, ctx.cfg, op.parent) if op.parent else None
+            )
             adopt_name(tx, data["organization"], data["name"], w)
         if op.link:
             # An address nothing set up can open is kept as a link that says so; nothing is read from it.
@@ -5605,6 +6018,8 @@ def _apply_op(
     if isinstance(op, AnswerOp):
         cites = [{"quote": c.quote, "source": ctx.inputs.evidence_source(c.quote)} for c in op.cites]
         data = {"request": ctx.inputs.request, "text": op.text, "cites": cites}
+        if op.asks and op.asks.strip():
+            data["asks"] = " ".join(op.asks.split())
         made("answer", tx.create("answer", data, w).id)
     elif isinstance(op, SettingProposeOp):
         setting, _ = resolve_setting(ctx.store, op.setting)
@@ -5667,6 +6082,7 @@ def _apply_op(
             "where": op.where,
             "repeat": op.repeat.model_dump() if op.repeat is not None else None,
             "role": op.role,
+            "window": op.window,
             "source": source,
             "evidence": ev,
             "trust": trust,
@@ -5734,9 +6150,13 @@ def _apply_op(
         cur = tx.get(op.kind, op.id)
         value = op.value
         if op.kind == "person" and op.field == "org":
-            from engine.organizations import resolve
+            from engine import organizations, sides
 
-            value = resolve(tx, value, w)  # the assistant names an organization; people refer to it by id
+            held = sides.person_sides(tx, ctx.cfg, cur.data)
+            own = held[0] if len(held) == 1 else _single_side(_item_sides(tx, ctx, op))
+            value = _resolve_org(
+                tx, ctx, w, value, own, frozenset(organizations.domains_of_person(tx, ctx.cfg, op.id))
+            )  # the assistant names an organization; people refer to it by id
         if w.actor != "pm" and model_for(op.kind).needs_person(op.field, value):
             raise NeedsPerson(f"only you can set {op.field} on a {op.kind}")
         changes = {op.field: value}
@@ -5746,6 +6166,13 @@ def _apply_op(
             from engine import sides
 
             changes = sides.person_write(tx, ctx.cfg, changes)[0]  # `side` and `sides` are kept in step
+        if op.kind == "person":
+            from engine import person_memberships
+
+            try:  # a side's own fields land on that side's membership: the side of the work the change comes from
+                changes = person_memberships.routed(dict(cur.data), changes, _single_side(_item_sides(tx, ctx, op)))
+            except person_memberships.MembershipProblem as problem:
+                raise StoreError(str(problem)) from None
         if op.field == "series" and value is not None and cur.data.get("event") is None:
             changes["event"] = series_module.placement(tx, None, value, today, zone(ctx.cfg))
         tx.update(op.kind, op.id, changes, w, read_version=cur.version)
@@ -5807,6 +6234,7 @@ def _apply_op(
             else None,
             "project": op.project,
             "filed_by": _filed_by(op),
+            "draft_offer": draft_offer.stored(ctx, op),
             "event": placed,
             "series": op.series,
             "source": source,
@@ -5848,6 +6276,8 @@ def _apply_op(
         hold = {"waiting_for": " ".join(op.waiting_for.split()), "since": today.isoformat()}
         if op.on:
             hold["on"] = op.on
+        if op.until:
+            hold["until"] = hold_ends(op.until, zone(ctx.cfg))
         tx.update("action", op.id, {"on_hold": hold}, w, read_version=cur.version)
         made("action", op.id)
     elif isinstance(op, ActionUnholdOp):
@@ -5977,6 +6407,8 @@ def _apply_op(
 
             asked_on = new_terms.day_of(tx, ctx.cfg, ctx.inputs.request)
             data["resolves"] = new_terms.resolves_for(op.term, source, ctx.inputs.request, asked_on)
+        # A question a run writes keeps its run's provenance, copied from its request, as an act does (design 6.12).
+        data.update(act_sides.state_of_question(tx, ctx, data["projects"], source))
         made("question", tx.create("question", data, w).id)
     elif isinstance(op, QuestionDoneOp):
         cur = tx.get("question", op.id)
@@ -5986,13 +6418,15 @@ def _apply_op(
         ev = {"source": w.evidence["source"] or source or "note", "quote": op.evidence.quote}
         from engine.facts import received_on
 
+        # A close that rests on a part the person pointed at names that saved input as the fact's source.
+        quoted = ev["source"] if ev["source"] in {part for part, _ in ctx.inputs.parts} else source
         as_of = received_on(tx, ctx.inputs.request, source, zone(ctx.cfg))
         fact = tx.create(
             "fact",
             {
                 "text": f"{cur.data['title']} {op.answer}",
                 "project": projects[0],
-                "source": source,
+                "source": quoted,
                 "evidence": ev,
                 "trust": trust,
                 "as_of": as_of.isoformat() if as_of else None,
@@ -6001,9 +6435,7 @@ def _apply_op(
         )
         made("fact", fact.id)
     elif isinstance(op, PersonAddOp):
-        from engine.organizations import resolve
-
-        org = resolve(tx, op.org, w)
+        org = _resolve_org(tx, ctx, w, op.org, _single_side(_item_sides(tx, ctx, op)))
         data = {
             "full_name": op.full_name,
             "role": op.role,
@@ -6020,18 +6452,80 @@ def _apply_op(
             # The steps after this one in the same answer name the person by name: the directory knows them now.
             ctx.people.add(new_person, data)
     elif isinstance(op, PersonStanceOp):
+        from engine import person_memberships
+
         found = tx.get("person", op.id)
         if found is None:
             raise StoreError(f"there is no person {op.id}")
-        tx.update("person", op.id, {"stance": op.stance}, w, read_version=found.version)
+        try:
+            target = person_memberships.stance_target(dict(found.data), op.side)
+            changes = (
+                person_memberships.changed(dict(found.data), target, {"stance": op.stance})
+                if target
+                else {"stance": op.stance}
+            )
+        except person_memberships.MembershipProblem as problem:
+            raise StoreError(str(problem)) from None
+        tx.update("person", op.id, changes, w, read_version=found.version)
+        made("person", op.id)
+    elif isinstance(op, PersonJoinOp | PersonMembershipOp | PersonLeaveOp):
+        from engine import person_memberships
+        from engine import sides as side_rules
+
+        found = tx.get("person", op.id)
+        if found is None:
+            raise StoreError(f"there is no person {op.id}")
+        if found.data.get("forgotten_on"):
+            raise StoreError("a forgotten person can't be changed")
+        data = dict(found.data)
+        if not isinstance(op, PersonLeaveOp) and (
+            why := person_memberships.dates_problem(op.side, op.fields, side_rules.personal_project(tx, ctx.cfg))
+        ):
+            raise StoreError(why)
+        try:
+            if isinstance(op, PersonJoinOp):
+                changes = person_memberships.joined(data, op.side, op.fields, side_rules.side_ids(tx, ctx.cfg))
+            elif isinstance(op, PersonMembershipOp):
+                changes = person_memberships.changed(data, op.side, op.fields)
+            else:
+                changes = person_memberships.left(data, op.side)
+        except person_memberships.MembershipProblem as problem:
+            raise StoreError(str(problem)) from None
+        except ValueError as problem:
+            raise StoreError(f"that isn't a valid membership: {problem}") from None
+        if "sides" in changes:
+            changes, why = side_rules.person_write(tx, ctx.cfg, changes)
+            if why:
+                raise StoreError(why)
+        tx.update("person", op.id, changes, w, read_version=found.version)
+        made("person", op.id)
+    elif isinstance(op, PersonFactsSideOp):
+        found = tx.get("person", op.id)
+        if found is None:
+            raise StoreError(f"there is no person {op.id}")
+        if why := person_facts.problem(tx, ctx.cfg, found.data, op.side):
+            raise StoreError(why)
+        from engine.person_memberships import placed
+
+        changes = (placed(dict(found.data), op.side) if op.side else None) or {"facts_side": op.side}
+        tx.update("person", op.id, changes, w, read_version=found.version)
         made("person", op.id)
     elif isinstance(op, PersonAwayOp):
         found = tx.get("person", op.person)
         if found is None:
             raise StoreError(f"there is no person {op.person}")
         period = {"start": op.start.isoformat(), "end": op.end.isoformat() if op.end else None, "label": op.label}
+        if op.open:
+            period["open"] = True
         away = list(found.data.get("away") or [])
-        if not any((a["start"], a.get("end")) == (period["start"], period["end"]) for a in away):
+        # A return date for a period noted with none replaces it: the same first day, now with its last day.
+        returned = [a for a in away if a.get("open") and str(a["start"]) == period["start"] and not op.open]
+        if returned:
+            kept = returned[0]
+            away = [a for a in away if a is not kept]
+            period["label"] = period["label"] or kept.get("label")
+        key = (period["start"], period["end"], bool(period.get("open")))
+        if returned or not any((a["start"], a.get("end"), bool(a.get("open"))) == key for a in away):
             away.append(period)
             tx.update("person", op.person, {"away": away}, w, read_version=found.version)
             made("person", op.person)
@@ -6044,6 +6538,28 @@ def _apply_op(
         from engine import week_goals
 
         for ref in week_goals.apply(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, QuestionKeepOpenOp):
+        for ref in answer_pointed.apply(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, RequestNeedsSideOp):
+        from engine import side_needed
+
+        for ref in side_needed.apply(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, QuestionAllowSidesOp):
+        for ref in act_sides.allow_question(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, ActionCreateDraftOp):
+        for ref in draft_offer.create(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, ActionDeclineDraftOp):
+        for ref in draft_offer.decline(tx, op, ctx, w):
+            made(ref["kind"], ref["id"])
+    elif isinstance(op, RequestPickSideOp):
+        from engine import side_needed
+
+        for ref in side_needed.pick(tx, op, ctx, w):
             made(ref["kind"], ref["id"])
     elif isinstance(op, AreaOfferOp):
         from engine import area_offers
@@ -6190,7 +6706,9 @@ def _due(
     return given, reading.doubtful or reading.day != given
 
 
-def _condition(tx: Tx, ctx: Context, source: str | None, words: str, today: date) -> tuple[str | None, str | None]:
+def _condition(
+    tx: Tx, ctx: Context, source: str | None, words: str, today: date, sides_of: frozenset[str] | None = None
+) -> tuple[str | None, str | None]:
     """What due words the rules can't read as a date still say (design 6.33, the language settings): `hold` for words
     that wait for something to happen ("once the keys arrive"), `event` with the entry's id for "before <an entry
     still ahead>" when the words name exactly one, `open` for the rest of the condition words (and for a "before" that
@@ -6207,11 +6725,17 @@ def _condition(tx: Tx, ctx: Context, source: str | None, words: str, today: date
         from engine import entry_ties
 
         # "after Thursday's meeting": a step on the calendar the to-do may follow, for the assistant to tie or not.
-        step = entry_ties.followed(tx, ctx.cfg, words, today.isoformat())
+        step = entry_ties.followed(tx, ctx.cfg, words, today.isoformat(), sides_of)
         return ("event", step.id) if step is not None else ("hold", None)
     named = after_marker(words, language_words(settings, "due_before_words"))
     if named:
-        found = named_entry(tx.list("event"), named, today.isoformat(), zone(ctx.cfg))
+        found = named_entry(
+            tx.list("event"),
+            named,
+            today.isoformat(),
+            zone(ctx.cfg),
+            provenance.kept_to(tx, ctx.cfg, sides_of, "event"),
+        )
         if found is not None:
             return "event", found.id
     return "open", None
@@ -6254,7 +6778,7 @@ def _correct_question(tx: Tx, op: OpModel, ctx: Context, w: WriteContext) -> lis
         note = "\n".join(f"{k}: was {cur.data.get(k) or ''!r}, now {v!r}" for k, v in changes.items())
         if cur.data["status"] == "answered":
             # The answer being judged didn't settle it: the question stays open, reworded, and holds no answer.
-            changes |= {"status": "open", "answer": None}
+            changes |= {"status": "open", "answer": None, "kept_open_by": None}
     elif isinstance(op, QuestionMoveOp):
         person = people.resolve(op.to).person
         changes = {"to": person}
@@ -6297,9 +6821,9 @@ def _correct_question(tx: Tx, op: OpModel, ctx: Context, w: WriteContext) -> lis
     return [{"kind": "question", "id": qid}]
 
 
-def action_reply_problem(view: Any, op: ActionReplyOp) -> str | None:
+def action_reply_problem(view: Any, op: ActionReplyOp, now: datetime | None = None) -> str | None:
     """Why the person's approval or rewording of an action's drafted reply can't apply, or None. The action must exist
-    and not be closed; approving needs a draft to approve."""
+    and not be closed; approving needs a draft to approve; and a reply held on something still open waits for it."""
     found = view.get("action", op.id)
     if found is None:
         return f"there is no action {op.id}"
@@ -6307,6 +6831,10 @@ def action_reply_problem(view: Any, op: ActionReplyOp) -> str | None:
         return f"action {op.id} is already {found.data['status']}"
     if op.text is None and not found.data.get("reply"):
         return f"action {op.id} has no drafted reply to approve"
+    if found.data.get("reply_owed") and standing_hold(view, found.data, now=now):
+        # A reply held on something still open (a decision it waits on) is approved, reworded or sent only once that
+        # is settled: the hold reads the same as the lines and lists that leave it off Today.
+        return "this reply waits on something still open; it can be approved once that is settled"
     return None
 
 
@@ -6546,6 +7074,7 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
             alike=ctx.cfg.dispatch.knowledge.discard_similarity,
             corrected=True,
             corroborate=ctx.cfg.dispatch.knowledge.corroborate_messages,
+            cfg=ctx.cfg,
         )
     if (
         not person
@@ -6567,6 +7096,7 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
             hold_days=ctx.cfg.dispatch.knowledge.discards_hold_days,
             alike=ctx.cfg.dispatch.knowledge.discard_similarity,
             corroborate=ctx.cfg.dispatch.knowledge.corroborate_messages,
+            cfg=ctx.cfg,
         )
     if person:
         origin = "person"
@@ -6585,6 +7115,7 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
         hold_days=ctx.cfg.dispatch.knowledge.discards_hold_days,
         alike=ctx.cfg.dispatch.knowledge.discard_similarity,
         corroborate=ctx.cfg.dispatch.knowledge.corroborate_messages,
+        cfg=ctx.cfg,
     )
 
 
@@ -6656,9 +7187,12 @@ def release(
     now: datetime | None = None,
     ws: Workspace | None = None,
     instead: OpModel | None = None,
+    organization: str | None = None,
 ) -> None:
-    """Apply a held op, optionally saying who an unresolved name is. With `instead`, that op is applied in its place and
-    written into the changeset as the op that was applied. With `ws`, the names in it are read in the
+    """Apply a held op, optionally saying who an unresolved name is. With `organization`, a step held on "is this the
+    same organization?" is applied naming that one (without it, the person's yes adds another organization). With
+    `instead`, that op is applied in its place and written into the changeset as the op that was applied. With `ws`,
+    the names in it are read in the
     context of the input's saved text, as they were when the changeset was made. Saying who a name is also applies
     every other op of the changeset waiting on the same question, and records one signal."""
     now = now or datetime.now(UTC)
@@ -6673,7 +7207,18 @@ def release(
         others = [o["index"] for o in cs.data["ops"] if o["index"] != index and o["status"] == "held"]
         others = [i for i in others if cs.data["ops"][i].get("question") == qid]
     routed = {"question": qid, "person": person, "name": name} if person is not None and name is not None else None
-    _release_one(store, cfg, changeset_id, index, person=person, now=now, ws=ws, routed=routed, instead=instead)
+    _release_one(
+        store,
+        cfg,
+        changeset_id,
+        index,
+        person=person,
+        now=now,
+        ws=ws,
+        routed=routed,
+        instead=instead,
+        organization=organization,
+    )
     for other in others:
         _release_one(store, cfg, changeset_id, other, person=person, now=now, ws=ws)
     if person is not None and name is not None:
@@ -6759,6 +7304,7 @@ def _release_one(
     ws: Workspace | None,
     routed: dict[str, Any] | None = None,
     instead: OpModel | None = None,
+    organization: str | None = None,
 ) -> None:
     cs = store.read().get("changeset", changeset_id)
     if cs is None:
@@ -6791,6 +7337,9 @@ def _release_one(
     name = (outcome.get("question") and _question_name(store, outcome["question"])) or None
     if person is not None and name is not None:
         op = _substitute(op, name, person)
+    if organization is not None:
+        op = _org_named(store, op, organization)
+        outcome["op"] = op.model_dump(mode="json", exclude_none=True)
     if instead is not None:
         op = instead
         outcome["op"] = op.model_dump(mode="json", exclude_none=True)
@@ -6857,7 +7406,7 @@ def _release_one(
             read_version=cs.version,
         )
 
-    store.plugins.publish("changeset.applied", {"id": changeset_id}, follows=changeset_id)
+    store.plugins.publish("changeset.applied", applied_payload(store, changeset_id), follows=changeset_id)
 
 
 DECLINED_REASON = "You kept it as it was."
@@ -7113,12 +7662,13 @@ def fold_unowned(
                 "status": "applied",
                 "trust": "trusted",
                 "reviewed": True,
+                "reviewed_by": "app",
                 "created_at": store.clock(),
             },
             WriteContext("engine", "trusted", "changeset.record"),
             record_id=cs_id,
         )
-    store.plugins.publish("changeset.applied", {"id": cs_id}, follows=cs_id)
+    store.plugins.publish("changeset.applied", applied_payload(store, cs_id), follows=cs_id)
     return cs_id
 
 
@@ -7175,6 +7725,19 @@ def _substitute(op: OpModel, name: str, person: str) -> OpModel:
     return op
 
 
+def _org_named(store: Store, op: OpModel, organization: str) -> OpModel:
+    """The held step naming the organization the person said it is (by id, which no name can be taken for)."""
+    if store.read().get("organization", organization) is None:
+        raise StoreError(f"there is no organization {organization}")
+    if isinstance(op, PersonAddOp):
+        return op.model_copy(update={"org": organization})
+    if isinstance(op, RecordSetOp) and op.kind == "person" and op.field == "org":
+        return op.model_copy(update={"value": organization})
+    if isinstance(op, ProjectAddOp):
+        return op.model_copy(update={"organization": organization})
+    raise StoreError("that step doesn't name an organization")
+
+
 # ---- undo ------------------------------------------------------------------------------------------------------------
 
 
@@ -7182,6 +7745,10 @@ def _substitute(op: OpModel, name: str, person: str) -> OpModel:
 class UndoReport:
     restored: list[int] = field(default_factory=list)
     skipped: list[dict[str, Any]] = field(default_factory=list)
+    #: The acts this change (or a note drafted because of it) made that the undo left in place, each with where it
+    #: stands: "sent" (it went out), "unsure" (it may have gone out) or "can_go" (approved, or waiting for a new yes
+    #: or a retry, so it can still go out unless the person withdraws it).
+    kept: list[dict[str, Any]] = field(default_factory=list)
 
 
 def undo(store: Store, changeset_id: str, indices: list[int] | None = None) -> UndoReport:
@@ -7203,7 +7770,9 @@ def undo(store: Store, changeset_id: str, indices: list[int] | None = None) -> U
         for group in chosen:
             members = groups[group]
             idx = {o["index"] for o in members}
-            mine = _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx])
+            mine = _with_draft_edits(
+                store, tx, _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx])
+            )
             conflict = (
                 acts.undo_problem(tx, mine)
                 or redactions.undo_problem(tx, mine)
@@ -7229,7 +7798,40 @@ def undo(store: Store, changeset_id: str, indices: list[int] | None = None) -> U
     if report.restored:
         store.plugins.publish("changeset.undone", {"id": changeset_id, "ops": report.restored}, follows=changeset_id)
         _undo_followups(store, cs.data.get("followups") or [], outcomes, report)
+    if report.skipped:
+        report.kept = _kept_acts(store, [changeset_id, *(cs.data.get("followups") or [])])
     return report
+
+
+#: Where an act an undo left stands, by its status. A draft, a withdrawn or an undone act isn't listed.
+_KEPT_STATE = {
+    "sent": "sent",
+    "sending": "unsure",
+    "uncertain": "unsure",
+    "approved": "can_go",
+    "failed": "can_go",
+    "stale": "can_go",
+}
+
+
+def _kept_acts(store: Store, changeset_ids: list[str]) -> list[dict[str, Any]]:
+    """The acts these changes made that are still there after an undo and have moved on from a draft, each by its id
+    with where it stands, so the person is told which already went and which can still go."""
+    view = store.read()
+    made: list[str] = []
+    for cid in changeset_ids:
+        if view.get("changeset", cid) is None:
+            continue
+        for e in view.changes_of(cid):
+            if e["kind"] == "act" and e["version"] == 1 and e["record_id"] not in made:
+                made.append(e["record_id"])
+    kept = []
+    for rid in made:
+        act = view.get("act", rid)
+        state = _KEPT_STATE.get(act.data["status"]) if act is not None else None
+        if state:
+            kept.append({"act": rid, "state": state})
+    return kept
 
 
 def _undo_followups(store: Store, followups: list[str], outcomes: list[dict[str, Any]], report: UndoReport) -> None:
@@ -7247,6 +7849,27 @@ def _undo_followups(store: Store, followups: list[str], outcomes: list[dict[str,
             continue
         for skipped in undo(store, followup).skipped:
             report.skipped.append({**skipped, "changeset": followup})
+
+
+def _with_draft_edits(store: Store, tx: Tx, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What undoing an op reverts when it drafted an act that is still an unsent draft: the act's later changes too (the
+    person rewording it, a yes the rewording cleared), so the draft is taken away whatever was done to it since. Only an
+    act these entries created is reached, by its id; an act that has moved on (approved, sent, withdrawn) keeps its
+    later changes out, and the undo is refused for it as before."""
+    created = {e["record_id"] for e in entries if e["kind"] == "act" and e["version"] == 1}
+    if not created:
+        return entries
+    seen = {e["seq"] for e in entries}
+    kept = list(entries)
+    for rid in sorted(created):
+        current = tx.get("act", rid, include_deleted=True)
+        if current is None or current.deleted or current.data["status"] != "draft":
+            continue
+        for e in store.read().ledger(kind="act", record_id=rid):
+            if e["seq"] not in seen:
+                kept.append(e)
+                seen.add(e["seq"])
+    return kept
 
 
 #: The person's answer to a routing question writes its choice onto the op's own record under this op name.
@@ -7391,12 +8014,13 @@ def move_stage(store: Store, op: StageMoveOp, *, actor: Literal["pm", "rule"] = 
                 "status": "applied",
                 "trust": "trusted",
                 "reviewed": actor == "pm",
+                "reviewed_by": "person" if actor == "pm" else None,
                 "created_at": store.clock(),
             },
             WriteContext("engine", "trusted", "changeset.record"),
             record_id=cs_id,
         )
-    store.plugins.publish("changeset.applied", {"id": cs_id}, follows=cs_id)
+    store.plugins.publish("changeset.applied", applied_payload(store, cs_id), follows=cs_id)
     return cs_id
 
 
@@ -7437,7 +8061,9 @@ def apply_as_person(
         corrections=corrections,
         side_removal=side_removal,
     )
-    cs_id = apply_changeset(changeset, [], ctx, run=None, extra={"reviewed": True}, all_or_nothing=all_or_nothing)
+    cs_id = apply_changeset(
+        changeset, [], ctx, run=None, extra={"reviewed": True, "reviewed_by": "person"}, all_or_nothing=all_or_nothing
+    )
     refused = [o for o in store.read().get("changeset", cs_id).data["ops"] if o["status"] == "refused"]
     if refused:
         raise StoreError(refused[0].get("reason") or "that couldn't be done")
@@ -7583,9 +8209,10 @@ class _FirstWeek:
     """The lints on what a question or a draft says and on a project's summary, with what they compare against read
     once per check: the addresses the workspace holds and the names it knows."""
 
-    def __init__(self, ctx: Context, view: Any):
+    def __init__(self, ctx: Context, view: Any, names: NamesAside | None = None):
         self.ctx = ctx
         self.view = view
+        self.names = names or NamesAside(view)
         self._links: draft_checks.KnownLinks | None = None
         self._terms: list[str] | None = None
         self._people: list[list[str]] | None = None
@@ -7607,10 +8234,7 @@ class _FirstWeek:
     def known_terms(self) -> list[str]:
         """Names the workspace knows that aren't a person's: glossary terms, projects, organizations and teams."""
         if self._terms is None:
-            terms = [str(e.data["term"]) for e in self.view.list("glossary_entry")]
-            terms += [str(p.data["name"]) for p in self.view.list("project")]
-            terms += [str(r.data["name"]) for kind in ("organization", "team") for r in self.view.list(kind)]
-            self._terms = terms
+            self._terms = terms_of(self.view)
         return self._terms
 
     def people(self) -> list[list[str]]:
@@ -7634,7 +8258,9 @@ class _FirstWeek:
             summary = op.value if isinstance(op.value, str) else None
         if summary:
             for reason in draft_checks.summary_problems(
-                summary, cfg.workspace.project.summary_max_lines, language_words(cfg.language, "findings_words")
+                self.names.aside(summary),
+                cfg.workspace.project.summary_max_lines,
+                language_words(cfg.language, "findings_words"),
             ):
                 add(
                     "summary-is-status",
@@ -7681,7 +8307,7 @@ class _FirstWeek:
                     "Name the page, link it, and say what changed or when.",
                 )
             asked = draft_checks.takes_away(
-                shown,
+                self.names.aside(shown),
                 language_words(cfg.language, "take_away_phrases"),
                 [*language_words(cfg.language, "request_words"), *language_words(cfg.language, "ask_lead_words")],
             )

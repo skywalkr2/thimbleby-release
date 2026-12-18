@@ -10,7 +10,7 @@ import hashlib
 import ipaddress
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -20,8 +20,8 @@ from urllib.parse import urlsplit
 from engine.ai import check_cost, learning_check, spending
 from engine.ai.adapters import make_adapter
 from engine.ai.calibration import SAMPLE_INSTRUCTIONS, SAMPLE_REQUEST, estimate_tokens
+from engine.ai.pricing import is_flat
 from engine.ai.task import (
-    NO_WORK_KINDS,
     RETIRED_PLAIN,
     UNSUPPORTED_ADVICE,
     UNSUPPORTED_PLAIN,
@@ -34,6 +34,7 @@ from engine.ai.task import (
     work_in_words,
 )
 from engine.config import Config, load_config
+from engine.made_up import made_up_hidden
 from engine.secrets import SecretError, describe_secret, resolve_secret
 from engine.state_file import write_whole
 from engine.storage import Store, WriteContext
@@ -120,7 +121,9 @@ class _Spending:
 
     def of_call(self, provider: str, settings: Any, model_key: str, model_id: str, calls: int = 1) -> float | None:
         """About what `calls` of the check's small calls cost on this model, as the estimate shown before a check
-        counts them; None when its price isn't known."""
+        counts them; None when its price isn't known, and for a flat-plan account, whose calls hold no money."""
+        if is_flat(self.cfg, provider):
+            return None
         found = self.prices(provider, settings, model_key, model_id)
         if found is None:
             return None
@@ -204,7 +207,7 @@ class _Spending:
             "error_detail": err.detail if err is not None else None,
             "started_at": started.isoformat(),
         }
-        spending.settle(self.store, self.hold, data, _SYSTEM, part=estimate or 0.0)
+        spending.settle(self.store, self.hold, spending.flat_apart(self.cfg, data), _SYSTEM, part=estimate or 0.0)
 
 
 def check_calls(cfg: Config) -> list[tuple[str, int]]:
@@ -298,7 +301,11 @@ def _smoke_test(
                 except SecretError as err:
                     ok, detail, key_source = False, f"key not found: {err}", describe_secret(settings.auth)
                 except AiError as err:
-                    ok, detail, failed_kind = False, _problem(err, where_of(settings), model_id, tier_name), err.kind
+                    ok, detail, failed_kind = (
+                        False,
+                        _problem(err, where_of(settings), model_id, tier_name, is_flat(cfg, provider_name)),
+                        err.kind,
+                    )
                     raw_detail = err.detail
                     no_network = err.kind == "offline"
                     if err.kind in ("auth", "no_key"):
@@ -388,7 +395,8 @@ PROBLEMS = {
     "auth": "It isn't signed in, or the key was refused",
     "unsupported": UNSUPPORTED_PLAIN,
     "no_key": "The key wasn't found",
-    "quota": "The account is out of credit or at its plan's limit",
+    "quota": "The account is out of credit",
+    "quota_plan": "The account's plan allowance is used up",
     "rate_limited": "The account asked to wait; try again shortly",
     "timeout": "It didn't answer in time",
     "provider_down": "It couldn't be reached",
@@ -468,16 +476,19 @@ def where_of(settings: Any) -> str:
     return "local" if found.is_loopback or found.is_private or found.is_link_local else "hosted"
 
 
-def _problem(err: AiError, where: str = "local", model: str = "", tier: str = "") -> str:
+def _problem(err: AiError, where: str = "local", model: str = "", tier: str = "", flat: bool = False) -> str:
     """A failed test call in plain words: what it means, the account's own words for it, and what to do. `where` is
-    where the account lives (`where_of`), so a hosted service never gets the advice for a local one."""
+    where the account lives (`where_of`), so a hosted service never gets the advice for a local one. `flat` says the
+    account is a subscription (`pricing.is_flat`), whose used-up limit is its plan's allowance, not credit."""
     if err.kind == "model_retired":
         return f"{RETIRED_PLAIN.format(work=work_in_words(tier))}."
     reason = "" if err.kind in TRANSPORT_KINDS or err.kind in PLAIN_ONLY else provider_reason(err.detail)
     if model and reason:
         # The service's own words may name the model, which the person is never shown.
         reason = reason.replace(model, "the model")
-    plain = PROBLEMS.get(err.kind, "It stopped with an error")
+    plain = (
+        PROBLEMS["quota_plan"] if err.kind == "quota" and flat else PROBLEMS.get(err.kind, "It stopped with an error")
+    )
     detail = f"{plain} ({reason})" if reason else plain
     hint = err.hint or (
         UNSUPPORTED_ADVICE
@@ -649,7 +660,7 @@ def _learning(
     except SecretError as err:
         ok, detail = False, f"key not found: {err}"
     except AiError as err:
-        ok, detail, failed_kind = False, _problem(err, where_of(settings)), err.kind
+        ok, detail, failed_kind = False, _problem(err, where_of(settings), flat=is_flat(cfg, provider)), err.kind
         raw_detail = err.detail
         no_network = err.kind == "offline"
     except ValueError as err:
@@ -806,7 +817,7 @@ def ai_state(ws: Workspace, cfg: Config, store: Store) -> tuple[str, str | None]
     if not any(tier.use for tier in cfg.ai.tiers.values()):
         return "not_set_up", None
     if stand_in(cfg):
-        return "stand_in", None
+        return ("not_set_up" if made_up_hidden() else "stand_in"), None
     test = last_test(ws)
     current = test is not None and test.get("fingerprint") == ai_fingerprint(ws, cfg)
     # A test of the account on its own that passed after the failing whole test clears the failure.
@@ -816,21 +827,30 @@ def ai_state(ws: Workspace, cfg: Config, store: Store) -> tuple[str, str | None]
         pick = next((r for r in failed if r.get("main")), failed[0] if failed else None)
         if failed or not test.get("results"):
             return "failing", (str(pick.get("detail", ""))[:DETAIL_LIMIT] or None) if pick else None
-    # A call that found no network or did no work says nothing about the account: it never hides or makes a failure.
-    # A check's own calls are runs too, and say nothing here: the kept test results speak for a check.
-    runs = sorted(
-        (
-            run
-            for run in store.read().list("run")
-            if run.data.get("error_kind") not in NO_WORK_KINDS and run.data.get("task") != CHECK_TASK
-        ),
-        key=lambda run: run.data.get("started_at", ""),
-    )
-    if runs and runs[-1].data.get("outcome") == "error" and runs[-1].data.get("error_kind") in ("auth", "unsupported"):
-        latest = runs[-1].data
-        passed_since = bool(test and can_run(test) and current and str(test.get("at", "")) >= latest["started_at"])
-        if not passed_since:
-            return "failing", (provider_reason(latest.get("error_detail") or "")[:DETAIL_LIMIT] or None)
+    # An account in use whose latest work its service refused for its key, from the accounts' one readiness (each
+    # account's own newest runs, under its present settings; a check's calls, a call with no network and a call that did
+    # no work say nothing), the same value the Settings row and the status show. A test that passed since clears it.
+    from engine.ai.account_state import FAILING, account_states
+
+    in_use = sorted({tier.use.partition("/")[0] for tier in cfg.ai.tiers.values() if tier.use})
+    states = account_states(ws, store, cfg)
+    for name in in_use:
+        found = states.get(name)
+        ready = found.readiness if found else None
+        if ready is None or ready.state != FAILING or ready.failure_kind not in ("auth", "unsupported"):
+            continue
+        failed_at = ready.failure_at.isoformat() if ready.failure_at else ""
+        if test and can_run(test) and current and str(test.get("at", "")) >= failed_at:
+            continue
+        latest = next(
+            (
+                r.data
+                for r in store.read().runs_of_account(name, 20)
+                if r.data.get("error_kind") == ready.failure_kind and r.data.get("task") != CHECK_TASK
+            ),
+            {},
+        )
+        return "failing", (provider_reason(latest.get("error_detail") or "")[:DETAIL_LIMIT] or None)
     if untested_since_change(ws, cfg):
         return "untested", None
     return "ok", None
@@ -853,13 +873,15 @@ def account_test(
     adapter_factory: Callable[[str, Any, str | None], Any] = make_adapter,
     *,
     tier: str | None = None,
+    tiers: Sequence[str] = (),
     model: str | None = None,
     store: Any = None,
 ) -> list[SmokeResult]:
     """Test one account, whether or not any kind of work uses it yet: one small call (and the lockdown check for a
     command-line agent, and the learning round-trip), reported under the tier name "account". The model is the one
-    named, else the account's first. With a `tier`, the call uses that tier's kinds of work and their exact parameters,
-    which is what makes the result count for a place in that tier's fallback chain."""
+    named, else the account's first. With a `tier` (or several `tiers`), the calls are those tiers' kinds of work with
+    their exact parameters, effort included, and the kinds that reach a tier by escalation: that is what makes the
+    result count for a place in a tier's fallback chain, and what clears an earlier failure of those parameters."""
     from dataclasses import replace
 
     from engine.config.schema import TierSettings
@@ -868,7 +890,16 @@ def account_test(
     if provider is None or not provider.models:
         return [SmokeResult("account", name, True, False, "this account has no model to test")]
     chosen = model if model in provider.models else next(iter(provider.models))
-    named = tier if tier is not None and tier in cfg.ai.tiers else "account"
-    ai = cfg.ai.model_copy(update={"tiers": {named: TierSettings(use=f"{name}/{chosen}")}})
+    ref = f"{name}/{chosen}"
+    named = [t for t in ([tier] if tier else list(tiers)) if t in cfg.ai.tiers]
+    if named:
+        # The tiers as they are, so effort and escalation count in the parameters; only the named ones call, and
+        # only this account.
+        kept = {
+            t: s.model_copy(update={"use": ref if t in named else "", "fallback": []}) for t, s in cfg.ai.tiers.items()
+        }
+    else:
+        kept = {"account": TierSettings(use=ref)}
+    ai = cfg.ai.model_copy(update={"tiers": kept})
     found = smoke_test(replace(cfg, files={**cfg.files, "ai": ai}), env, adapter_factory, store)
-    return [replace(r, tier="account") for r in found]
+    return [replace(r, tier="account") for r in found if r.ref or not named]  # not "no account set up" lines

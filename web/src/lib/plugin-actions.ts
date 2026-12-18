@@ -28,6 +28,8 @@ export interface Offer {
   is: "action" | "task";
   /** The kind of record it is for, or null for the whole workspace. */
   on: string | null;
+  /** A kind of work that can't start without the person's note: the start control asks for it first. */
+  needsNote?: boolean;
 }
 
 /** Turn names (a panel's primary and row actions) into offers by looking them up among what is offered on the item:
@@ -35,7 +37,7 @@ export interface Offer {
 export function resolveOffers(
   names: Array<string | null | undefined>,
   actions: Array<{ name: string; label: string; on?: string | null }>,
-  tasks: Array<{ name: string; label: string; on?: string | null }>,
+  tasks: Array<{ name: string; label: string; on?: string | null; needs_note?: boolean }>,
 ): Offer[] {
   const seen = new Set<string>();
   const found: Offer[] = [];
@@ -45,7 +47,7 @@ export function resolveOffers(
     const action = actions.find((a) => a.name === name);
     const task = tasks.find((k) => k.name === name);
     if (action) found.push({ name, label: action.label, is: "action", on: action.on ?? null });
-    else if (task) found.push({ name, label: task.label, is: "task", on: task.on ?? null });
+    else if (task) found.push({ name, label: task.label, is: "task", on: task.on ?? null, needsNote: task.needs_note === true });
   }
   return found;
 }

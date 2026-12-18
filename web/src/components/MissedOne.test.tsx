@@ -27,7 +27,7 @@ function header(routes: Parameters<typeof fakeApi>[0] = {}) {
     "GET status": () => statusFixture(),
     "GET me": () => ({ full_name: "Casey Example", person: null }),
     "GET runtime-config": () => ({ instance: null }),
-    "GET changes": () => [{ id: "REQ-1" }],
+    "GET changes/any": () => ({ any: true }),
     ...routes,
   });
   const rc = rcFixture({ workspace_name: "Example Workspace" });
@@ -48,7 +48,7 @@ test("the Help menu's Missed one opens the form with the cursor in its one field
   const dialog = await screen.findByRole("dialog", { name: "Report something missed" });
   const field = within(dialog).getByLabelText("What did I miss?");
   await waitFor(() => expect(field).toHaveFocus());
-  expect(within(dialog).getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Add it" })).toBeDisabled();
 });
 
 test("sending posts the words, thanks the person in a toast that points at the request, and closes the form", async () => {
@@ -57,7 +57,7 @@ test("sending posts the words, thanks the person in a toast that points at the r
   await openFromHelp(user);
   const field = await screen.findByLabelText("What did I miss?");
   await user.type(field, WORDS);
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Add it" }));
   expect(await screen.findByText("Thanks: I'll add it.")).toBeInTheDocument();
   expect(calls.find((c) => c.route === "POST missed")?.body).toEqual({ text: WORDS });
   expect(screen.getByRole("button", { name: "See it" })).toBeInTheDocument();
@@ -119,7 +119,7 @@ test("the empty list of what changed offers it too", async () => {
 
 test("on a phone it is in the More sheet", async () => {
   const user = userEvent.setup();
-  fakeApi({ "GET panels": () => [], "GET changes": () => [{ id: "REQ-1" }], "GET followups": () => [] });
+  fakeApi({ "GET panels": () => [], "GET changes/any": () => ({ any: true }), "GET followups": () => [] });
   renderApp(
     <MissedOneProvider>
       <BottomBar current="today" version="9.8.7" onHandIn={noop} onOpenRecord={noop} onAsk={noop} onHelp={noop} onFeedback={noop} onOpenGuide={noop} />

@@ -67,6 +67,20 @@ describe("the views", () => {
     expect(requested(calls)).toContain(`schedule?from=${first}&days=7`);
   });
 
+  test("when today is a day off the work week holds all seven days and its tab says so, so the name matches the days shown (S-1135)", async () => {
+    // Monday is a day off here, so the work week shows the whole week with today in it.
+    await open(WEEK, { work_days: [1, 2, 3, 4, 5] });
+    expect(lanes()).toHaveLength(7);
+    expect(checked()).toBe("Work week and weekend");
+    expect(screen.queryByRole("tab", { name: "Work week" })).toBeNull();
+  });
+
+  test("the week's card never says nothing is dated while the days shown hold entries (S-1135)", async () => {
+    await open(WEEK, {}, { "GET week-ahead": () => ({ first: TODAY, last: addDays(TODAY, 6), state: "empty", sentence: null, rows: [], read_again: true, days_off: [], working_days: 0 }) });
+    expect(await screen.findByText(/entries? this week, listed by day below/)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing dated this week.")).toBeNull();
+  });
+
   test("Day shows one day with its all-day strip on top and its timed entries in the lane", async () => {
     const user = userEvent.setup();
     await open();
@@ -126,6 +140,17 @@ describe("the views", () => {
     // The whole title, "Due:" included, is on hover and focus.
     await user.hover(today.querySelector("[data-kind=due]") as HTMLElement);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Due: Send the figures");
+  });
+
+  test("a Month tile's long own all-day title is its whole accessible name and is on hover and focus (S-1135)", async () => {
+    const user = userEvent.setup();
+    const long = "Demo: Review project plan at Maple Cafe";
+    await open((date) => (date === TODAY ? { all_day: [entry({ title: long, own: true, kind: "own", slot: "all_day", all_day: true, source: "", snapshot: "EVT-LONG", begins: undefined, start: TODAY })] } : {}));
+    await user.click(radio("Month"));
+    await waitFor(() => expect(cells()).toHaveLength(42));
+    const tile = within(document.querySelector(`section[data-day="${TODAY}"]`) as HTMLElement).getByRole("button", { name: new RegExp(long) });
+    await user.hover(tile);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(long);
   });
 
   test("Month never shows a date written in a to-do's own words as year-month-day", async () => {
@@ -297,7 +322,7 @@ describe("the grid", () => {
     const standup = (WEEK(TODAY).timed ?? [])[0];
     await open((date) => (date === TODAY ? { timed: [planning(date), ...(WEEK(date).timed ?? [])] } : {}), { clashes: [clash(standup, planning(TODAY))] });
     await user.click(radio("Day"));
-    const card = await screen.findByRole("group", { name: /^Clash: 2 meetings overlap, .+ to .+$/ });
+    const card = await screen.findByRole("group", { name: /^Clash: 2 things overlap, .+ to .+$/ });
     // The word and an icon say it, and both meetings are in it, each one a button that opens it.
     expect(within(card).getByText(/^Clash · they overlap by \d+ min$/)).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: /Standup/ })).toBeInTheDocument();
@@ -319,7 +344,7 @@ describe("the grid", () => {
     await open((date) => (date === TODAY ? { timed: [one, two, three, four, five, six] } : {}), { clashes: [clash(one, two), clash(five, six, { kind: "travel", minutes: 20, travel_minutes: 30 })] });
     await user.click(radio("Day"));
     // Kickoff and Intro are listed: one card. Lunch and Errand overlap but are not: two entries side by side, in no card.
-    expect(await screen.findByRole("group", { name: /^Clash: 2 meetings overlap, 8:00 AM to 9:30 AM$/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /^Clash: 2 things overlap, 8:00 AM to 9:30 AM$/ })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: /Lunch|Errand/ })).toBeNull();
     for (const title of ["Lunch", "Errand"]) expect((await screen.findByRole("button", { name: new RegExp(title) })).closest("[data-clash]")).toBeNull();
     // Two entries with no overlap that the engine lists for travel are a card that says it is about travel and the minutes asked for.

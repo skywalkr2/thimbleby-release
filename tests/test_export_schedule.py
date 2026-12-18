@@ -68,3 +68,83 @@ def test_a_workspace_without_a_repository_gets_no_scheduled_export_and_says_so_o
         store.close()
     assert len([r for r in caplog.records if "no git repository" in r.getMessage()]) == 1
     assert {p.name: p.read_bytes() for p in ws.data_dir.iterdir() if p.is_file()} == before
+
+
+def test_a_failed_export_is_kept_apart_from_a_good_one_and_cleared_by_the_next_good_export(workspace, monkeypatch):
+    from datetime import timedelta
+
+    from engine import export_schedule
+
+    cfg = workspace.config(env={}, flags={})
+    store = Store(workspace.db_path)
+    now = datetime.now(UTC)
+    try:
+        assert export_schedule.last_failure(workspace) is None
+
+        def broken(root, message, **kwargs):
+            raise subprocess.CalledProcessError(1, "git", stderr=b"no")
+
+        monkeypatch.setattr(export_schedule, "commit_export", broken)
+        assert export_schedule.run(workspace, store, cfg, now) is False
+        failure = export_schedule.last_failure(workspace)
+        assert failure and failure["failed_at"] == now.isoformat() and failure["reason"]
+        monkeypatch.undo()
+        export_schedule.run(workspace, store, cfg, now + timedelta(hours=2))
+        assert export_schedule.last_failure(workspace) is None
+    finally:
+        store.close()
+
+
+def test_a_git_call_that_hangs_is_stopped_by_the_configured_timeout_and_counts_as_a_failed_export(
+    workspace, monkeypatch
+):
+    from engine import export_schedule
+    from engine.storage import export as export_module
+
+    seen = []
+
+    def hang(cmd, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    cfg = workspace.config(env={}, flags={"storage.export.git_timeout_seconds": 7})
+    store = Store(workspace.db_path)
+    try:
+        _changed_role(store, "A change")
+        monkeypatch.setattr(export_module.subprocess, "run", hang)
+        assert export_schedule.run(workspace, store, cfg) is False
+    finally:
+        store.close()
+    assert seen == [7]
+    assert export_schedule.last_failure(workspace)
+
+
+def test_two_exports_at_once_never_overlap(workspace, monkeypatch):
+    import threading
+
+    from engine.storage import export as export_module
+
+    inside, worst, guard = [0], [0], threading.Lock()
+    real = export_module._export_data
+
+    def slow(store, data_dir):
+        with guard:
+            inside[0] += 1
+            worst[0] = max(worst[0], inside[0])
+        try:
+            return real(store, data_dir)
+        finally:
+            with guard:
+                inside[0] -= 1
+
+    monkeypatch.setattr(export_module, "_export_data", slow)
+    store = Store(workspace.db_path)
+    try:
+        threads = [
+            threading.Thread(target=export_module.export_data, args=(store, workspace.data_dir)) for _ in range(4)
+        ]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+    finally:
+        store.close()
+    assert worst[0] == 1

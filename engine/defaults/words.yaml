@@ -179,7 +179,11 @@ sign_in.away.done: You're signed in
 sign_in.away.not_done: The sign-in didn't finish
 sign_in.away.back: You can close this tab and go back to Thimbleby, which shows what happened.
 read.older_copy: The source served an older copy; nothing compared.
+full_read.from_now_late: This source has been read already, so it can't start from now on any more. Choose how far back to read, or Not now.
+read.unread_offline: It hasn't been read since then because there was no connection. It is tried again on its schedule.
+read.unread_throttled: It hasn't been read since then because the service asked to wait. It is tried again when it says it is ready.
 read.version_came_back: An older version came back, one seen before, so there is nothing new in it.
+read.quiet.hint: Whether the folder is still syncing can't be seen from here. If you expected something new, check that the drive is connected and syncing.
 read.old_data.hint: The copy it reads was made before its normal refresh, so changes made since may be missing. Nothing in it is treated as news until it is refreshed.
 read.failed.too_large: The mail service sent an answer too large to read here, so nothing was read this time. It is tried again on its schedule.
 full_read.failed.too_large: The mail service sent a message too large to read here. Try again later, or choose a shorter reach.
@@ -189,3 +193,55 @@ full_read.failed.not_found: The mail service couldn't find the mail asked for. T
 full_read.failed.outage: The mail service didn't send the older mail just now. Try again in a few minutes.
 full_read.failed.offline: You're offline, so older mail couldn't be read. Try again once you're connected.
 full_read.failed.throttled: The mail service is busy. Try again in a few minutes.
+
+# What work waits on while a pay-per-use account has no credit left and the service gave no time a limit resets. The
+# pause lifts when the account is checked again or the accounts change; nothing is promised beyond that.
+waiting.no_credit: "Waiting for {account}: it is out of credit. Pending work is saved. It goes on when credit is added and the account is checked again, or when another eligible account can take it"
+# The same for a subscription account (a command-line agent, or one marked flat-rate) whose plan allowance is used up
+# with no time given for it to renew.
+waiting.plan_used_up: "Waiting for {account}: its plan's allowance is used up, and the service gave no time it renews. Pending work is saved. It goes on when the account is checked again after the allowance renews, or when another eligible account can take it"
+# Today's line after a switch whose earlier account has no credit left, or no plan allowance left.
+switch.back_waits.no_credit: "{account} is out of credit, so switching back leaves the work waiting."
+switch.back_waits.plan_used_up: "{account}'s plan allowance is used up, so switching back leaves the work waiting."
+
+# What a skill check says, by state: the evaluation resources are missing; no case is allowed for the account (it sees only
+# open material, or isn't allowed any); no case exists to run; cases are ready, with their count and about what they cost;
+# and a finished measuring.
+ai_skills.check_no_resources: "This copy of the app has no skill cases to check with, so there is nothing to measure."
+ai_skills.check_none_open: "Nothing to measure: this account can only see open material, and every skill case is work material. In Settings, on this account, allow it to read your work mail and notes, then check skills again."
+ai_skills.check_none_allowed: "Nothing to measure: this account isn't allowed to see the material of any case. In Settings, on this account, allow it to read your work mail and notes, then check skills again."
+ai_skills.check_none: "Nothing to measure: there are no skill cases to run."
+ai_skills.check_eligible: "{cases} cases are ready to check, about {cost}. Nothing runs until you say so."
+ai_skills.check_eligible_plan: "{cases} cases are ready to check. They use your plan's allowance, not credit. Nothing runs until you say so."
+ai_skills.check_eligible_unpriced: "{cases} cases are ready to check. This model's price isn't known, so the cost can't be estimated. Nothing runs until you say so."
+ai_skills.check_measured: "Checked {cases} cases."
+
+# An outward act that uses information from sides other than its own (design 6.12): what is said when the person's yes
+# or the send is refused until they allow it.
+act.sides.not_allowed: "This uses information from {sides}. Allow it first, or take it out of the draft."
+act.sides.unknown: "This may use information from a side that could not be told. Allow it first, or take it out of the draft."
+act.sides.and_unknown: "It may also use information from a side that could not be told."
+act.sides.nothing: "This uses nothing from another side, so there is nothing to allow."
+followups.chase_changed: "This follow-up is not the one that was drafted: what it lists, or who it is for, changed. Look at it again before you copy it or mark it sent."
+followups.chase_limited: "{text} is limited to {names}, and {name} is not one of them, so it can't be in a follow-up to them."
+followups.copy_changed: "This message has changed since you copied it. Copy the updated message before marking it sent."
+followups.copy_missing: "Copy the message before marking it sent, or say what you actually sent."
+followups.reconcile_empty: "Write what you actually sent before marking it sent."
+act.sides.changed: "The sides this uses are not the ones shown. Look at it again."
+
+# What the person does next about one follow-up row (design 7.5), from the same dates and settings as the follow-up rule.
+followups.next.send: "Send it to them."
+followups.next.later: "Held until {date}; then it is ready to send."
+followups.next.hold: "Waiting for {what}."
+followups.next.back: "Wait until they are back on {date}."
+followups.next.back_open: "Wait until they are back; no return date has been given."
+followups.next.chase_now: "Follow up now."
+followups.next.chase_on: "Follow up on {date}."
+followups.next.wait: "Wait for their word."
+
+# Put off, and the next touch with what it rests on (design 6.10, 7.5).
+followups.next.deferred: "Put off until {date}; then follow up."
+followups.why.question: "No word since {since}; a question is followed up after {days} days."
+followups.why.undated: "No word since {since}; a to-do with no date is followed up after {days} days."
+followups.why.dated: "Due {due}; followed up from {window} days before it, once {days} days have passed with no word since {since}."
+followups.why.late: "It is late and nothing has been heard since {since}."

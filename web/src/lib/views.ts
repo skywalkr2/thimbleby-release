@@ -1,6 +1,6 @@
 // Which screen is showing (design 7.1). Every view has a real link in the address's #fragment, so one build works at any
 // base path with no server routes, and a view can be bookmarked and opened in a new tab:
-//   #today  #schedule  #work/changed  #work/since  #work/handled  #work/followups  #work/open  #work/stages  #work/panel/<name>
+//   #today  #briefing  #schedule  #work/changed  #work/since  #work/handled  #work/followups  #work/open  #work/stages  #work/panel/<name>
 //   #records/projects  #records/people  #records/files  #records/notes  #records/knowledge  #records/rules-review
 //   #records/panel/<name>  #records/<kind>/<id>
 //   #settings  #settings/<section> (you, ai, connections, addons, backups, today, appearance, lists, files, advanced, addon/<name>)
@@ -11,6 +11,7 @@
 // A `View` is that fragment, written without the "#" and with each name or id encoded, so two views compare with ===.
 export type CoreView =
   | "today"
+  | "briefing"
   | "schedule"
   | "work/changed"
   | "work/since"
@@ -41,6 +42,7 @@ export type View = CoreView | MovedView | `${PanelGroup}/panel/${string}` | `rec
 
 export const CORE_VIEWS: readonly CoreView[] = [
   "today",
+  "briefing",
   "schedule",
   "work/changed",
   "work/since",

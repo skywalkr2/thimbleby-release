@@ -1,5 +1,5 @@
 // A question that is ready to send can be held for later: for a meeting (a calendar entry, or a series, which is its next
-// one) or for a day. It waits in Later, out of To send, until that day, and "Send now" brings it back. A person's whole
+// one) or for a day. It waits in Later, out of To send, until that day, and "Bring back to send" brings it back. A person's whole
 // message (every question in it that is ready to send) can be held the same way, as one choice. Both act at once with Undo.
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -149,7 +149,7 @@ export function useHoldFor(
   return { entry, messageEntry, form };
 }
 
-/** "Send now": the question leaves Later and is to send again. */
+/** "Bring back to send": the question leaves Later and is to send again. */
 export function useSendNow(question: { id: string }): MenuAction {
   const { t } = useWords();
   const act = useAct();

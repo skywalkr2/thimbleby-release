@@ -21,6 +21,7 @@ from api.schemas import (
     ActAboutView,
     ActAccountsView,
     ActAccountView,
+    ActAllowSidesIn,
     ActApproveIn,
     ActBatchIn,
     ActBatchOptionsView,
@@ -39,12 +40,23 @@ from api.schemas import (
     ActResultView,
     ActSendOptionsView,
     ActSettleIn,
+    ActSideView,
     ActView,
     DropNoteDone,
     FreeSlotsView,
     FreeSlotView,
 )
-from engine import act_accounts, acts, own_accounts, propose_times, reply_recipients
+from api.scoped import read_scoped
+from engine import (
+    act_accounts,
+    act_sides,
+    acts,
+    own_accounts,
+    person_facts,
+    propose_times,
+    reply_recipients,
+    sides,
+)
 from engine.applier import apply_as_person, release
 from engine.channel_folders import FolderLists, lists_folders
 from engine.channels import COPY
@@ -58,13 +70,14 @@ from engine.names import People
 from engine.ops import ACT_ACTIONS, ACT_REPLY_ACTIONS, ActDraftOp
 from engine.publisher import Publisher
 from engine.reminder_content import OWN_CALENDAR
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
     folder_lists = FolderLists(store, cfg)
 
     def guard(fn: Any) -> Any:
@@ -118,9 +131,13 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         people = People(store, cfg)
         called = {c.key: c.reasons for c in acts.callouts(view, people.pm, data, act_id=found.id)}
         recipients = []
+        act_side = person_facts.side_of(view, data)
+        side_titles = sides.side_names(view, cfg)
+        orgs = {o.id: str(o.data.get("name") or "") for o in view.list("organization")}
         for rec in data["target"].get("recipients") or []:
             key = acts.recipient_key(rec.get("person"), rec["address"])
             address = acts.current_address(view, rec)
+            known = view.get("person", rec["person"]) if rec.get("person") else None
             recipients.append(
                 ActRecipientView(
                     key=key,
@@ -129,6 +146,12 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
                     address=address,
                     role=rec["role"],
                     reasons=list(called.get(key, ())),
+                    side_names=[side_titles[i] for i in sides.person_sides(view, cfg, known.data) if i in side_titles]
+                    if known is not None
+                    else [],
+                    org_name=(orgs.get(person_facts.value(known.data, "org", act_side) or "") or None)
+                    if known is not None
+                    else None,
                 )
             )
         channel = acts.channel_of(store.plugins, data["channel"])
@@ -192,12 +215,26 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             sent_by=data.get("sent_by"),
             made_by=data["made_by"],
             sensitivity=data["sensitivity"],
+            uses_sides=[
+                ActSideView(id=i, name=n)
+                for i, n in zip(
+                    data.get("added_sides") or [],
+                    act_sides.names_of(view, cfg, list(data.get("added_sides") or [])),
+                    strict=True,
+                )
+            ],
+            uses_unknown_side=bool(data.get("sides_unknown")),
+            sides_allowed=bool(data.get("added_sides") or data.get("sides_unknown"))
+            and act_sides.problem(view, cfg, data, acts.current_fingerprint(view, store.plugins, data)[1]) is None,
+            side=data.get("home_side"),
+            side_name=side_titles.get(data.get("home_side") or ""),
+            attachments=[],
         )
 
     def need(act_id: str) -> Any:
         found = store.read().get("act", act_id)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"act {act_id} doesn't exist")
+            raise HTTPException(status_code=404, detail=said("routes.act_actid_doesnt_exist", act_id=act_id))
         return found
 
     def status_of(act_id: str) -> str:
@@ -402,8 +439,8 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             try:
                 ActDraftOp.model_validate(op)
             except ValidationError as err:
-                said = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in err.errors())
-                raise HTTPException(status_code=409, detail=said) from None
+                reason = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in err.errors())
+                raise HTTPException(status_code=409, detail=reason) from None
         if not ops:
             return ActBatchView(acts=[], skipped=skipped)
         cs = guard(lambda: apply_as_person(store, cfg, ops, "Drafted acts"))
@@ -458,13 +495,13 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         the person's yes on its exact content. Nothing is sent."""
         found = store.read().get("changeset", cs_id)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"changeset {cs_id} doesn't exist")
+            raise HTTPException(status_code=404, detail=said("routes.changeset_csid_doesnt_exist", cs_id=cs_id))
         if not 0 <= index < len(found.data["ops"]):
-            raise HTTPException(status_code=404, detail="that item isn't in the change")
+            raise HTTPException(status_code=404, detail=said("routes.that_item_isnt_in_the_change"))
         held = found.data["ops"][index]
         op = held["op"]
         if held["status"] != "held" or op.get("op") != "action.drop":
-            raise HTTPException(status_code=409, detail="That isn't a drop waiting for you.")
+            raise HTTPException(status_code=409, detail=said("routes.that_isnt_a_drop_waiting_for_you"))
         guard(lambda: release(store, cfg, cs_id, index, ws=ws))
         drafted = note_the_drops(store, cfg, cs_id, [op["id"]])
         events.changed()
@@ -510,7 +547,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             ids = [body.in_reply_to] if what in ACT_REPLY_ACTIONS and body.in_reply_to else list(body.about)
             came_in = {a.lower(): a for rid in ids if (a := act_accounts.of_record(view, store, cfg, rid))}
             if len(came_in) > 1:
-                raise HTTPException(status_code=409, detail="These came in on different accounts; draft one for each.")
+                raise HTTPException(status_code=409, detail=said("routes.these_came_in_on_different_accounts_draft"))
             account = next(iter(came_in.values()), None)
             if account is None and what in ("send", "create"):
                 account = act_accounts.last_picked(view)
@@ -557,12 +594,17 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             ActDraftOp.model_validate(op)
         except ValidationError as err:
             # The rule's own words ("a move names the folder"), never the raw input the validator echoes.
-            said = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in err.errors())
-            raise HTTPException(status_code=409, detail=said) from None
+            reason = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in err.errors())
+            raise HTTPException(status_code=409, detail=reason) from None
         cs = guard(lambda: apply_as_person(store, cfg, [op], "Drafted an act"))
         events.changed()
         made = store.read().get("changeset", cs).data["ops"][0]["records"][0]["id"]
         return view_of(need(made))
+
+    def _recheck_approved() -> None:
+        """A yes whose act changed since (an address moved) no longer stands: it goes stale before acts are read."""
+        if Publisher(store, cfg, now=worker.now).stale_check():
+            events.changed()
 
     @r.get("/acts")
     def list_acts(
@@ -570,6 +612,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
     ) -> ActListView:
         """The acts, newest first; with `status` (repeat it for several), only those in one of those states (Waiting to
         go out reads draft, approved, stale, failed and uncertain), and with `limit`, at most that many."""
+        _recheck_approved()
         found = [a for a in store.read().list("act") if not status or a.data["status"] in status]
         found.sort(key=lambda a: int(a.id.rpartition("-")[2]), reverse=True)
         return ActListView(acts=[view_of(a) for a in found[:limit]])
@@ -577,6 +620,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
     @r.get("/acts/{act_id}")
     def read_act(act_id: str) -> ActView:
         """One act: its exact content and target, the fingerprint a yes would cover and the recipients called out."""
+        _recheck_approved()
         return view_of(need(act_id))
 
     @r.post("/acts/{act_id}/approve")
@@ -588,6 +632,25 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         cs = guard(lambda: apply_as_person(store, cfg, [op], "Said yes to an act"))
         events.changed()
         return ActResultView(id=act_id, status=status_of(act_id), changeset=cs)
+
+    @r.post("/acts/{act_id}/allow-sides")
+    def allow_sides(act_id: str, body: ActAllowSidesIn) -> ActView:
+        """The person's tick on the information the act uses from other sides: exactly the sides it shows (and a side
+        that could not be told, when it has one), recorded as theirs with Undo; with `allow` false, the tick is taken
+        back. The act's fingerprint changes with it, so the screen reads it again before the yes. A change to the act
+        voids the tick."""
+        found = need(act_id)
+        data = found.data
+        op = {
+            "op": "act.allow_sides",
+            "id": act_id,
+            "sides": list(data.get("added_sides") or []) if body.allow else [],
+            "unknown": bool(data.get("sides_unknown")) and body.allow,
+            **({"fingerprint": body.fingerprint} if body.allow and body.fingerprint is not None else {}),
+        }
+        guard(lambda: apply_as_person(store, cfg, [op], "Allowed information from other sides in an act"))
+        events.changed()
+        return view_of(need(act_id))
 
     @r.post("/acts/{act_id}/edit")
     def edit(act_id: str, body: ActEditIn) -> ActView:
@@ -606,7 +669,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         found = need(act_id)
         name = acts.credited_name(store.read(), cfg, found.data)
         if name is None:
-            raise HTTPException(status_code=409, detail="Nothing in this act credits the assistant.")
+            raise HTTPException(status_code=409, detail=said("routes.nothing_in_this_act_credits_the_assistant"))
         op = {"op": "person.add", "full_name": name}
         guard(lambda: apply_as_person(store, cfg, [op], f"Added {name} to People"))
         events.changed()
@@ -630,7 +693,7 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             op = {"op": "act.approve", "id": act_id, "fingerprint": body.fingerprint, "acknowledged": body.acknowledged}
             cs = guard(lambda: apply_as_person(store, cfg, [op], "Said yes to an act"))
         elif found.data["approved"]["fingerprint"] != body.fingerprint:
-            raise HTTPException(status_code=409, detail="This act is different from the one you were shown.")
+            raise HTTPException(status_code=409, detail=said("routes.this_act_is_different_from_the_one"))
         sent = guard(lambda: Publisher(store, cfg, now=worker.now).send(act_id))
         events.changed()
         return ActResultView(id=act_id, status=sent.status, reason=sent.reason, changeset=cs)

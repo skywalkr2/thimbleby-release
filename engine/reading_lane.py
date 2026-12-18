@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -66,10 +67,17 @@ def next_wait_in(view: Any, cfg: Any, now: datetime) -> float | None:
 
 
 def run_slices(
-    ws: Any, store: Any, cfg: Any, now: datetime, router: Any = None, stop: threading.Event | None = None
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    now: datetime,
+    router: Any = None,
+    stop: threading.Event | None = None,
+    beat: Callable[[str], None] | None = None,
 ) -> tuple[list[str], bool]:
     """One slice of older-mail reading for each account that has some due, accounts in turn. Returns the sources read
-    and whether more is due now (the worker comes round again at once rather than at its next minute)."""
+    and whether more is due now (the worker comes round again at once rather than at its next minute). `beat` is told
+    before each slice, so the loop running them is seen to move on from one slice to the next."""
     view = store.read()
     lanes: dict[str, list[tuple[str, str]]] = {}
     by_id = {s.id: s for s in cfg.watch.sources}
@@ -84,6 +92,8 @@ def run_slices(
         if account_wait(view, cfg, account, now) is not None:
             continue  # a wait the service asked for holds the whole account
         stage, source_id = min(work, key=lambda w: STAGES.index(w[0]))
+        if beat is not None:
+            beat(f"reading older mail of {source_id}")
         try:
             if stage == "older":
                 done = source_intake.continue_older_read(ws, store, cfg, source_id, now, router, pages=PAGES_PER_SLICE)

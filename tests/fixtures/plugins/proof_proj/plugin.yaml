@@ -1,0 +1,29 @@
+name: proof-proj
+version: 0.1.0
+plugin_api: '>=0.3,<0.4'
+description: A fictional add-on like a project pack, for the add-on proofs; it reads a made-up inbox and acts on a mailbox.
+depends_on: []
+interfaces:
+  defines: []
+  provides: []
+  uses:
+    - {interface: 'proof-pub/manuscript@1', optional: true}
+subscribes: ['proof-pub/manuscript.approved', 'file.added']
+provides:
+  record_types: [proof-proj/note]
+  ops: [proof-proj/add-note]
+  ai_task_kinds: [proof-proj/read-note, proof-proj/read-away, proof-proj/answer-back, proof-proj/draft-message, proof-proj/ask-questions]
+  actions: [proof-proj/place, proof-proj/hold-until]
+  connectors: [proof-proj/inbox]
+  connector_reads: {proof-proj/inbox: mail}
+  channels: [proof-proj/channel]
+  today: [proof-proj/status]
+  jobs: [proof-proj/with-manuscript, proof-proj/unrelated]
+config_schema: proof_proj:Config
+requires:
+  network: [service.example.com]
+  secrets: []
+  data_levels: [open, internal]
+  reads: [coverage, reading]
+  tools: []
+entry: proof_proj:register

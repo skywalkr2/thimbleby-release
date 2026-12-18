@@ -329,7 +329,9 @@ def build() -> str:
             "Core formats: " + ", ".join(f"`{f}`" for f in texts.CORE_FORMATS) + ". Read a field with "
             "`view.text(record, field)`, its versions with `view.text_versions(record, field)` and who wrote what "
             "with `view.authorship(record, field)`; write one of your own with `writer.set_text` in an op, or propose "
-            "the core ops `text.edit` and `text.propose` from an action. The `text_version` record and the text ops "
+            "the core ops `text.edit` and `text.propose` from an action. Copy a field or some of its passages "
+            "into another field, each passage keeping its author, with `writer.copy_text` (the target field declared "
+            "in `writes`) or the core op `text.copy` from an action. The `text_version` record and the text ops "
             "are under Core records and Core ops.",
         ),
         _section(

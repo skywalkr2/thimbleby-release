@@ -39,7 +39,7 @@ const CLOSED = (row: S["HandledRow"]): S["HandledView"] => ({
   item: null,
   kept_days: 30,
   page_rows: 25,
-  counts: { set_aside: 1, read: 0 },
+  counts: { set_aside: 1, read: 0, work: 0 },
   kinds: [{ item: "file", count: 1 }],
   groups: [{ key: REASON, label: REASON, count: 1, items: [row] }],
 });
@@ -74,7 +74,7 @@ function open(extra: Routes = {}, row: S["HandledRow"] = older()) {
     "GET versions/SRC-a": () => VIEW,
     ...extra,
   });
-  renderApp(<Handled />);
+  renderApp(<Handled start="set_aside" />);
   return calls;
 }
 

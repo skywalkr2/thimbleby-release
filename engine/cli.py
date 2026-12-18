@@ -18,12 +18,14 @@ from typing import Any
 
 import yaml
 
+from engine import gc_policy
 from engine.config import ConfigError
+from engine.config import current as config_current
 from engine.folder_names import DEFAULT_FOLDER, FORMER_FOLDER
 from engine.folder_rename import apply_agreed
 from engine.legacy_names import PERSON_DIR, person_file, workspace_from_env
 from engine.local_guards import local_address_problem, local_origin
-from engine.shipped import DEMOS, demo
+from engine.made_up import made_up_hidden
 from engine.state_file import write_whole
 from engine.storage import Store, StoreError
 from engine.storage.export import commit_export, export_data, import_data
@@ -139,29 +141,8 @@ def _parser() -> argparse.ArgumentParser:
     _open_args(sp)
     sp.set_defaults(func=cmd_serve)
 
-    sp = sub.add_parser(
-        "demo",
-        help="try an add-on on a demo workspace of made-up data (the fictional workspaces are for trying things and "
-        "for tests, not for real work)",
-    )
-    sp.add_argument(
-        "folder",
-        type=Path,
-        nargs="?",
-        default=Path("~/thimbleby-demo"),
-        help="where the demo lives",
-    )
-    sp.add_argument("--which", choices=DEMOS, default="demo-b", help="which demo to start from (default: %(default)s)")
-    sp.add_argument("--fresh", action="store_true", help="start over: replace the demo folder with a new copy")
-    sp.add_argument(
-        "--plugin",
-        action="append",
-        default=[],
-        help="try a plugin in the demo: its folder (linked, so edits show after a restart) or an installed plugin's "
-        "name; repeat for more",
-    )
-    _open_args(sp, default=True)
-    sp.set_defaults(func=cmd_demo, host=None, port=None, base_path=None)
+    if not made_up_hidden():
+        _add_sandbox(sub)
 
     sp = sub.add_parser("update", help="bring this source checkout up to date and rebuild the screens")
     ws_arg(sp)
@@ -302,28 +283,16 @@ def _open_args(sp: argparse.ArgumentParser, default: bool | None = None) -> None
     sp.set_defaults(open_browser=default)
 
 
-def cmd_demo(args: argparse.Namespace) -> int:
-    """Copy a demo workspace into the folder if it isn't there yet (or with --fresh), then serve it."""
-    folder = args.folder.expanduser().resolve()
-    if (folder / "config" / "workspace.yaml").is_file():
-        ws = Workspace(folder)
-        if not ws.config().workspace.demo:
-            print(f"thimbleby: {folder} holds a workspace that isn't a demo. Choose another folder.", file=sys.stderr)
-            return 1
-        if args.fresh:
-            store = Store(ws.db_path)
-            try:
-                Lease(store).acquire()  # refuses while the demo is running elsewhere
-            finally:
-                store.close()
-            shutil.rmtree(folder)
-    if not folder.exists() or not any(folder.iterdir()):
-        init_workspace(folder, template=demo(args.which), history=True)
-        print(f"Made a demo workspace at {folder}. Everything in it is made up.")
-    for plugin in args.plugin:
-        print(f"Trying the plugin {add_plugin(Workspace(folder), plugin)} in the demo.")
-    args.workspace = str(folder)
-    return cmd_serve(args)
+def _add_sandbox(sub: Any) -> None:
+    """Register the sandbox command when its module is in this copy (a source checkout may carry it; an export of the
+    code never does), so the core runs the same without it."""
+    from importlib.util import find_spec
+
+    if find_spec("engine.sandbox_command") is None:
+        return
+    from engine.sandbox_command import add_sandbox
+
+    add_sandbox(sub)
 
 
 def add_plugin(ws: Workspace, plugin: str) -> str:
@@ -338,7 +307,7 @@ def add_plugin(ws: Workspace, plugin: str) -> str:
         target = ws.root / "plugins" / name
         target.parent.mkdir(exist_ok=True)
         if target.is_symlink() and target.resolve() != source.resolve():
-            raise WorkspaceError(f"The demo already tries another plugin named {name}. Start over with --fresh.")
+            raise WorkspaceError(f"This workspace already has another plugin named {name}.")
         if not target.is_symlink():
             if target.exists():
                 shutil.rmtree(target)  # an earlier copy: take the plugin as it is now
@@ -469,6 +438,8 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 1
     root = restored.workspace.root
     print(f"Restored {restored.records} records ({restored.ledger} changes in the log) into {root}")
+    if restored.note:
+        print(restored.note)
     print("The backup was not changed.")
     if notice := temp_folder_notice(root, system_temp_roots()):
         print(notice, file=sys.stderr)
@@ -685,20 +656,32 @@ def default_workspace(home: Path) -> Path:
     return old if not new.exists() and (old / "config").is_dir() else new
 
 
+def _is_sandbox(root: Path) -> bool:
+    """Whether the workspace in `root` is a sandbox of made-up data (`demo: true`), which is never the person's own."""
+    try:
+        return bool(Workspace(root).config().workspace.demo)
+    except (WorkspaceError, ConfigError, OSError):
+        return False
+
+
 def last_workspace() -> Path | None:
-    """The workspace started last on this computer, when it still exists and isn't in a temporary folder."""
+    """The workspace started last on this computer, when it still exists, isn't in a temporary folder and isn't a
+    sandbox of made-up data."""
     try:
         path = Path(person_file(Path.home(), "last-workspace").read_text(encoding="utf-8").strip())
     except OSError:
         return None
-    return path if (path / "config").is_dir() and not temp_folder_notice(path) else None
+    if not (path / "config").is_dir() or temp_folder_notice(path) or _is_sandbox(path):
+        return None
+    return path
 
 
 def remember_workspace(root: Path) -> None:
     """Remember the workspace just started, for the next `thimbleby` on its own. One in a temporary folder (a test's, or
     one made to try something) is never remembered, so it never becomes the workspace `thimbleby` reopens. Failing to
-    write it changes nothing."""
-    if temp_folder_notice(root):
+    write it changes nothing. A sandbox of made-up data is never remembered either: `thimbleby` on its own opens the
+    person's own workspace, never the sandbox."""
+    if temp_folder_notice(root) or _is_sandbox(root):
         return
     try:
         file = Path.home() / LAST_FILE
@@ -888,6 +871,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         server.stop()
 
     app, shut_down = make_app(ws, cfg, token, opened, on_restart=ask_restart, on_erased=lambda: server.stop())
+    config_current.warm(ws.config_dir)
+    gc_policy.settle()
 
     class CockpitServer(uvicorn.Server):
         """The web server, with live streams ended first on the way out so it isn't kept waiting on them."""
@@ -926,7 +911,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 #: Set in the environment of a process that started itself again, so it doesn't open another browser tab.
 RESTARTED = "THIMBLEBY_RESTARTED"
-#: Options that act once, at the start the person typed, never again on a restart: starting the demo over would erase
+#: Options that act once, at the start the person typed, never again on a restart: starting a sandbox over would erase
 #: everything done in it since.
 ONCE_ONLY = ("--fresh",)
 
@@ -981,7 +966,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         store.close()
     committed = False
     if cfg.storage.export.commit and not args.no_commit:
-        committed = commit_export(ws.root, "Export")
+        committed = commit_export(ws.root, "Export", timeout=cfg.storage.export.git_timeout_seconds)
     print(f"Wrote {len(files)} files to {ws.data_dir}" + (" and committed them." if committed else "."))
     return 0
 
@@ -1254,7 +1239,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if not (template / folder).is_dir():
         print(
             f"thimbleby: {template} has no {folder}/ folder. Add --from with a workspace that has one, "
-            "for example the fictional workspaces/demo-b in the repository.",
+            "for example the test data's tests/workspaces/made-up-b in the repository.",
             file=sys.stderr,
         )
         return 1

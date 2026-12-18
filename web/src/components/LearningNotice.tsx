@@ -5,9 +5,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../lib/api";
 import { todayOn } from "../lib/dates";
+import { holdWords } from "../lib/olderRead";
 import { useWords } from "../lib/wording";
 import { Banner } from "../ui/Banner";
 import { Button } from "../ui/Button";
+import { HoldAction } from "./HoldAction";
 
 const KEY = "learning-notice-dismissed";
 
@@ -24,8 +26,8 @@ export function LearningNotice() {
   const found = useQuery({ queryKey: ["today", "learning"], queryFn: api.todayLearning });
   const [hidden, setHidden] = useState(dismissedToday);
   if (!found.data?.active || hidden) return null;
-  const { read, of } = found.data;
-    const dismiss = () => {
+  const { read, of, state, reason, until, why } = found.data;
+  const dismiss = () => {
     try {
       window.localStorage.setItem(KEY, todayOn(new Date()));
     } catch {
@@ -44,9 +46,27 @@ export function LearningNotice() {
         </Button>
       }
     >
-      <strong>{t("today.learning.title", { app: t("app.name") })} </strong>
-      {t("today.learning.text")}
-      {of > 0 && <> {tn("today.learning.progress", read, { read, total: of })}</>}
+      {state === "done" ? (
+        <strong>{t("today.learning.done")}</strong>
+      ) : (
+        <>
+          <strong>{t("today.learning.title", { app: t("app.name") })} </strong>
+          {t("today.learning.text")}{" "}
+          {/* The sentence for the state: a fraction only once the older mail is all found, why it is held while it is. */}
+          {state === "held" && reason ? (
+            <>
+              {holdWords(why ?? reason, until, t)}
+              {read > 0 && <> {tn("today.learning.held.read", read, { n: read })}</>}
+              {/* Today's own line for the wait is the button; the notice draws it only when no such line is there. */}
+              <HoldAction why={why ?? reason} onToday />
+            </>
+          ) : state === "reading" && of > 0 ? (
+            tn("today.learning.reading", of, { read, total: of })
+          ) : (
+            tn("today.learning.finding", read, { read })
+          )}
+        </>
+      )}
     </Banner>
   );
 }

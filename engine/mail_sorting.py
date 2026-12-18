@@ -28,14 +28,17 @@ import json
 import os
 import re
 from dataclasses import dataclass, field, replace
+from datetime import date
 from typing import Any, NamedTuple
 
 from engine.ai import pricing
 from engine.ai.task import AiError, AiTask
 from engine.mail_kinds import HINT_NAME, TRACKED
 from engine.money import usd
+from engine.packet_bound import Focus
 from engine.playbook import practice
 from engine.prompts import render
+from engine.records import RunKnowledge
 from engine.tasks import settings, task_kind
 
 KIND = "sort-mail"
@@ -154,16 +157,49 @@ def header_of(key: str, change: dict[str, Any], kinds: Any = None, cfg: Any = No
     )
 
 
-def _lessons(view: Any, cfg: Any) -> str:
-    """The kept lessons for this task kind (the knowledge section), or nothing without a view of the records."""
+def _lessons(
+    view: Any,
+    cfg: Any,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
+    headers: list[Header] | None = None,
+    record: list[Any] | None = None,
+) -> str:
+    """The kept lessons for this task kind (the knowledge section), or nothing without a view of the records. For mail
+    of a source on `sides`, only the lessons that are general or tied to those sides; of a source no side places
+    (`source`), those that are general or rest on that same source, never on another unplaced one."""
     if view is None:
         return ""
+    from engine import provenance
     from engine.knowledge_section import lessons_for
 
-    return lessons_for(view, KIND)[0]
+    # Mail whose source no side places is unplaced work: general lessons, and those resting on this source.
+    where = provenance.UNPLACED if sides is None else sides
+    anchors = provenance.anchors_of(view, source=source) if sides is None else frozenset()
+    hider = provenance.knowledge_hider(view, cfg, where, anchors)
+    # The lessons are chosen within their budget by the words of the batch's senders and subjects, the recent
+    # corrections always (design 6.6).
+    focus = Focus.of((), (), " ".join(f"{h.sender} {h.subject}" for h in headers or []))
+    return lessons_for(
+        view,
+        KIND,
+        hider,
+        provenance.side_reach(view, cfg, sides),
+        focus=focus,
+        settings=cfg.dispatch.knowledge,
+        today=date.today(),
+        record=record,
+    )[0]
 
 
-def build_task(ws: Any, cfg: Any, headers: list[Header], view: Any = None) -> tuple[AiTask, dict[str, str]]:
+def build_task(
+    ws: Any,
+    cfg: Any,
+    headers: list[Header],
+    view: Any = None,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
+) -> tuple[AiTask, dict[str, str]]:
     """The run for a batch of headers, and the opaque id each message goes by (id to key). Stable parts first (the
     practice, then the lessons the person kept for sorting, from `view`), the batch last. Each message is one JSON
     line with its angle brackets escaped, so a subject can't close the block."""
@@ -187,10 +223,17 @@ def build_task(ws: Any, cfg: Any, headers: list[Header], view: Any = None) -> tu
         .replace(">", "\\u003e")
         for name, header in zip(ids, headers, strict=True)
     ]
+    sections: list[Any] = []
+    stable = "\n\n".join(
+        p
+        for p in ("# Practice\n" + practice(kind.playbook), _lessons(view, cfg, sides, source, headers, sections))
+        if p
+    )
     task = AiTask(
         kind=KIND,
         instructions=render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file),
-        stable="\n\n".join(p for p in ("# Practice\n" + practice(kind.playbook), _lessons(view, cfg)) if p),
+        stable=stable,
+        knowledge=RunKnowledge(sections=sections).model_dump() if sections else None,
         request='<untrusted source="mail headers">\n' + "\n".join(lines) + "\n</untrusted>",
         output_schema=SCHEMA,
         temperature=chosen.temperature,
@@ -237,7 +280,17 @@ def read_answers(text: str, ids: set[str], truncated: bool = False) -> tuple[dic
     return found, problems[:5]
 
 
-def sort(ws: Any, store: Any, cfg: Any, router: Any, headers: list[Header], level: str, go: bool = False) -> Sorted:
+def sort(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    router: Any,
+    headers: list[Header],
+    level: str,
+    go: bool = False,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
+) -> Sorted:
     """Sort these headers, one run per `watch.sorting_batch` of them, at the data level of their source. Returns the
     messages set aside and a note when any wasn't sorted by the assistant. `go`: the person has just given the first go,
     which covers the checks that wait for a go (the first go, an unpriced run, the amount to ask above)."""
@@ -260,7 +313,7 @@ def sort(ws: Any, store: Any, cfg: Any, router: Any, headers: list[Header], leve
             if waits:
                 out.unsorted.update(h.key for h in batch)
             continue
-        tried = _sort_batch(ws, store, cfg, router, batch, level, go)
+        tried = _sort_batch(ws, store, cfg, router, batch, level, go, sides, source)
         if tried.answers is None:
             unsorted += len(batch)
             why, stopped, waits = tried.why, tried.stop, tried.on_accounts
@@ -299,13 +352,22 @@ def _tier_of(cfg: Any, task: AiTask, level: str) -> str:
     )
 
 
-def estimate(ws: Any, cfg: Any, router: Any, headers: list[Header], level: str, view: Any = None) -> tuple[float, int]:
+def estimate(
+    ws: Any,
+    cfg: Any,
+    router: Any,
+    headers: list[Header],
+    level: str,
+    view: Any = None,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
+) -> tuple[float, int]:
     """What sorting these headers would cost, as `sort` would run it: one run per `watch.sorting_batch`. Returns the
     total of the runs that have a price and how many runs have none."""
     priced, unpriced = 0.0, 0
     size = cfg.watch.sorting_batch
     for start in range(0, len(headers), size):
-        task, _ids = build_task(ws, cfg, headers[start : start + size], view)
+        task, _ids = build_task(ws, cfg, headers[start : start + size], view, sides, source)
         cost = router.estimate(task, tier=_tier_of(cfg, task, level), data_level=level)
         if cost is None:
             unpriced += 1
@@ -315,7 +377,14 @@ def estimate(ws: Any, cfg: Any, router: Any, headers: list[Header], level: str, 
 
 
 def estimate_range(
-    ws: Any, cfg: Any, router: Any, headers: list[Header], level: str, view: Any = None
+    ws: Any,
+    cfg: Any,
+    router: Any,
+    headers: list[Header],
+    level: str,
+    view: Any = None,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
 ) -> tuple[float, float, int]:
     """What sorting these headers would cost, as `estimate` counts it, in two figures: the most (every run at the full
     price) and the likely (the first run at the full price, the rest with the packet's stable part from the account's
@@ -323,7 +392,7 @@ def estimate_range(
     likely, at_most, unpriced = 0.0, 0.0, 0
     size = cfg.watch.sorting_batch
     for number, start in enumerate(range(0, len(headers), size)):
-        task, _ids = build_task(ws, cfg, headers[start : start + size], view)
+        task, _ids = build_task(ws, cfg, headers[start : start + size], view, sides, source)
         price = router.run_price(task, tier=_tier_of(cfg, task, level), data_level=level)
         if price is None:
             unpriced += 1
@@ -333,11 +402,21 @@ def estimate_range(
     return likely, at_most, unpriced
 
 
-def _sort_batch(ws: Any, store: Any, cfg: Any, router: Any, batch: list[Header], level: str, go: bool = False) -> _Try:
+def _sort_batch(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    router: Any,
+    batch: list[Header],
+    level: str,
+    go: bool = False,
+    sides: frozenset[str] | None = None,
+    source: str | None = None,
+) -> _Try:
     from engine import setup
     from engine.dispatcher import has_account
 
-    task, ids = build_task(ws, cfg, batch, store.read())
+    task, ids = build_task(ws, cfg, batch, store.read(), sides, source)
     tier = _tier_of(cfg, task, level)
     budgets = cfg.ai.budgets
     estimate = router.estimate(task, tier=tier, data_level=level)

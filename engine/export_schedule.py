@@ -18,7 +18,7 @@ from typing import Any
 from engine.config import Config
 from engine.state_file import write_whole
 from engine.storage import Store
-from engine.storage.export import commit_export, export_data
+from engine.storage.export import commit_export, export_data, export_lock
 from engine.workspace import Workspace
 
 STATUS_FILE = "export.json"
@@ -41,18 +41,35 @@ def due(ws: Workspace, cfg: Config, now: datetime | None = None) -> bool:
     return (now - datetime.fromisoformat(last)).total_seconds() >= cfg.storage.export.every_minutes * 60
 
 
+def last_failure(ws: Workspace) -> dict[str, str] | None:
+    """The last failed export (`failed_at`, `reason`), or None when the last export was good or none has failed."""
+    status = _load(ws)
+    return {"failed_at": status["failed_at"], "reason": status.get("reason", "")} if status.get("failed_at") else None
+
+
 def run(ws: Workspace, store: Store, cfg: Config, now: datetime | None = None) -> bool:
     """Write the export and, when the settings say so, commit it. Returns whether anything was committed. A failed
-    attempt is logged and counts as an attempt, so it is tried again after the interval, not in a loop."""
+    attempt is kept (when and why), cleared by the next good export, and counts as an attempt, so it is tried again
+    after the interval, not in a loop."""
     now = now or datetime.now(UTC)
-    _save(ws, {"last_attempt": now.isoformat()})
+    before = _load(ws)
+    kept = {k: before[k] for k in ("failed_at", "reason") if k in before}
+    _save(ws, {"last_attempt": now.isoformat(), **kept})
     try:
-        export_data(store, ws.data_dir)
-        if cfg.storage.export.commit:
-            return commit_export(ws.root, "Export")
-    except (OSError, subprocess.CalledProcessError):
+        with export_lock:  # the export and its commit are one step: no other export lands between them
+            export_data(store, ws.data_dir)
+            committed = (
+                commit_export(ws.root, "Export", timeout=cfg.storage.export.git_timeout_seconds)
+                if cfg.storage.export.commit
+                else False
+            )
+    except (OSError, subprocess.SubprocessError) as err:
         log.warning("The scheduled export wasn't written; it is tried again at the next interval.", exc_info=True)
-    return False
+        reason = (str(err) or type(err).__name__)[:200]
+        _save(ws, {"last_attempt": now.isoformat(), "failed_at": now.isoformat(), "reason": reason})
+        return False
+    _save(ws, {"last_attempt": now.isoformat(), "last_success": now.isoformat()})
+    return committed
 
 
 def _load(ws: Workspace) -> dict[str, Any]:

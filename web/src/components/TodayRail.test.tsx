@@ -463,7 +463,7 @@ test("a column that can't load says so and offers Try again without hiding the o
 });
 
 function checked(over: Partial<S["InboxCheckView"]> = {}): S["InboxCheckView"] {
-  return { ...inbox, new_items: 0, sources_read: 1, sources_failed: 0, sources_busy: 0, problems: [], ...over };
+  return { ...inbox, new_items: 0, changed_items: 0, removed_items: 0, older_found: 0, sources_read: 1, sources_failed: 0, sources_offline: 0, sources_throttled: 0, sources_busy: 0, problems: [], ...over };
 }
 
 test("Check now reads the sources, shows the new list at once and says what arrived", async () => {
@@ -511,6 +511,84 @@ test("Check now is disabled and says it is working while it reads, and can be us
   expect(working).toHaveAttribute("aria-busy", "true");
   expect(await screen.findByText("Nothing new")).toBeInTheDocument();
   await waitFor(() => expect(within(col).getByRole("button", { name: "Check now" })).toBeEnabled());
+});
+
+function acquisitionView(over: Partial<S["AcquisitionView"]> = {}): S["AcquisitionView"] {
+  const none = { found: 0, done: 0, waiting: 0, running: 0, held: 0, failed: 0 };
+  return {
+    sources: [],
+    standing: { phase: "none" },
+    first_window: none,
+    history: { counts: none, finding: false, active: false, complete: false },
+    new_mail: { waiting: 0, running: 0, held: 0 },
+    last_check: null,
+    ...over,
+  };
+}
+
+test("the last check stays on the card after its toast, with when it ran and what it found, apart from older mail", async () => {
+  const user = userEvent.setup({ advanceTimers: () => {} });
+  let kept: S["LastCheckView"] | null = null;
+  open({
+    "GET watch": () => [watched("a")],
+    "GET today/acquisition": () => acquisitionView({ last_check: kept }),
+    "POST today/arrived/check": () => {
+      kept = { at: at(TODAY, 11, 40), new: 0, changed: 0, removed: 0, older_found: 6, read: 1, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] };
+      return checked({ older_found: 6 });
+    },
+  });
+  const col = await column("Came in");
+  expect(col.querySelector("[data-last-check]")).toBeNull();
+  await user.click(await within(col).findByRole("button", { name: "Check now" }));
+  expect(await screen.findByText("Nothing new. 6 older messages found.")).toBeInTheDocument();
+  await waitFor(() => expect(col.querySelector("[data-last-check]")).not.toBeNull());
+  const line = col.querySelector("[data-last-check]") as HTMLElement;
+  expect(line).toHaveTextContent("Nothing new, 6 older messages found.");
+  expect(line).toHaveTextContent(/^Checked /);
+});
+
+test("found mail still waiting for the assistant is said to be still being read", async () => {
+  open({
+    "GET watch": () => [watched("a")],
+    "GET today/acquisition": () =>
+      acquisitionView({
+        new_mail: { waiting: 3, running: 0, held: 0 },
+        last_check: { at: at(TODAY, 11, 40), new: 3, changed: 0, removed: 0, older_found: 0, read: 1, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] },
+      }),
+  });
+  const col = await column("Came in");
+  expect(await within(col).findByText(/Found mail is still being read\./)).toBeInTheDocument();
+});
+
+test("while a check runs the card says it is checking and a second press does nothing", async () => {
+  let release: () => void = () => undefined;
+  const { calls } = open({
+    "GET watch": () => [watched("a")],
+    "POST today/arrived/check": () => new Promise((resolve) => (release = () => resolve(checked()))),
+  });
+  const col = await column("Came in");
+  const button = await within(col).findByRole("button", { name: "Check now" });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(await within(col).findByText("Checking your connections…")).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST today/arrived/check")).toHaveLength(1);
+  release();
+  await waitFor(() => expect(within(col).queryByText("Checking your connections…")).toBeNull());
+});
+
+test("an empty Came in names the source that can't be read or is stale, instead of saying no mail came in", async () => {
+  const none = { found: 0, done: 0, waiting: 0, running: 0, held: 0, failed: 0 };
+  open({
+    "GET today/arrived": () => ({ items: [], left_out: 0, set_aside: 0 }),
+    "GET watch": () => [watched("a")],
+    "GET today/acquisition": () =>
+      acquisitionView({
+        sources: [{ source: "a", label: "Source a", reading: "first_window", discovery: "finished", first_window: none, history: none, read_state: "stale", last_read_at: at(TODAY, 1, 0), phase: "complete", taken: 0, window: "none" }],
+      }),
+  });
+  const col = await column("Came in");
+  expect(await within(col).findByText(/^Source a hasn't been read since .*, so this list may be missing messages\.$/)).toBeInTheDocument();
+  expect(within(col).queryByText("No mail has come in lately.")).toBeNull();
 });
 
 test("Check now says when a source couldn't be read or was already being read", async () => {
@@ -612,7 +690,7 @@ test("Check now says which source couldn't be read and why, in place of only a c
   open({
     "GET watch": () => [watched("a"), watched("b")],
     "POST today/arrived/check": () =>
-      checked({ sources_failed: 1, problems: ["Source b can't be read: the service refused the sign-in. Sign in to it again, then it is read on its next turn."] }),
+      checked({ sources_failed: 1, problems: [{ kind: "failed", source: "Source b", why: "the service refused the sign-in. Sign in to it again, then it is read on its next turn." }] }),
   });
   await user.click(await within(await column("Came in")).findByRole("button", { name: "Check now" }));
   expect(

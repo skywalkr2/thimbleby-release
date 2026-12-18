@@ -2,6 +2,7 @@
 // the content area, which is the only thing that changes when the view does. Every view is a link in the address's fragment.
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { aimPending } from "./lib/aim";
 import { api, type S } from "./lib/api";
 import { useBuildLabel } from "./lib/build-label";
 import { useShortcuts } from "./lib/keys";
@@ -10,7 +11,13 @@ import { useLive } from "./lib/live";
 import { ReadyMark } from "./lib/ready";
 import { applyBrand } from "./lib/theme";
 import { showNewLines } from "./lib/queue-hold";
+import { backUndoes, useBackCloses } from "./lib/back-closes";
+import { usePaneEscape } from "./lib/pane-escape";
+import { moved, settle, trackPlace } from "./lib/origin-place";
+import { onRevealNote, preferControl, reveal, revealOrKeep } from "./lib/reveal";
+import { setSideChoice, stored } from "./lib/sides";
 import { useMediaQuery, useNarrow } from "./lib/media";
+import { GoAskHost } from "./components/HoldAction";
 import { RestartAnnouncer, RestartProvider, useRestart } from "./lib/restart";
 import { useRestartWhat } from "./lib/restart-for";
 import { useSignInReturn } from "./lib/sign-in-return";
@@ -19,7 +26,9 @@ import { EVENT_PAGE, canonical, fromHash, movedTo, parseView, recordView, settin
 import { screenOf, type Screen } from "./lib/walkthrough";
 import { useWords } from "./lib/wording";
 import { Addons } from "./components/Addons";
+import { Briefing } from "./components/Briefing";
 import { Ask } from "./components/Ask";
+import { CONVERSATION_KINDS } from "./components/RecordConversation";
 import { SEARCH_FIELD } from "./components/SearchBox";
 import { Feedback } from "./components/Feedback";
 import { AlphaNumbers } from "./components/AlphaNumbers";
@@ -27,6 +36,8 @@ import { ReportProblem } from "./components/ReportProblem";
 import { OpenReportProvider, type OpenReport } from "./lib/open-report";
 import { FollowUps } from "./components/FollowUps";
 import { HandIn } from "./components/HandIn";
+import { usePagePaste, type PastedThing } from "./lib/paste";
+import { onPasteIt, type PasteIt } from "./lib/paste-it";
 import { NotAvailable } from "./components/NotAvailable";
 import { MissedOneProvider } from "./components/MissedOne";
 import { Panel } from "./components/Panel";
@@ -91,7 +102,7 @@ export function App(props: { rc: S["RuntimeConfig"] }) {
   );
 }
 
-/** The style guide is for development and demo workspaces only. */
+/** The style guide is for development and workspaces of made-up data only. */
 const styleGuideShown = (rc: S["RuntimeConfig"]) => rc.demo || import.meta.env.DEV;
 
 /** The first visible element that matches, so a control that exists twice (a field and an icon) is found where it shows. */
@@ -120,6 +131,22 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const wide = useMediaQuery(ASK_PANE_QUERY);
   const sidebar = useSidebarMode();
   const [handIn, setHandIn] = useState(false);
+  // Paste it, from a part that couldn't be read: Hand in opens on the same project with a line naming the part.
+  const [pasteIt, setPasteIt] = useState<PasteIt | null>(null);
+  useEffect(
+    () =>
+      onPasteIt((request) => {
+        setPasteIt(request);
+        setHandIn(true);
+      }),
+    [],
+  );
+  // A paste outside any field: Hand in opens on it, with the words as a source and any files staged.
+  const [pagePaste, setPagePaste] = useState<PastedThing | null>(null);
+  usePagePaste((pasted) => {
+    setPagePaste(pasted);
+    setHandIn(true);
+  }, !handIn);
   const [help, setHelp] = useState(false);
   const [feedback, setFeedback] = useState(false);
   const [report, setReport] = useState(false);
@@ -127,7 +154,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const [alpha, setAlpha] = useState(false);
   const [reportWords, setReportWords] = useState<string | undefined>(undefined);
   // The Ask box, with the question it opens on when a screen suggests one.
-  const [ask, setAsk] = useState<{ question?: string; reveal?: string } | null>(null);
+  const [ask, setAsk] = useState<{ question?: string; reveal?: string; from?: S["RecordRef"] | null } | null>(null);
   const [view, setView] = useView();
   // The setup walkthrough opens at a screen when a line elsewhere sends the person to a step.
   const [guideAt, setGuideAt] = useState<{ screen: Screen; n: number } | null>(null);
@@ -163,10 +190,20 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     if (parseView(view).type !== "record") origin.current = view;
     setView(recordView(kind, id));
   };
+  // Where a record's page goes back to is the screen it was reached from, however it was reached (a link, a button, the menu); the
+  // place the person left there (its row, scroll and control) is kept for the way back.
+  const arrivedAt = useRef(view);
+  if (arrivedAt.current !== view) {
+    if (parseView(view).type === "record" && parseView(arrivedAt.current).type !== "record") origin.current = arrivedAt.current;
+    moved(arrivedAt.current, view);
+    arrivedAt.current = view;
+  }
   const shown = parseView(view);
+  // The record page showing is where an Ask started from the search field says it was opened from.
+  const askFrom: S["RecordRef"] | null = shown.type === "record" && CONVERSATION_KINDS.has(shown.kind) ? { kind: shown.kind, id: shown.id } : null;
   // The grid of what each account can do belongs to Settings, so Settings stays marked in the navigation.
   // A page of an event the calendar holds belongs to the screen it was opened from; the rules to look over belong to Knowledge.
-  const navView: View =
+  const navRaw: View =
     view === "settings/ai-compare" || (shown.type === "core" && shown.view === "settings")
       ? "settings"
       : shown.type === "record" && shown.kind === EVENT_PAGE
@@ -177,6 +214,8 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             shown.type === "record" && (shown.kind === "person" || shown.kind === "organization")
             ? "records/people"
             : view;
+  // The briefing is read from Today, so Today stays marked while it is open, and while a page opened from it is.
+  const navView: View = navRaw === "briefing" ? "today" : navRaw;
   const inWalkthrough = shown.type === "core" && shown.view === "setup";
   // A new workspace's first visit opens the walkthrough by itself, once: the server says whether it should (it has not
   // been closed or finished, and setup is not done). A person who arrives at another screen, or has already opened
@@ -206,12 +245,80 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
 
   // After going to another view (not on the first load), focus moves to the new view's heading.
   const first = useRef(true);
+  const viewNow = useRef(view);
+  viewNow.current = view;
+  // A reveal that could not open its target says why: a side that holds it is offered by name (never All), a closed one is said
+  // in words with nothing from it.
+  useEffect(
+    () =>
+      onRevealNote((note) => {
+        if (note.hidden) {
+          const { side, name } = note.hidden;
+          const named = name ?? side;
+          // What the person was on when the offer came: Back after taking it puts the side, the scroll and the cursor back.
+          const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+          const scroll = window.scrollY;
+          const openerKey = opener?.dataset.key;
+          const selectedLine = (opener?.closest<HTMLElement>("[data-line-key]") ?? document.querySelector<HTMLElement>("[data-line-key][data-selected]"))?.dataset.lineKey;
+          push({
+            message: t("reveal.hidden_on_side", { side: named }),
+            key: "reveal-hidden",
+            action: {
+              label: t("reveal.show_side", { side: named }),
+              run: () => {
+                const before = stored();
+                setSideChoice(side);
+                backUndoes(() => {
+                  setSideChoice(before);
+                  // The line that was selected comes back selected once its side is showing again.
+                  if (selectedLine) {
+                    // The control the person was on takes the cursor when the line is drawn again, however late that is.
+                    preferControl(openerKey ?? null);
+                    window.setTimeout(() => reveal("line", selectedLine), 0);
+                  }
+                  window.setTimeout(() => window.requestAnimationFrame(() => {
+                    window.scrollTo?.(0, scroll);
+                    // The control the person was on is drawn again with its line when the side returns: the same control of that line
+                    // takes the cursor, else the line.
+                    const row = selectedLine ? document.querySelector<HTMLElement>(`[data-line-key="${CSS.escape(selectedLine)}"]`) : null;
+                    const again = openerKey && row ? row.querySelector<HTMLElement>(`[data-key="${CSS.escape(openerKey)}"]`) : null;
+                    const back = opener?.isConnected ? opener : (again ?? row);
+                    // Only from nothing or from the line itself: a cursor the person has moved on is theirs.
+                    const at = document.activeElement;
+                    const free = !at || at === document.body || at.tagName === "MAIN" || at === row;
+                    if (free) back?.focus({ preventScroll: true });
+                  }), 60);
+                });
+                window.setTimeout(() => reveal(note.type, note.id), 0);
+              },
+            },
+          });
+        } else if (note.closed) push({ message: t(`reveal.closed.${note.closed}`), key: "reveal-closed", tone: "warn" });
+      }),
+    [push, t],
+  );
+  // What a place that could not be restored tells the person.
+  const say = useRef<(key: string) => void>(() => undefined);
+  say.current = (key) => push({ message: t(key) });
+  useEffect(() => trackPlace(() => viewNow.current), []);
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
+    // A link that names the exact place to go (an account row, a limit, a line) takes the cursor there itself.
+    if (aimPending()) return;
     window.scrollTo?.(0, 0);
+    // Coming back to where something was opened from: the side, the row, the scroll and the control used are put back; the
+    // heading takes the cursor only when the row is gone (and the person is told).
+    const focusHeading = () => {
+      const heading = document.querySelector<HTMLElement>("main h1");
+      if (!heading) return;
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    };
+    const stopRestoring = settle(focusHeading, () => say.current("place.row_gone"));
+    if (stopRestoring) return stopRestoring;
     // Settings and Handled for you put the cursor in their first field themselves; Connections and Add-ons, which sit in
     // Settings' frame, take it on their own heading (the frame's title is the same on every page of Settings).
     const now = parseView(view);
@@ -275,7 +382,15 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
       return <ConnectedEventPage key={shown.id} id={shown.id} onBack={() => setView(origin.current)} />;
     }
     if (shown.type === "record") {
-      return <RecordPage key={`${shown.kind}:${shown.id}`} kind={shown.kind} id={shown.id} onBack={() => setView(origin.current)} />;
+      return (
+        <RecordPage
+          key={`${shown.kind}:${shown.id}`}
+          kind={shown.kind}
+          id={shown.id}
+          onBack={() => setView(origin.current)}
+          backLabel={origin.current === "briefing" ? t("briefing.back_to_briefing") : undefined}
+        />
+      );
     }
     // A screen reached from Settings keeps the Settings side bar, so every other section is one choice away.
     const framed = (under: SettingsSection | undefined, body: ReactNode, subpage = false) => (
@@ -298,6 +413,19 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             onAddAccount={() => {
               setAddAccount(Date.now());
               setView(settingsView("ai"));
+            }}
+          />
+        );
+      case "briefing":
+        return (
+          <Briefing
+            onBack={() => setView("today")}
+            onOpenRecord={openRecord}
+            onOpenView={setView}
+            onOpenLine={(key) => {
+              // A proposal or a decision is dealt with on Today's own line: Today opens with that line open.
+              revealOrKeep("line", key);
+              setView("today");
             }}
           />
         );
@@ -382,13 +510,23 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   })();
 
   const askPane = ask !== null && wide && !narrow && !inWalkthrough;
+  // The browser's Back closes Ask, in the pane and in the dialog alike, and stays on the screen.
+  useBackCloses(ask !== null, () => {
+    setAsk(null);
+    restoreFocus(() => visible(`[${SEARCH_FIELD}], [data-ask-button]`));
+  });
+  // Escape from the screen beside the pane closes it too, and leaves the cursor on the screen.
+  usePaneEscape(askPane, "[data-ask-pane]", () => setAsk(null));
   const overlays = (
     <>
       <RestartAnnouncer what={what} />
+      <GoAskHost />
       {ask && !askPane && (
         <Ask
           initial={ask.question}
           reveal={ask.reveal}
+          from={ask.from}
+          onOpenRecord={openRecord}
           feedbackTo={rc.feedback_to}
           onClose={() => {
             setAsk(null);
@@ -455,7 +593,17 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           />
           <ReadyMark />
         </Suspense>
-        {handIn && <HandIn onClose={() => setHandIn(false)} />}
+        {handIn && (
+          <HandIn
+            preset={pasteIt}
+            paste={pagePaste}
+            onClose={() => {
+              setHandIn(false);
+              setPasteIt(null);
+              setPagePaste(null);
+            }}
+          />
+        )}
         {overlays}
       </>
     );
@@ -483,11 +631,13 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         <Header
           rc={rc}
           live={live}
+          screen={view}
           narrow={narrow}
           shortcuts={keys}
           onHandIn={() => setHandIn(true)}
           onOpenRecord={openRecord}
-          onAsk={(question) => setAsk(question ? { question } : {})}
+          onAsk={(question, from) => setAsk({ ...(question ? { question } : {}), ...(from ? { from } : {}) })}
+          askFrom={askFrom}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
           onReport={openReport}
@@ -520,7 +670,17 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             </div>
           )}
           <BannerFallback />
-          {handIn && <HandIn onClose={() => setHandIn(false)} />}
+          {handIn && (
+          <HandIn
+            preset={pasteIt}
+            paste={pagePaste}
+            onClose={() => {
+              setHandIn(false);
+              setPasteIt(null);
+              setPagePaste(null);
+            }}
+          />
+        )}
           <ScreenBoundary key={toHash(view)}>
             <Suspense fallback={<Skeleton shape="form" rows={3} />}>
               {body}
@@ -534,6 +694,8 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             pane
             initial={ask?.question}
             reveal={ask?.reveal}
+            from={ask?.from}
+            onOpenRecord={openRecord}
             feedbackTo={rc.feedback_to}
             onClose={() => {
               setAsk(null);

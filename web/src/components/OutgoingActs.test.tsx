@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { Act } from "../lib/acts";
 import { actFixture, actsAnswer, recipient } from "../lib/acts-fixtures";
-import { besidePane, fakeApi, renderApp, type Routes } from "../test-utils";
+import { besidePane, fakeApi, Refuse, renderApp, type Routes } from "../test-utils";
 import { FollowUps } from "./FollowUps";
 
 
@@ -14,6 +14,12 @@ import { FollowUps } from "./FollowUps";
 // toast after a send and Take back in the menu of what went out, each saying whether it worked.
 
 afterEach(() => vi.unstubAllGlobals());
+
+/** The exact-send check the review asks for before Approve and send or Copy: every recipient and address read. */
+const tickReview = async () => {
+  const box = await screen.findByRole("checkbox", { name: "I checked every recipient and address" });
+  if (!(box as HTMLInputElement).checked) await userEvent.click(box);
+};
 
 function show(acts: Act[], extra: Routes = {}, options: { unnamed?: boolean } = {}) {
   besidePane();
@@ -121,6 +127,7 @@ describe("the detail", () => {
     const note = within(pane).getByText(warning);
     expect(note.closest('[role="alert"]')).toBeNull();
     const send = within(pane).getByRole("button", { name: "Approve and send" });
+    await tickReview();
     expect(send).toBeEnabled();
     // The warning comes before the send button on the draft.
     expect(note.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -134,7 +141,12 @@ describe("the detail", () => {
   test("Copy on a mailbox act puts what it does and the messages on the clipboard, since it has no words", async () => {
     const user = userEvent.setup();
     const copied = mailbox("archive", 2, { channel: "copy", channel_label: "Copy", copied_because: "acting_off" });
-    show([copied], { "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }) });
+    show([copied], {
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      // Copy reads the yes back as it stands now before it copies.
+      "GET acts/XACT-1": () => ({ ...copied, status: "approved" }),
+    });
+    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     await waitFor(async () => expect(await navigator.clipboard.readText()).toContain("Archive 2 messages"));
     const text = await navigator.clipboard.readText();
@@ -145,25 +157,44 @@ describe("the detail", () => {
   test("the confirm for a change to the mail says what it does and that it can be taken back", async () => {
     const user = userEvent.setup();
     show([mailbox("archive", 3)]);
-    await user.click(await screen.findByRole("button", { name: "Approve and send" }));
+    await tickReview();
+    await user.click(await screen.findByRole("button", { name: "Approve the mail change" }));
     const dialog = await screen.findByRole("dialog", { name: "Go ahead with this now: Archive 3 messages?" });
+    expect(within(dialog).getByRole("button", { name: "Change my mail" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Send" })).toBeNull();
     expect(within(dialog).getByText(/You can take it back afterward, where your mail service allows/)).toBeInTheDocument();
   });
 
   test("the confirm for an answer says what it does, and a send still says it can't be taken back", async () => {
     const user = userEvent.setup();
     show([answer("accepted")]);
-    await user.click(await screen.findByRole("button", { name: "Approve and send" }));
+    await tickReview();
+    await user.click(await screen.findByRole("button", { name: "Approve and send the answer" }));
     const dialog = await screen.findByRole("dialog", { name: "Go ahead with this now: Answer to Planning session: accept?" });
+    expect(within(dialog).getByRole("button", { name: "Send the answer" })).toBeInTheDocument();
     expect(within(dialog).getByText(/can't be taken back/)).toBeInTheDocument();
+  });
+});
+
+describe("the words of a yes say what it does", () => {
+  test("a file is written and a calendar entry changes the calendar, and the yes says so", async () => {
+    const user = userEvent.setup();
+    show([actFixture({ kind: "file", folder: "Reports", parts: { body: "Totals" }, recipients: [] })]);
+    await tickReview();
+    await user.click(await screen.findByRole("button", { name: "Approve and write the file" }));
+    const dialog = await screen.findByRole("dialog", { name: "Write this file for Reports now?" });
+    expect(within(dialog).getByRole("button", { name: "Write the file" })).toBeInTheDocument();
   });
 });
 
 describe("after a send", () => {
   const sentResult = { id: "XACT-1", status: "sent", reason: null, changeset: null };
-  const send = async (user: ReturnType<typeof userEvent.setup>) => {
-    await user.click(await screen.findByRole("button", { name: "Approve and send" }));
-    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+  // What a yes on each kind of act says it does: a change to the mail is not a send, and an answer is told to the organizer.
+  const words = { mailbox: ["Approve the mail change", "Change my mail"], answer: ["Approve and send the answer", "Send the answer"] } as const;
+  const send = async (user: ReturnType<typeof userEvent.setup>, kind: keyof typeof words = "mailbox") => {
+    await tickReview();
+    await user.click(await screen.findByRole("button", { name: words[kind][0] }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: words[kind][1] }));
   };
 
   test("the toast offers Undo while the act can be taken back, and Undo takes it back and says so", async () => {
@@ -188,7 +219,7 @@ describe("after a send", () => {
       "POST acts/XACT-1/send": () => sentResult,
       "GET acts/XACT-1": () => answer("accepted", { status: "sent", undoable: false }),
     });
-    await send(user);
+    await send(user, "answer");
     expect(await screen.findByText("Sent the answer to Planning session.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
@@ -259,5 +290,61 @@ describe("what went out", () => {
     show([actFixture()]);
     await screen.findByRole("list", { name: "Waiting to go out" });
     expect(screen.queryByRole("heading", { name: "Went out" })).toBeNull();
+  });
+});
+
+// An approved act the person copies to send themselves, with its panel left open: Copy reads the yes back as it stands now
+// before anything reaches the clipboard (S-0956).
+describe("Copy on an approved act with the panel left open", () => {
+  const approved = actFixture({ status: "approved", channel: "copy", channel_label: "Copy" });
+  const open = () => {
+    let now: Act = approved;
+    let failing = false;
+    const calls = show([approved], {
+      "GET acts": (_b, q) => actsAnswer([now], q),
+      "GET acts/XACT-1": () => (failing ? new Refuse(503, "unavailable") : now),
+    });
+    return {
+      calls,
+      // The address changes elsewhere: the server's next read finds the yes no longer covers it, and the act stale.
+      moveAddress: () => (now = { ...approved, status: "stale", fingerprint: "fp-2", why: ["target"], recipients: [recipient({ address: "ana.new@example.com" })] }),
+      fail: () => (failing = true),
+    };
+  };
+  const posts = (calls: { route: string }[]) => calls.filter((c) => c.route.startsWith("POST"));
+
+  test("an address changed elsewhere copies nothing: the panel shows the new address and asks for a fresh check, and nothing is recorded", async () => {
+    const user = userEvent.setup();
+    const act = open();
+    const copy = await screen.findByRole("button", { name: "Copy" });
+    expect(screen.getByText("ana@example.com", { exact: false })).toBeInTheDocument();
+    act.moveAddress();
+    await user.click(copy);
+    expect(await screen.findByText(/Nothing was copied: .* changed after you approved it/)).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe("");
+    // The panel, never reloaded or reopened, now shows the new address and asks for a look and a fresh check.
+    expect(await screen.findByText("ana.new@example.com", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(/changed after you approved it: who it goes to\. Look at it again/)).toBeInTheDocument();
+    expect(posts(act.calls)).toEqual([]);
+  });
+
+  test("a fresh read that fails copies nothing and records nothing", async () => {
+    const user = userEvent.setup();
+    const act = open();
+    const copy = await screen.findByRole("button", { name: "Copy" });
+    act.fail();
+    await user.click(copy);
+    await waitFor(() => expect(act.calls.some((c) => c.route === "GET acts/XACT-1")).toBe(true));
+    expect(await navigator.clipboard.readText()).toBe("");
+    expect(posts(act.calls)).toEqual([]);
+  });
+
+  test("when the yes still covers the act, Copy reads it again and copies exactly the words on screen", async () => {
+    const user = userEvent.setup();
+    const act = open();
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("The proofs\n\nThe proofs ship on Monday.\n\nThanks."));
+    expect(act.calls.some((c) => c.route === "GET acts/XACT-1")).toBe(true);
+    expect(posts(act.calls)).toEqual([]);
   });
 });

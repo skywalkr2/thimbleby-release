@@ -10,12 +10,14 @@ Plugin Today lines and stage lines are added by the screen into their groups.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from engine import (
+    action_reads,
     answer_hold,
     areas,
     attention_learning,
@@ -23,6 +25,7 @@ from engine import (
     dated_facts,
     day_capacity,
     day_clashes,
+    draft_offer,
     endings,
     held_ask,
     invitation_lines,
@@ -31,7 +34,9 @@ from engine import (
     new_terms,
     patterns,
     people_memory,
+    person_facts,
     promises,
+    provenance,
     release_hours,
     reminder_lines,
     reply_lines,
@@ -39,15 +44,18 @@ from engine import (
     rule_contradiction,
     running,
     sent_version,
+    side_needed,
     sides,
     since_yesterday,
     source_intake,
+    stalled_work,
     suggestions,
     watch,
     week_plan,
 )
+from engine.ai.pricing import is_flat
 from engine.ai.spending import ACCOUNT_CHECK
-from engine.blocked import overdue_day
+from engine.blocked import holds_up, overdue_day
 from engine.followups import ROUTING, sections
 from engine.language_words import language_words
 from engine.local_day import day_text
@@ -56,7 +64,7 @@ from engine.origin import from_outside
 from engine.owners import suggest_owner
 from engine.plugin_api import TODAY_GROUPS
 from engine.scope import stance_of
-from engine.storage.store import ByIdData
+from engine.storage.store import ByIdData, id_number
 from engine.titles import Title, head_of, subject_of, title_for
 from engine.today import zone
 
@@ -132,12 +140,32 @@ class Line:
     the person last looked), people_offers (people the assistant offered to add after a look at who the person deals
     with: `count` of them; the person adds or leaves out each one; not shown while the person is still before the People
     screen in an open walkthrough), catch_up (what the assistant learned from corrections made before it could: `count`
-    waiting and `left_out`, how many kinds of correction were too many for one list), extractor (a kind of file that
+    waiting and `left_out`, how many kinds of correction were too many for one list), slow_work (the app gave up on the
+    helper programs it builds the assistant's packets in, so background work runs in the app itself, more slowly: `text`
+    says why in plain words, `since` when), extractor (a kind of file that
     isn't being read: `file_kind` is the kind, and `text` why), source_unread (a source that has failed for longer than
     its usual gap, or whose own data is older than its normal refresh (`problem_kind` "old_data", `days_old` how
     many days old): `source` is its id, `subject` its label, `problem_kind` the kind of failure, `text` what went wrong
     and what to do, and `waiting_since` when it was last read, or first tried when it never was; for old data, when
-    the data was made), older_read (a read
+    the data was made; `problem_kind` "quiet" for a source that expects change and got none), source_older_copy (a
+    source serving a copy older than one it served before, so nothing is compared: `source`, `subject`, `at` when the
+    copy was made, `waiting_since` when the newer one was last read; the button is "Use this copy from now on"),
+    person_side (someone on two or more sides whose role, organization, team or stance has no word on which side it
+    holds for: `person`, `subject` their name, `choices` the ids of the sides they are on with their names in `names`,
+    in the same order, and "every side" as a further answer the screen words; until it is answered those values apply
+    to no side's work),
+    draft_offer (a draft the assistant offered for a to-do made from outside text: the to-do's id in `actions`, whom it
+    would be to in `person`, what it is about in `text`, the input's words in `quote` and the input in
+    `evidence_source`, and `offer_seen`, the version of the offer, which Create draft carries back (POST
+    /api/actions/{id}/create-draft; Not now is POST /api/actions/{id}/decline-draft). `state` is offered (the person
+    decides), drafting (the person said yes and the draft is being written) or drafted (the pending message is
+    `offer_act`, and the line goes when it is approved, withdrawn or undone)),
+    side_needed (outward work the person asked for in a note on no side: `request` is the note's request, `text` what
+    was asked, one line, and `choices` the ids of the person's sides to pick from with their own names in `names`, in
+    the same order; the pick drafts it on that side, and leaving it ends the line with nothing drafted),
+    source_gone (a folder read that lacked every file the folder held, or nearly all, and was held instead of taken as
+    removals: `source`, `subject`, `count` files, `waiting_since`; the answers are "They were removed" and "Wait for
+    them to come back"), older_read (a read
     of a source's older mail that stopped after its tries and waits for the person: `source` is its id, `subject` its
     label, `count` the items taken in so far, `problem_kind` why it stopped and `waiting_since` when; the line's
     button carries it on from where it stopped), promise (one open
@@ -217,8 +245,10 @@ class Line:
     pack_tier (a tier an add-on declared for its own work, `tier` its id and `subject` its label, that the person hasn't
     mapped to an account: its work runs on the core tier named in `text` until they do, `count` kinds of work),
     backup (no backup that works: `state` is unset for none set up,
-    folder_missing for a folder that isn't there (`subject` its name, `since` when the copy kept on this computer was
-    made), never for none yet, failed for a try that failed and none before it, overdue for a last one older than
+    key_pending for a key made at setup that waits to be saved (nothing is copied until then), folder_missing for a
+    folder that isn't there (`subject` its name, `since` when the copy kept on this computer was made), unlocked for
+    copies going to a folder with no key (asked once: it goes when a key is set or the person says Not now; `subject`
+    the folder), never for none yet, failed for a try that failed and none before it, overdue for a last one older than
     `storage.backups.every_hours` twice over, whose age in hours is `age_hours`).
     `count` is how many things the line covers; `text` the decision, question or held item in one line; `subject` the
     one thing's own words when a review or overdue line covers exactly one (the screen titles it by them) and `did` what
@@ -236,8 +266,16 @@ class Line:
     person: str | None = None
     project: str | None = None
     due: str | None = None
+    #: For a question or decision: when it is needed by (a day, or a day with a time, as the source said it), and the
+    #: open work that waits on it (`blocks`: its action id and words), which the row names.
+    needed_by: str | None = None
+    blocks: list[dict[str, str]] = field(default_factory=list)
+    #: Whether the line ranks ahead of an undated At-risk line (one with no time and the risk group's first place):
+    #: the screen draws the rows it adds of that kind, such as accounts not being read, right after the lines marked so.
+    ahead_of_undated_risk: bool = False
     waiting_days: int | None = None
     waiting: str | None = None
+    subscription: bool = False
     subject: str | None = None
     request: str | None = None
     changeset: str | None = None
@@ -249,6 +287,10 @@ class Line:
     did: dict[str, str] | None = None
     #: For a `batch_item` that is a draft: the drafted text, so the review shows what it asks to be approved.
     draft: str | None = None
+    #: For a `batch_item`: the exact words of the input the op rests on, and the input they are in, so the review can
+    #: open the evidence in place.
+    quote: str | None = None
+    evidence_source: str | None = None
     deciding: list[str] = field(default_factory=list)
     #: For a batch to look over (`review`, `intake_review`): what needs a look, one `batch_item` line for each (its
     #: `what` is action, question or draft; a `held` line for what waits for the person's yes), and the changesets
@@ -267,6 +309,10 @@ class Line:
     #: For a line of messages to send: the day the oldest of them became ready to send, where the workspace is.
     ready_since: str | None = None
     state: str | None = None
+    #: For a draft_offer: the version of the offer the person is shown (their Create draft carries it back), and the
+    #: pending message once the draft exists.
+    offer_seen: str | None = None
+    offer_act: str | None = None
     rules: list[str] = field(default_factory=list)
     stable_size: int | None = None
     stable_budget: int | None = None
@@ -278,6 +324,9 @@ class Line:
     suggestion: dict[str, Any] | None = None
     held: dict[str, Any] | None = None
     after_move: dict[str, Any] | None = None
+    #: For a review line that redoes work the person sent back: the keys of the lines of the attempts it replaces, so a
+    #: screen that had one open follows it to this one.
+    replaces: list[str] = field(default_factory=list)
     tier: str | None = None
     model: str | None = None
     check_failed: bool | None = None
@@ -320,7 +369,6 @@ class Line:
     due_items: list[dict[str, Any]] = field(default_factory=list)
     replies: int = 0
     age_hours: float | None = None
-    seconds: float | None = None
     event: str | None = None
     open_items: int | None = None
     #: For a capacity line, the free minutes left today (`minutes`) and the effort due today (`needed_minutes`); for a
@@ -350,6 +398,9 @@ class Line:
     #: Every side the line is on, for one about entries on more than one (a clash between two calendars that serve
     #: different sides): the side filter shows it under each. Empty for a line on one side or none.
     sides: list[str] = field(default_factory=list)
+    #: For a clash line, the key of every clash in its run (`key` is its first), so a briefing built for one side, which
+    #: names a clash by its own key, finds the line that holds it.
+    holds: list[str] = field(default_factory=list)
     #: For a travel clash line, the travel time asked for between the two places (`travel_minutes`) and where each
     #: meeting is (`place`, `other_place`).
     travel_minutes: int | None = None
@@ -625,30 +676,206 @@ def _cost_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
     return lines
 
 
+#: The side choice for work on no side.
+UNASSIGNED_SIDE = "unassigned"
+#: The one-time line that asks to lock backups already going to a folder with no key (a put-off is kept under this key).
+LOCK_BACKUPS_KEY = "backup_lock"
+
+
+def _in_side(view: Any, cfg: Any, side: str | None) -> Any:
+    """A test for the work a view of `side` may name, rank by or show the time of. In a named-side view only work
+    on that side counts: a record whose side is not established is out, and so is anything on another side. The
+    unassigned view keeps only work on no side. With no side, or in a workspace with one side, everything counts."""
+    if side is None or not provenance.has_sides(view, cfg):
+        return lambda record: True
+    wanted = frozenset() if side == UNASSIGNED_SIDE else frozenset({side})
+
+    def keep(record: Any) -> bool:
+        theirs = provenance.sides_of_item(view, cfg, record.kind, record.id)
+        return not theirs if not wanted else bool(theirs) and theirs <= wanted
+
+    return keep
+
+
 def queue_split(
-    ws: Any, store: Any, cfg: Any, now: datetime, handover: tuple[str, str] | None = None, stuck: str | None = None
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    now: datetime,
+    handover: tuple[str, str] | None = None,
+    stuck: str | None = None,
+    side: str | None = None,
 ) -> suggestions.Split:
     """The queue's lines split by the attention rules (design 6.32): what shows on Today now, and the suggestions saved
     for the brief."""
-    return suggestions.split(cfg, store.read(), _everything(ws, store, cfg, now, handover, stuck), now)
+    with store.read_scope():  # a caller outside a request (the worker) shares one memo too, as a request's reads do
+        return suggestions.split(cfg, store.read(), _everything(ws, store, cfg, now, handover, stuck, side=side), now)
+
+
+def routine_queue(ws: Any, store: Any, cfg: Any, now: datetime, side: str | None = None) -> list[Line]:
+    """The batches of the assistant's work that need no decision, which Handled lists in place of Today: oldest ones
+    folded into one line as on Today, in rank order. `side` is as for `queue`."""
+    return _everything(ws, store, cfg, now, side=side, routine=True)
 
 
 def queue(
-    ws: Any, store: Any, cfg: Any, now: datetime, handover: tuple[str, str] | None = None, stuck: str | None = None
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    now: datetime,
+    handover: tuple[str, str] | None = None,
+    stuck: str | None = None,
+    side: str | None = None,
 ) -> list[Line]:
     """Every line that needs the person now, in rank order, with the suggestions the attention rules hold back left out.
     `handover`: what stops the synced folder from being used, as the worker reports it (state and the other computer's
     name), which is a line of its own. `stuck`: when background work that stopped checking in last did,
-    as the worker reports it, which is a line of its own."""
-    return queue_split(ws, store, cfg, now, handover, stuck).shown
+    as the worker reports it, which is a line of its own. `side`: a side being viewed (`UNASSIGNED_SIDE` for
+    work on no side), or None for every side; in a named-side view a row's reason, time and rank come only from that
+    side's work."""
+    return queue_split(ws, store, cfg, now, handover, stuck, side).shown
 
 
 def held_for_hours(ws: Any, store: Any, cfg: Any, now: datetime) -> tuple[int, datetime | None]:
     """How many lines are held until the person's working hours, and when the first of them arrives; none and no time
     when holding is off or nothing waits (`steward.hold_outside_hours`)."""
     held: list[datetime] = []
-    _everything(ws, store, cfg, now, held_out=held)
+    _everything(ws, store, cfg, now, held_out=held, held_only=True)
     return len(held), min(held, default=None)
+
+
+def _holds_held(change: dict[str, Any]) -> bool:
+    """Whether a change has a step that waits for the person's yes."""
+    return any(o.get("status") == "held" for o in change.get("ops") or [])
+
+
+class _Requests:
+    """The requests in play (`Tx.requests_in_play`) that the queue reads: those that await something, and the finished
+    ones whose change holds a step for the person. Any other request in play is read by id when asked for, so what the
+    queue reads doesn't grow with the finished work."""
+
+    def __init__(self, reader: Any, held_changes: list[Any], leaving_looked_over: bool = False) -> None:
+        self._reader = reader
+        found = {r.id: r for r in reader.requests_awaiting(leaving_looked_over)}
+        for request in reader.requests_of_changesets(c.id for c in held_changes):
+            found.setdefault(request.id, request)
+        self._found = dict(sorted(found.items(), key=lambda kv: (id_number(kv[0]) or 0, kv[0])))
+        self._asked_for: dict[str, Any] = {}
+        self._pm: set[str] | None = None
+
+    def values(self) -> Any:
+        return self._found.values()
+
+    def get(self, request_id: str, default: Any = None) -> Any:
+        if request_id in self._found:
+            return self._found[request_id]
+        if request_id not in self._asked_for:
+            self._asked_for[request_id] = self._reader.request_in_play(request_id) if request_id else None
+        found = self._asked_for[request_id]
+        return default if found is None else found
+
+    def pm_sources(self) -> set[str]:
+        """The sources of the requests in play that the person's own notes made (read the first time it is asked)."""
+        if self._pm is None:
+            self._pm = self._reader.request_sources_of_origin("pm")
+        return self._pm
+
+
+class _ByChange:
+    """The request in play that names a change, by the change's id (the latest when several do)."""
+
+    def __init__(self, reader: Any, requests: _Requests) -> None:
+        self._reader = reader
+        self._requests = requests
+        self._found: dict[str, Any] = {}
+        ids = sorted({r.data["changeset"] for r in requests.values() if r.data.get("changeset")})
+        self._known = ids
+        self._fill(ids)
+
+    def _fill(self, ids: list[str]) -> None:
+        for request in self._reader.requests_of_changesets(ids):
+            if request.data.get("changeset"):
+                self._found[request.data["changeset"]] = self._requests.get(request.id) or request
+        for each in ids:
+            self._found.setdefault(each, None)
+
+    def known(self) -> list[str]:
+        """The changes named by the requests that were read whole."""
+        return self._known
+
+    def get(self, change_id: str, default: Any = None) -> Any:
+        if change_id not in self._found:
+            self._fill([change_id] if change_id else [])
+            self._found.setdefault(change_id, None)
+        found = self._found[change_id]
+        return default if found is None else found
+
+
+class _Changesets:
+    """The given changes by id, read whole once, with any other read by id when asked for. It lists only the ones it
+    was given (what the loops over changes act on), and answers `get` for any change that exists."""
+
+    def __init__(self, reader: Any, ids: Iterable[str]) -> None:
+        self._reader = reader
+        self._known = {c.id: c.data for c in reader.shared_among("changeset", ids)}
+
+    def get(self, change_id: str, default: Any = None) -> Any:
+        if change_id in self._known:
+            return self._known[change_id]
+        found = self._reader.get("changeset", change_id) if change_id else None
+        return found.data if found is not None else default
+
+    def items(self) -> Any:
+        return self._known.items()
+
+
+class _Asked:
+    """What a change's steps are already asked on a line of their own: step index to that line's key. Worked out for a
+    change when it is asked for, from the lines, the side a step waits for and the questions its steps put."""
+
+    def __init__(self, base: dict[str, dict[int, str]], changesets: _Changesets, on_a_line: dict[str, str]) -> None:
+        self._base = base
+        self._changesets = changesets
+        self._on_a_line = on_a_line
+        self._done: dict[str, dict[int, str]] = {}
+
+    def get(self, change_id: str | None, default: Any = None) -> Any:
+        if not change_id:
+            return default
+        if change_id not in self._done:
+            asked = dict(self._base.get(change_id, {}))
+            cs = self._changesets.get(change_id)
+            outcomes = (cs or {}).get("ops", [])
+            # A step held for the side a run on no side was for is asked on that one line, so its change doesn't count
+            # it again.
+            for outcome in outcomes:
+                if side_needed.is_waiting(outcome):
+                    asked.setdefault(outcome["index"], f"side_needed:{(cs or {}).get('request')}")
+            for outcome in outcomes:
+                if outcome.get("status") != "applied" or (outcome.get("op") or {}).get("op") != "question.add":
+                    continue
+                key = next(
+                    (self._on_a_line[r["id"]] for r in outcome.get("records") or [] if r.get("id") in self._on_a_line),
+                    None,
+                )
+                if key is not None:
+                    asked[outcome["index"]] = key
+            self._done[change_id] = asked
+        return self._done[change_id] or default
+
+
+def held_by_side(ws: Any, store: Any, cfg: Any, now: datetime) -> list[tuple[str | None, int, datetime]]:
+    """The lines held until their side's hours, grouped by side (None for a line on no side): the side's id, how many
+    wait and when the first of them arrives, in the order the sides are listed."""
+    held: list[datetime] = []
+    on: list[str | None] = []
+    _everything(ws, store, cfg, now, held_out=held, held_sides=on, held_only=True)
+    order = sides.side_ids(store.read(), cfg)
+    found: dict[str | None, list[datetime]] = {}
+    for at, side in zip(held, on, strict=True):
+        found.setdefault(side, []).append(at)
+    ranked = sorted(found, key=lambda s: order.index(s) if s in order else len(order))
+    return [(s, len(found[s]), min(found[s])) for s in ranked]
 
 
 def _paused_level(store: Any, waiting: list[Any]) -> str:
@@ -672,14 +899,42 @@ def _everything(
     handover: tuple[str, str] | None = None,
     stuck: str | None = None,
     held_out: list[datetime] | None = None,
+    side: str | None = None,
+    held_sides: list[str | None] | None = None,
+    routine: bool = False,
+    held_only: bool = False,
 ) -> list[Line]:
     """Every line, in rank order, before the attention rules. `held_out` collects the arrival time of each line held for
-    working hours."""
+    working hours. `side` is the side being viewed, or None for every side. The batches that need no decision
+    (`review_batches.routine`) are not lines of Today: they are left out, and with `routine` they are the only lines
+    returned (Handled's), folded the same way. `held_only` is for the readers that want only what is held (`held_out`):
+    the parts that only make lines of kinds that are never held are left out, and no lines come back."""
+    if held_only and not cfg.steward.hold_outside_hours:
+        return []  # nothing is held while holding is off
+    with store.read_scope():
+        return _lines_of_everything(
+            ws, store, cfg, now, handover, stuck, held_out, side, held_sides, routine, held_only
+        )
+
+
+def _lines_of_everything(
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    now: datetime,
+    handover: tuple[str, str] | None,
+    stuck: str | None,
+    held_out: list[datetime] | None,
+    side: str | None,
+    held_sides: list[str | None] | None,
+    routine: bool,
+    held_only: bool = False,
+) -> list[Line]:
     today = now.astimezone(zone(cfg)).date()
     people = People(store, cfg)
     reader = store.read()
+    in_scope = _in_side(reader, cfg, side)
     sources = ByIdData(reader, "source")
-    changesets = {c.id: c.data for c in reader.shared_list("changeset")}
     skip = list(language_words(cfg.language, "title_skip"))
 
     titled: dict[tuple[int, int | None], Title] = {}
@@ -731,6 +986,9 @@ def _everything(
                 choice=any(p.get("check") == endings.CHOICE_CHECK for p in outcome.get("problems") or []),
                 cfg=cfg,
                 contradiction=rule_contradiction.is_held_for(outcome),
+                organization=outcome.get("asks"),
+                reason=outcome.get("reason"),
+                request=req.id,
             ),
             untrusted=cs.get("trust") == "untrusted",
             since=str(req.data.get("created_at") or ""),
@@ -751,6 +1009,7 @@ def _everything(
             draft = (
                 (outcome.get("op") or {}).get("text") if (outcome.get("op") or {}).get("op") == "text.draft" else None
             )
+            quote = ((outcome.get("op") or {}).get("evidence") or {}).get("quote")
             found.append(
                 Line(
                     key=f"item:{cs_id}:{outcome['index']}",
@@ -762,6 +1021,8 @@ def _everything(
                     person=(owners[0].get("person") if owners else None),
                     project=(todo.data.get("project") if todo is not None else None),
                     draft=str(draft) if draft else None,
+                    quote=quote or None,
+                    evidence_source=(str(req.data["source"]) if quote and req.data.get("source") else None),
                     request=req.id,
                     changeset=cs_id,
                     op=outcome["index"],
@@ -795,8 +1056,9 @@ def _everything(
     # A source failing for longer than its usual gap is one line of its own, which stands in for the question the
     # watcher files about the same source.
     unread: dict[str, Any] = {}
+    runs_of = watch.failing_runs(store.read())  # one read for every failing source, not one each
     for watched_source in cfg.watch.sources:
-        found = watch.unread(store, cfg, watched_source, now)
+        found = watch.unread(store, cfg, watched_source, now, runs_of=runs_of)
         if found is None:
             # A source whose own data is older than its normal refresh is never a clean "nothing new".
             old = watch.old_data(store, cfg, watched_source, now)
@@ -809,18 +1071,42 @@ def _everything(
                     problem=sides_word(cfg, "read.old_data.hint"),
                     days=old.days,
                 )
+        if found is None and (quiet := watch.expected_change_missing(store, cfg, watched_source, now)) is not None:
+            # A folder that was told to expect change, and got none, is never a clean "nothing new"; whether it is
+            # still syncing can't be seen from here, and the line says so.
+            from engine.sides import word as sides_word
+
+            found = watch.Unread(since=quiet, kind="quiet", problem=sides_word(cfg, "read.quiet.hint"))
         if found is not None:
             unread[watched_source.id] = found
-    requests = {r.id: r for r in reader.requests_in_play()}
+    held_changes = [c for c in reader.shared_mentioning("changeset", '"held"') if _holds_held(c.data)]
+    # Today's own lines leave out a batch that is only to be looked over (it is Handled's): its request is not read.
+    requests = _Requests(reader, held_changes, leaving_looked_over=not routine)
     # What a newly added source's intake found has one line for the whole source, not one for each item, until the
     # person opens the list.
     on = {s.id for s in cfg.watch.sources}
-    intake_unseen = {source: found for source, found in source_intake.unseen(reader).items() if source in on}
+    intake_unseen = source_intake.unseen(reader, on)
     hidden = {r.id for found in intake_unseen.values() for r in found}
-    by_changeset: dict[str, Any] = {}
-    for req in requests.values():
-        if req.data.get("changeset"):
-            by_changeset[req.data["changeset"]] = req
+    by_changeset = _ByChange(reader, requests)
+    # Only the changes of requests that await something, and those holding a held step, are read whole; any other one
+    # asked for by id is read on its own.
+    changesets = _Changesets(reader, [*by_changeset.known(), *(c.id for c in held_changes)])
+
+    # What waits on a question: the open work held on it (`holds_up`, the one reading the chase and the lists share),
+    # with the day that work is due.
+    waiting_on: dict[str, list[dict[str, str]]] = {}
+    for blocked_id, held_ids in holds_up(reader, people).items():
+        for held_id in held_ids:
+            held_action = reader.get("action", held_id)
+            if not in_scope(held_action):
+                continue
+            waiting_on.setdefault(blocked_id, []).append(
+                {
+                    "action": held_id,
+                    "text": held_action.data.get("text") or "",
+                    **({"due": str(held_action.data["due"])} if held_action.data.get("due") else {}),
+                }
+            )
 
     # Decide: questions to the person (decisions, questions, who-is and owner questions).
     for q in reader.list("question"):
@@ -833,6 +1119,8 @@ def _everything(
         about = resolves.get("kind")
         line = Line(key=f"question:{q.id}", group="decide", kind="question", text=d["title"], question=q.id)
         line.project = (d.get("projects") or [None])[0]
+        line.needed_by = d.get("needed_by") or None
+        line.blocks = waiting_on.get(q.id, [])
         line.since = _created(reader, "question", q.id)
         if about == "held-op":
             cs_id = resolves.get("changeset")
@@ -909,7 +1197,12 @@ def _everything(
                 )
             )
         for outcome in cs.get("ops", []):
-            if outcome.get("status") != "held" or outcome.get("question") or outcome["index"] in folded:
+            if (
+                outcome.get("status") != "held"
+                or outcome.get("question")
+                or outcome["index"] in folded
+                or side_needed.is_waiting(outcome)  # asked once, on the line that asks for the side
+            ):
                 continue
             lines.append(held_line(req, cs_id, cs, outcome))
     from engine import catch_up
@@ -951,6 +1244,8 @@ def _everything(
             catch_up_go.append(req)
             continue
         if source_intake.waits_on_go(d):
+            if d.get("awaits_reach"):
+                continue  # older mail waits for the answer to how far back, asked on setup's mail step and in settings
             intake_go.setdefault(d["intake"], []).append(req)
             continue
         if d["state"] == "failed":
@@ -975,6 +1270,13 @@ def _everything(
             cause_kind = (d.get("cause") or {}).get("kind")
             same_cause.setdefault((kind, group, cause_kind, d.get("waiting")), []).append(stopped)
     lines.extend(_one_line_per_cause(same_cause))
+
+    from engine import helper_health
+
+    if (given_up := helper_health.stopped(ws)) is not None:
+        # Background work that fell back to running in the app is never a silent stop: it runs, but slower, and the
+        # restart that may fix it is the person's.
+        lines.append(Line(key="slow_work", group="risk", kind="slow_work", text=given_up[0], since=given_up[1]))
 
     from engine.extract import health
 
@@ -1023,6 +1325,94 @@ def _everything(
         )
 
     for watched_source in cfg.watch.sources:
+        # A source serving an older copy compares nothing until it catches up: one line, and the person may use that
+        # copy from now on.
+        older = watch.older_copy(reader, watched_source)
+        if older is not None and older.made_at is not None:
+            lines.append(
+                Line(
+                    key=f"source_older_copy:{watched_source.id}",
+                    group="risk",
+                    kind="source_older_copy",
+                    source=watched_source.id,
+                    subject=watched_source.label or watched_source.id,
+                    at=older.made_at,
+                    waiting_since=older.newer_seen_at,
+                    since=older.newer_seen_at or older.made_at,
+                )
+            )
+        # A folder whose read lacked every file it held (or nearly all) kept what it knew: the person says whether the
+        # files were removed.
+        held = watch.removal_hold(reader, watched_source)
+        if held is not None and not held.waiting:
+            lines.append(
+                Line(
+                    key=f"source_gone:{watched_source.id}",
+                    group="decide",
+                    kind="source_gone",
+                    source=watched_source.id,
+                    subject=watched_source.label or watched_source.id,
+                    count=held.count,
+                    waiting_since=held.since,
+                    since=held.since,
+                )
+            )
+    # Outward work asked in a note on no side waits for the side it is for: one line each, the sides to pick from by
+    # their own names.
+    # A person whose role, organization, team or stance holds for no side's work (on two or more sides with no word on
+    # which, or said to hold for a side they have left): one line each, applied to no side's work until answered, the
+    # person's own sides to pick from (and every side).
+    for person in reader.shared_list("person"):
+        if person_facts.undecided(person.data):
+            held = sides.person_sides(reader, cfg, person.data)
+            shown = sides.side_names(reader, cfg)
+            lines.append(
+                Line(
+                    key=f"person_side:{person.id}",
+                    group="decide",
+                    kind="person_side",
+                    person=person.id,
+                    subject=person.data["full_name"],
+                    choices=held,
+                    names=[shown.get(s, s) for s in held],
+                    since="",
+                )
+            )
+    for offered in draft_offer.lines(reader, cfg):
+        # A draft offered for a to-do: the person's one decision while it is offered, then the line says it is being
+        # written, then it holds the way to the pending message until that leaves the drafts.
+        drafted = offered.state == "drafting" and offered.act is not None
+        lines.append(
+            Line(
+                key=f"draft_offer:{offered.action}",
+                group="send" if drafted else "decide",
+                kind="draft_offer",
+                actions=[offered.action],
+                person=offered.to,
+                text=offered.about,
+                quote=offered.quote,
+                evidence_source=offered.source,
+                state="drafted" if drafted else offered.state,
+                offer_seen=offered.version,
+                offer_act=offered.act,
+                since="",
+            )
+        )
+    for asked in side_needed.waiting(reader, cfg):
+        lines.append(
+            Line(
+                key=f"side_needed:{asked.request}",
+                group="decide",
+                kind="side_needed",
+                request=asked.request,
+                text=asked.wants,
+                choices=[side for side, _ in asked.choices],
+                names=[name for _, name in asked.choices],
+                waiting_since=asked.asked_at,
+                since=asked.asked_at,
+            )
+        )
+    for watched_source in cfg.watch.sources:
         # A read of older mail that ran out of tries is never a silent stop: one line, whose button carries it on.
         stopped = source_intake.older_read_waiting(reader, watched_source.id)
         if stopped and stopped.get("gave_up"):
@@ -1046,24 +1436,19 @@ def _everything(
             Line(key="handover", group="decide", kind="handover", text=handover[1], state=handover[0], since="")
         )
 
-    from engine import slow_screens
-
-    for screen, seconds in slow_screens.for_workspace(ws.root).slow().items():
-        # A main screen that has been slow three loads in a row: one line, until three loads are fast again.
-        lines.append(
-            Line(
-                key=f"slow_screen:{screen}",
-                group="risk",
-                kind="slow_screen",
-                subject=screen,
-                seconds=round(seconds, 1),
-                since="",
-            )
-        )
-
     if stuck:
         # Background work that stopped checking in is never a silent stop; the line asks for a restart, the person's.
-        lines.append(Line(key="stuck", group="decide", kind="stuck", waiting_since=stuck, since=stuck))
+        stalled = stalled_work.holding_up(
+            reader,
+            (
+                r
+                for r in requests.values()
+                if r.data.get("state") in ("queued", "running") and not r.data.get("dismissed")
+            ),
+            lambda times: _earliest(times, zone(cfg)),
+            in_scope,
+        )
+        lines.append(Line(key="stuck", group="decide", kind="stuck", waiting_since=stuck, since=stuck, blocks=stalled))
 
     from engine.worker import RESTART_NEEDED, held_for_restart
 
@@ -1082,6 +1467,12 @@ def _everything(
                 kind="restart",
                 count=len(held),
                 waiting=RESTART_NEEDED,
+                blocks=stalled_work.holding_up(
+                    reader,
+                    held,
+                    lambda times: _earliest(times, zone(cfg)),
+                    in_scope,
+                ),
                 since=min(str(r.data.get("created_at") or "") for r in held),
             )
         )
@@ -1181,6 +1572,7 @@ def _everything(
                     text=account,
                     account=account,
                     until=until.isoformat(),
+                    subscription=is_flat(cfg, account),
                     waiting=(
                         unsafe_text(account, unsafe)
                         if (unsafe := unsafe_reason(private_dir(store.path.parent), account))
@@ -1198,7 +1590,7 @@ def _everything(
         for r in requests.values()
         if r.data.get("state") == "queued" and not r.data.get("dismissed") and not r.data.get("cause")
     ]
-    limited = measure.held_by_limit(store, cfg, unheld, now)
+    limited = None if held_only else measure.held_by_limit(store, cfg, unheld, now)
     # Work the dispatcher already parked on a refused limit: one line for the longest wait among them.
     parked = [
         r
@@ -1271,7 +1663,8 @@ def _everything(
     # Risk: a switch whose finished check found problems, until the person decides. One that did not finish is not a
     # failed score.
     from engine.ai import switch_check
-    from engine.ai.pauses import Pauses, no_reset, pauses_path
+    from engine.ai.pauses import Pauses, no_reset, pauses_path, used_up_key
+    from engine.sides import word
 
     credit_holds = Pauses(pauses_path(store), lambda: now).active()
     for tier, entry in sorted(switch_check.failed(store).items()):
@@ -1290,7 +1683,7 @@ def _everything(
                 names=names[: switch_check.NAMED],
                 check_failed=bool(entry.get("unfinished")),
                 waiting=(
-                    f"{previous} is out of credit or at its plan's limit, so switching back leaves the work waiting."
+                    word(cfg, f"switch.back_waits.{used_up_key(cfg, previous)}").format(account=previous)
                     if until is not None and no_reset(until)
                     else None
                 ),
@@ -1398,10 +1791,7 @@ def _everything(
     ]
     if unserved and (cfg.ai.providers or not cfg.workspace.demo) and not first_run.not_reached(ws, "ai"):
         # An assistant that never had an account is a setup gap; one that worked and then lost its account has stopped.
-        worked = any(
-            run.data.get("outcome") == "ok" and run.data.get("task") != ACCOUNT_CHECK
-            for run in store.read().list("run")
-        )
+        worked = store.read().exists_apart_from("run", {"outcome": "ok"}, "task", ACCOUNT_CHECK)
         lines.append(
             Line(
                 key="no_account",
@@ -1457,7 +1847,11 @@ def _everything(
                     if nudge or not (kept.last_success or kept.last_error or not kept.configured)
                     else "risk",
                     kind="backup",
-                    state="unset"
+                    state="place_asked"
+                    if kept.place_asked
+                    else "key_pending"
+                    if kept.key_pending
+                    else "unset"
                     if nudge
                     else "folder_missing"
                     if gone
@@ -1473,8 +1867,27 @@ def _everything(
                     age_hours=kept.newest_hours if gone or not kept.configured else kept.age_hours,
                     since=(kept.newest_at or "") if gone else (kept.last_success or ""),
                     subject=kept.place,
+                    # Settings that couldn't be read stop every copy: the line says that reason, not the general one.
+                    text=kept.last_error if backup.settings_unreadable(kept.last_error) else None,
                 )
             )
+
+    # Decide: backups that go to a folder without a key. Asked once: it goes when a key is set, and never comes back
+    # once put off. Backups keep running meanwhile.
+    if (
+        backup.unlocked(cfg)
+        and not first_run.not_reached(ws, "backup")
+        and ("backup", LOCK_BACKUPS_KEY) not in suggestions.dismissed(reader)
+    ):
+        lines.append(
+            Line(
+                key=LOCK_BACKUPS_KEY,
+                group="setup",
+                kind="backup",
+                state="unlocked",
+                subject=kept.folder,
+            )
+        )
 
     # A promise past its date with nothing heard since is a line of its own, with its choices (design 6.33), for the
     # person's own and for one owed by someone the person reports to. One owed by anyone else is chased with the one
@@ -1549,7 +1962,7 @@ def _everything(
 
     # A dated fact the person asked to be reminded of (a renewal, an expiry, a warranty end, a bill): a line from its
     # reminder until its day has passed.
-    for fact in dated_facts.coming(reader, cfg, now):
+    for fact in [] if held_only else dated_facts.coming(reader, cfg, now):
         lines.append(
             Line(
                 key=f"date_reminder:{fact.id}",
@@ -1569,7 +1982,7 @@ def _everything(
 
     # Send and follow up: a reply the person owes, one line each, with the draft and its choices (design 6.35). The
     # oldest message comes first.
-    for owed in reply_lines.plan(ws, reader):
+    for owed in reply_lines.plan(ws, reader, now):
         lines.append(
             Line(
                 key=f"reply:{owed.action}",
@@ -1722,7 +2135,10 @@ def _everything(
     # with the other things to look over, which goes when the list is opened and comes back with the next change.
     # A new to-do that a batch on Today already holds to look over is left out of it: the review lines show it, so the
     # list isn't a second place to read the same thing.
-    done = since_yesterday.build(ws, reader, cfg, people, now)
+    # The to-dos of a batch that only waits for a look are left out of the list below, so such a change is not read.
+    waiting_batches = reader.looked_over_changes()
+    leaving = frozenset(cs_id for cs_id, request_id in waiting_batches.items() if request_id not in hidden)
+    done = since_yesterday.build(ws, reader, cfg, people, now, with_names=False, leaving=leaving)
 
     def in_a_batch(entry: Any) -> bool:
         waiting = by_changeset.get(entry.changeset) if entry.act == "added" and entry.changeset else None
@@ -1755,7 +2171,7 @@ def _everything(
     # Risk: the person's own overdue to-dos, one line for those on no side and one for each side that has some, so a
     # side's filter shows its own and a line never counts another side's.
     overdue: dict[str | None, list[tuple[date, str]]] = {}
-    for action in reader.list("action"):
+    for action in [] if held_only else action_reads.open_only(reader):
         d = action.data
         due = overdue_day(reader, d, today, people, zone(cfg))
         if due is None or people.pm is None or action.id in on_a_line:
@@ -1784,7 +2200,7 @@ def _everything(
     # attention budget's daily cap decides how many show; the rest wait for the brief.
     from engine.open_items import stale_actions
 
-    for r in stale_actions(store, cfg, now):
+    for r in [] if held_only else stale_actions(store, cfg, now):
         if r.id in on_a_line:
             continue
         lines.append(
@@ -1804,7 +2220,7 @@ def _everything(
     # Review: new to-dos with no date, as one line that opens the group where each is given one (design 7.5).
     from engine.open_items import undated_new_actions
 
-    undated = [r for r in undated_new_actions(store, cfg, now) if r.id not in on_a_line]
+    undated = [] if held_only else [r for r in undated_new_actions(store, cfg, now) if r.id not in on_a_line]
     if undated:
         lines.append(
             Line(
@@ -1818,7 +2234,7 @@ def _everything(
         )
 
     # Review: something the person keeps putting off, one line each with its choices (design 6.32, Manner).
-    for found in patterns.all_found(store, cfg):
+    for found in patterns.all_found(store, cfg, now):
         lines.append(
             Line(
                 key=f"pattern:{found.state}:{found.subject}",
@@ -1836,24 +2252,18 @@ def _everything(
 
     # Review: the assistant's work waiting for a look. A held op is asked once, on its own line under Decide, so it
     # leaves its change's line, which says how many wait there.
-    asked: dict[str, dict[int, str]] = {}
+    asked_base: dict[str, dict[int, str]] = {}
     for line in lines:
         if line.kind in ("held", "who_is") and line.changeset and line.op is not None:
-            asked.setdefault(line.changeset, {})[line.op] = line.key
+            asked_base.setdefault(line.changeset, {})[line.op] = line.key
     for cs_id, ops in same_name.items():
         for index, key in ops.items():
-            asked.setdefault(cs_id, {}).setdefault(index, key)
+            asked_base.setdefault(cs_id, {}).setdefault(index, key)
     # A question put to the person is answered on its own line too, so the change that asked it doesn't count it again.
     on_a_line = {
         line.question: line.key for line in lines if line.question and line.kind in ("question", "decision", "owner")
     }
-    for cs_id, cs in changesets.items():
-        for outcome in cs.get("ops", []):
-            if outcome.get("status") != "applied" or (outcome.get("op") or {}).get("op") != "question.add":
-                continue
-            key = next((on_a_line[r["id"]] for r in outcome.get("records") or [] if r.get("id") in on_a_line), None)
-            if key is not None:
-                asked.setdefault(cs_id, {})[outcome["index"]] = key
+    asked = _Asked(asked_base, changesets, on_a_line)
     for req in requests.values():
         d = req.data
         if (
@@ -1873,8 +2283,9 @@ def _everything(
         # change one item keeps the batch the person was looking at, whatever the new answer repeated or left out.
         from engine.dispatcher import earlier_attempts
 
-        carried_items: list[Line] = []
+        carried_groups: list[tuple[list[Line], int]] = []
         carried_changesets: list[str] = []
+        replaces: list[str] = []
         taken = {
             (o.get("op") or {}).get("op", "") + "|" + str(o.get("label") or _op_text(o.get("op") or {})) for o in shown
         }
@@ -1883,6 +2294,8 @@ def _everything(
             earlier = reader.get("request", earlier_id)
             earlier_cs_id = earlier.data.get("changeset") if earlier is not None else None
             earlier_cs = changesets.get(earlier_cs_id or "") or {}
+            if earlier is not None and earlier.data.get("superseded_by") is not None:
+                replaces.append(f"review:{earlier_id}")
             if (
                 earlier is None
                 or earlier.data.get("superseded_by") is None
@@ -1906,28 +2319,47 @@ def _everything(
                 taken_records.update(r["id"] for r in o.get("records") or [])
                 word = review_batches.look_word(o)
                 outcome[word] = outcome.get(word, 0) + 1
-            carried_items += batch_items(earlier, earlier_cs_id, earlier_cs, kept)
+            rows = batch_items(earlier, earlier_cs_id, earlier_cs, kept)
+            # What replaces the items sent back stands where the first of them was, among the items kept around it.
+            cut = min((o["index"] for o in earlier_cs.get("ops", []) if o.get("status") == "undone"), default=0)
+            carried_groups.append((rows, cut))
             carried_changesets.append(earlier_cs_id)
-        counted = len(shown) + len(carried_items)
+        carried = sum(len(rows) for rows, _ in carried_groups)
+        counted = len(shown) + carried
         if not counted and not outcome.get("refused"):
             continue  # nothing applied, held or refused, so nothing to look over
         # When everything was refused, the line counts what was refused, so the work never waits without a line.
         counted = counted or outcome["refused"]
+        # A batch that is only an acknowledgement is Handled's, not Today's: Today's read never builds the line it
+        # would leave out, so its cost does not grow with how many of them wait (they hold nothing back for the person's
+        # hours either, as they are not what the hours release).
+        if (
+            not routine
+            and not carried_groups
+            and not waiting
+            and bool(outcome)
+            and set(outcome) <= review_batches.ROUTINE_WORDS
+        ):
+            continue
+        own_items = batch_items(req, d["changeset"], cs, shown)
+        for rows, cut in carried_groups:
+            own_items = [r for r in rows if (r.op or 0) < cut] + own_items + [r for r in rows if (r.op or 0) >= cut]
         lines.append(
             Line(
                 key=f"review:{req.id}",
                 group="review",
                 kind="review",
                 count=counted,
-                items=batch_items(req, d["changeset"], cs, shown) + carried_items,
+                items=own_items,
+                replaces=replaces,
                 changesets=([d["changeset"]] if any(o.get("status") == "applied" for o in shown) else [])
                 + carried_changesets,
                 title=title(d, cs),
                 subject=(shown[0].get("label") or _op_text(shown[0].get("op") or {}) or None)
-                if len(shown) == 1 and not carried_items
+                if len(shown) == 1 and not carried
                 else None,
                 did=_did(reader, shown[0])
-                if len(shown) == 1 and not carried_items and shown[0].get("status") == "applied"
+                if len(shown) == 1 and not carried and shown[0].get("status") == "applied"
                 else None,
                 deciding=[waiting[i] for i in sorted(waiting)],
                 project=request_project(reader, req, cs),
@@ -1973,6 +2405,8 @@ def _everything(
         items = 0
         rows: list[Line] = []
         to_confirm: list[str] = []
+        rows_of: dict[str, list[Line]] = {}
+        cuts: dict[str, int] = {}
         for req in sorted(found, key=lambda r: (str(r.data.get("created_at") or ""), r.id)):
             cs = changesets.get(req.data.get("changeset") or "")
             if not cs or req.data.get("set_aside") or req.data.get("folded_into"):
@@ -1990,9 +2424,33 @@ def _everything(
             items += 1
             for word, n in outcome.items():
                 total[word] = total.get(word, 0) + n
-            rows += batch_items(req, req.data["changeset"], cs, shown)
+            made = batch_items(req, req.data["changeset"], cs, shown)
+            # An item an earlier attempt of this request left that this one made again is listed once, as the later one.
+            from engine.dispatcher import earlier_attempts
+
+            made_text = {(r.what, r.text) for r in made if r.what != "held"}
+            for earlier_id in earlier_attempts(store, req.id):
+                if earlier_id in rows_of:
+                    rows_of[earlier_id] = [
+                        r for r in rows_of[earlier_id] if r.what == "held" or (r.what, r.text) not in made_text
+                    ]
+            rows_of[req.id] = made
+            cuts[req.id] = min((o["index"] for o in cs.get("ops", []) if o.get("status") == "undone"), default=0)
             if not cs.get("reviewed") and any(o.get("status") == "applied" for o in shown):
                 to_confirm.append(req.data["changeset"])
+        # A request that redoes one the person sent back stands where the items sent back were, among the rows kept.
+        for req_id in list(rows_of):
+            home = next((e for e in earlier_attempts(store, req_id) if e in rows_of), None)
+            if home is None:
+                continue
+            kept_rows = rows_of[home]
+            mine = rows_of.pop(req_id)
+            rows_of[home] = (
+                [r for r in kept_rows if (r.op or 0) < cuts[home]]
+                + mine
+                + [r for r in kept_rows if (r.op or 0) >= cuts[home]]
+            )
+        rows = [r for group in rows_of.values() for r in group]
         if items:
             lines.append(
                 Line(
@@ -2012,8 +2470,8 @@ def _everything(
     # Review: the standing rules to look over, offered at most once a period.
     from engine.rule_review import due, last_acted, review
 
-    found = review(reader, cfg.dispatch.knowledge, now)
-    if due(reader, cfg.dispatch.knowledge, now, found):
+    found = None if held_only else review(reader, cfg.dispatch.knowledge, now)
+    if found is not None and due(reader, cfg.dispatch.knowledge, now, found):
         acted = last_acted(reader)
         lines.append(
             Line(
@@ -2039,7 +2497,7 @@ def _everything(
 
     state = catch_up.load(store)
     listed = catch_up.proposal_ids(reader, state)
-    waiting = proposals(reader, alike=cfg.dispatch.knowledge.discard_similarity)
+    waiting = proposals(reader, alike=cfg.dispatch.knowledge.discard_similarity, cfg=cfg)
     daily = [p for p in waiting if p.stored.id not in listed]
     from engine import person_look
 
@@ -2146,7 +2604,7 @@ def _everything(
         )
 
     # Send and follow up: who has something to send, then who hasn't answered for a while.
-    for s in sections(store, cfg, today, covered):
+    for s in [] if held_only else sections(store, cfg, today, covered):
         if s.is_pm:
             continue
         if s.to_send:
@@ -2169,9 +2627,15 @@ def _everything(
                 )
             )
         waiting = [q for q in s.questions if q["chase_due"]]
+
         # Nothing is chased for someone the person reports to or only watches (design 6.34), so no follow-up is drafted.
-        chased = stance_of(reader, cfg.steward, s.person) not in ("report_to", "watch")
-        told = [a for a in s.actions if chased and a["chase_due"]]
+        def chased(action: dict[str, Any], person: str = s.person) -> bool:
+            # What they are to the person is read for the item's side: "don't chase" taught on one side holds there.
+            found = reader.get("action", action["id"])
+            side = person_facts.side_of(reader, found.data) if found is not None else None
+            return stance_of(reader, cfg.steward, person, side) not in ("report_to", "watch")
+
+        told = [a for a in s.actions if a["chase_due"] and chased(a)]
         tired = _tired_of_waiting(cfg, s, waiting, told)
         if tired is not None:
             kind, item = tired
@@ -2233,18 +2697,34 @@ def _everything(
                 )
             )
 
-    lines += _day_lines(store, cfg, now)
-    lines += _tie_lines(store, cfg)
-    lines += _guest_lines(store, cfg, now)
-    lines += _attention_lines(store, cfg, now)
+    if not held_only:
+        lines += _day_lines(store, cfg, now)
+        lines += _tie_lines(store, cfg)
+        lines += _guest_lines(store, cfg, now)
+        lines += _same_lines(store, cfg, now)
+        lines += _attention_lines(store, cfg, now)
 
     if cfg.steward.hold_outside_hours:
         # What the assistant or a rule added on its own waits for the person's hours; what waited arrives under one row.
-        caused = release_hours.causes(lines, reader, requests, by_changeset, sources)
-        lines = release_hours.keep_hours(lines, caused, cfg, now, Line, held_out)
-    lines = review_batches.fold(once_each(lines), now, cfg.ui.today.fold_batches_after_days, Line)
+        caused = release_hours.causes(lines, reader, requests, by_changeset, sources, mine=requests.pm_sources)
+        lines = release_hours.keep_hours(lines, caused, cfg, now, Line, held_out, reader, held_sides)
+    if held_only:
+        return []  # only what was held was asked for: it is in `held_out`, and what is shown is not wanted
+    lines = once_each(lines)
+    if routine:
+        lines = [line for line in lines if review_batches.routine(line)]
+    else:
+        lines = [line for line in lines if not review_batches.routine(line)]
+    lines = review_batches.fold(lines, now, cfg.ui.today.fold_batches_after_days, Line)
     lines = _fold_sends(lines, cfg.ui.today.fold_sends_from)
-    return sorted(lines, key=_rank)
+    here = zone(cfg)
+    # A day alone is the end of that day less a second, so the end of today itself is one second later.
+    end_of_today = (_moment(now.astimezone(here).date().isoformat(), here) or 0.0) + 1
+    ranked = sorted(lines, key=lambda line: _rank(line, here, end_of_today))
+    undated_risk = (False, end_of_today, GROUPS.index("risk"), float("-inf"))
+    for line in ranked:
+        line.ahead_of_undated_risk = _rank(line, here, end_of_today) < undated_risk
+    return ranked
 
 
 def once_each(lines: list[Line]) -> list[Line]:
@@ -2317,6 +2797,7 @@ def _day_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
                 # Every meeting of the group counts for its side: a run that reaches into two sides shows under each.
                 side=sides.side_of_entries(store.read(), cfg, members),
                 sides=sides.sides_of_entries(store.read(), cfg, members),
+                holds=group.pair_keys,
                 items=_other_meetings(group, labels, here),
             )
         )
@@ -2371,6 +2852,28 @@ def _tie_lines(store: Any, cfg: Any) -> list[Line]:
             since=day_text(entry.data["start"], zone(cfg)),
         )
         for action, entry in entry_ties.proposals(store.read(), zone(cfg))
+    ]
+
+
+def _same_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
+    """One line for each entry made from an input that looks like a calendar event at the same moment, asking whether
+    they are the same (`engine.entry_same`); until it is answered the pair never counts as a clash."""
+    from engine import entry_same
+
+    here = zone(cfg)
+    return [
+        Line(
+            key=f"same:{pair.own.item.snapshot}",
+            group="decide",
+            kind="same",
+            text=pair.own.item.title,
+            other=pair.other.item.title,
+            entry=pair.own.item.snapshot,
+            starts=pair.own.start.astimezone(here).isoformat(),
+            due=day_text(pair.own.item.start, here),
+            since=day_text(pair.own.item.start, here),
+        )
+        for pair in entry_same.proposals(store, cfg, now)
     ]
 
 
@@ -2446,7 +2949,7 @@ def _tired_of_waiting(
     return kind, item
 
 
-def _borrow_questions(ws: Any, store: Any, cfg: Any, now: datetime, requests: dict[str, Any]) -> list[Line]:
+def _borrow_questions(ws: Any, store: Any, cfg: Any, now: datetime, requests: Any) -> list[Line]:
     """One question per tier whose work waits on paused accounts while an account of another tier is free to take it
     and the person has not answered for this pause: which account, how many waiting items it would take, what they
     would cost together there and when the paused account's limit resets."""
@@ -2533,7 +3036,6 @@ def _fits(cfg: Any, provider: str, level: str) -> bool:
 _KIND_ORDER = {
     "borrow": 1,
     "stuck": -4,
-    "slow_screen": 1.2,
     "handover": -3,
     "restart": -2,
     "first_go": -1,
@@ -2545,6 +3047,11 @@ _KIND_ORDER = {
     "catch_up_go": 4,
     "intake_go": 4,
     "older_read": 1,
+    "source_older_copy": 1,
+    "source_gone": 0,
+    "side_needed": 0,
+    "draft_offer": 3.8,
+    "person_side": 0,
     "refused": 5,
     "no_effect": 5.5,
     "question": 6,
@@ -2558,6 +3065,7 @@ _KIND_ORDER = {
     "clash": 3,
     "tie": 3.5,
     "guests": 3.55,
+    "same": 3.55,
     "attention": 3.6,
     "promise": 2,
     "reminder": 0,
@@ -2586,6 +3094,7 @@ _KIND_ORDER = {
     "pack_tier": 1,
     "backup": 1,
     "extractor": 1,
+    "slow_work": 1,
     "review": 0,
     "intake_review": 0,
     "batches": 0,
@@ -2632,10 +3141,11 @@ def fresh_label(view: Any, outcome: dict[str, Any]) -> dict[str, Any]:
 def _outcome_of(
     cs: dict[str, Any], leave_out: set[int] | frozenset[int] = frozenset(), view: Any = None
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
-    """What in a changeset needs a look (`engine/review_batches.py`), counted by the word the screen uses (a held or a
-    refused op counted as such), and the ops that are shown: those applied that need a look and those held. The ops
-    whose index is in `leave_out` (those asked on a line of their own) are counted nowhere. What is filed quietly (a
-    fact, a source, a note) and an answer, which changed nothing, are not here."""
+    """What in a changeset needs a look (`engine/review_batches.py`), counted by the word the screen uses: a held or a
+    refused op is counted as such and under that word alone, so the words add up to the rows. Also the ops that are
+    shown: those applied that need a look and those held. The ops whose index is in `leave_out` (those asked on a line
+    of their own) are counted nowhere. What is filed quietly (a fact, a source, a note) and an answer, which changed
+    nothing, are not here."""
     outcome: dict[str, int] = {}
     shown: list[dict[str, Any]] = []
     for o in cs.get("ops", []):
@@ -2645,11 +3155,6 @@ def _outcome_of(
         outcome[word] = outcome.get(word, 0) + 1
         if word == "refused":
             continue
-        if word == "held":
-            # A held op is also counted as the kind of thing it would add, when it is one.
-            kind = review_batches.LOOK_AT.get((o.get("op") or {}).get("op", ""))
-            if kind is not None:
-                outcome[kind[0]] = outcome.get(kind[0], 0) + 1
         shown.append(fresh_label(view, o))
     return outcome, shown
 
@@ -2707,11 +3212,71 @@ def _fold_sends(lines: list[Line], from_count: int) -> list[Line]:
     return out
 
 
-def _rank(line: Line) -> tuple[Any, ...]:
-    """Group first; then the kind's place in its group; then oldest (or longest waiting) first."""
+#: The kinds of line that carry a time of their own: what they need the person by, or when they begin.
+_TIMED_KINDS = frozenset(
+    {"question", "decision", "who_is", "owner", "overdue", "clash", "date_reminder", "stuck", "restart", "handover"}
+)
+
+
+def _earliest(times: list[str], here: Any) -> str | None:
+    """The earliest of some day or day-with-time texts, as the text given; None when none can be read."""
+    read = [(m, t) for t in times if (m := _moment(t, here)) is not None]
+    return min(read)[1] if read else None
+
+
+def _moment(text: str | None, here: Any) -> float | None:
+    """A day or a day with a time as a point in time on the person's own clock; a day alone is the end of that day, so
+    work with a time that day comes first. None when there is none or it can't be read."""
+    if not text:
+        return None
+    try:
+        if "T" in text:
+            when = datetime.fromisoformat(text)
+            return (when if when.tzinfo is not None else when.replace(tzinfo=here)).timestamp()
+        return (
+            datetime.combine(date.fromisoformat(text) + timedelta(days=1), datetime.min.time(), tzinfo=here).timestamp()
+            - 1
+        )
+    except ValueError:
+        return None
+
+
+def needs_person_at(line: Line, here: Any) -> float | None:
+    """When a line needs the person, as a point in time, or None when it has no time: a question's Needed by, a clash's
+    start, an overdue or due day. A decision that open work waits on takes the earliest of its own time and that work's
+    day. A line with none is untimed (`blocks` names the work it holds up)."""
+    if line.kind not in _TIMED_KINDS:
+        return None
+    moments = [
+        _moment(line.at if line.kind == "clash" else line.needed_by, here),
+        _moment(line.due, here),
+        *(_moment(b.get("due"), here) for b in line.blocks),
+    ]
+    found = [m for m in moments if m is not None]
+    return min(found) if found else None
+
+
+def _rank(line: Line, here: Any = None, end_of_today: float | None = None) -> tuple[Any, ...]:
+    """What setup has not finished is last. Then when the line needs the person, earliest first. A stopped line (stuck,
+    held for a restart, the folder's handover) has the earliest time of the time-bound work it is known to stall
+    (`blocks`); when none is known it has no time. A line with no time ranks as the end of today (`end_of_today`), as a
+    sort fallback only: what is timed earlier today comes before it and what is timed later after it. Equal times keep
+    the group, then the kind's place in its group, then oldest (or longest waiting) first."""
+    after = line.group == "setup"
+    place = _KIND_ORDER.get(line.kind, 9)
+    when = needs_person_at(line, here) if here is not None else None
+    if when is None:
+        when = end_of_today if end_of_today is not None else 0.0
     if line.kind == "nudge":
-        return (GROUPS.index(line.group), _KIND_ORDER[line.kind], -(line.waiting_days or 0), line.since)
-    return (GROUPS.index(line.group), _KIND_ORDER.get(line.kind, 9), line.since, line.key)
+        return (
+            after,
+            when,
+            GROUPS.index(line.group),
+            _KIND_ORDER[line.kind],
+            -(line.waiting_days or 0),
+            line.since,
+        )
+    return (after, when, GROUPS.index(line.group), place, line.since, line.key)
 
 
 def watched_kind(reader: Any, source: str | None, key: str | None) -> str | None:
@@ -2746,10 +3311,12 @@ def _one_text(reader: Any, action_id: str) -> str | None:
     return str(action.data["text"]) if action is not None and action.data.get("text") else None
 
 
-def request_project(reader: Any, req: Any, changeset: dict[str, Any]) -> str | None:
+def request_project(
+    reader: Any, req: Any, changeset: dict[str, Any], source: dict[str, Any] | None = None
+) -> str | None:
     """The one project a request's work is about, for its line's tag: the project the person named for it, else the
     project of what it is about, else the source's only one, else the one project every change it made names. None when
-    it is about none or several."""
+    it is about none or several. `source` is the request's input when the caller has it (as the record's data)."""
     d = req.data
     if d.get("project"):
         return str(d["project"])
@@ -2759,8 +3326,10 @@ def request_project(reader: Any, req: Any, changeset: dict[str, Any]) -> str | N
         project = found.id if found.kind == "project" else found.data.get("project")
         if project:
             return str(project)
-    source = reader.get("source", d["source"]) if d.get("source") else None
-    projects = (source.data.get("projects") if source is not None else None) or []
+    if source is None and d.get("source"):
+        stored = reader.get("source", d["source"])
+        source = stored.data if stored is not None else None
+    projects = (source.get("projects") if source is not None else None) or []
     if len(projects) == 1:
         return str(projects[0])
     named = {

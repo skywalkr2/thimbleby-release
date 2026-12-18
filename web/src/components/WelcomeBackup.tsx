@@ -7,9 +7,10 @@ import { useRef, useState } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { backupText } from "../lib/backup";
 import { problemText } from "../lib/problem";
-import { useAfterSave } from "../lib/settings-save";
+import { inOrder, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
 import { useWords } from "../lib/wording";
 import { ConfirmRemove } from "./ConfirmRemove";
+import { MadeKey } from "./MadeKey";
 import { FolderPicker } from "./FolderPicker";
 import { restoreFocus } from "./ModalPanel";
 import { useContinue, useHasContinueSlot } from "../lib/walkthrough-continue";
@@ -41,6 +42,7 @@ export function WelcomeBackup(props: {
   const { t } = useWords();
   const client = useQueryClient();
   const afterSave = useAfterSave();
+  const freshFingerprint = useFreshFingerprint();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const [path, setPath] = useState("");
@@ -58,6 +60,10 @@ export function WelcomeBackup(props: {
   const [choice, setChoice] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ path: string; where: string } | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
+  // The key the app made when the folder was chosen with none set: shown until the person says they have it, held in this
+  // state only. No copy is made in the folder before that, and every copy is locked with it.
+  const [made, setMade] = useState<string | null>(null);
+  const [acking, setAcking] = useState(false);
 
   const targets = settings.data?.items.find((i) => i.key === "storage.backups.targets")?.value;
   const existing = Array.isArray(targets)
@@ -68,7 +74,9 @@ export function WelcomeBackup(props: {
     : [];
 
   // The first backup is made as soon as the folder is chosen: the screen says how it went.
-  const backup = existing.length > 0 && status.data?.backup.configured ? status.data.backup : null;
+  // A key made earlier and never said to be saved (the app was closed first) holds the copies: the way to finish or replace it is here.
+  const waiting = existing.length > 0 && !made && !!status.data?.backup.key_pending;
+  const backup = existing.length > 0 && !made && !waiting && status.data?.backup.configured ? status.data.backup : null;
   const failed = !!backup && backup.last_success === null && !!backup.last_error;
 
   const check = async (at: string) => {
@@ -84,31 +92,42 @@ export function WelcomeBackup(props: {
   // Folders already chosen are kept unless the person chooses another way; with none, the first drive found is chosen.
   const looking = props.local && drives.isPending;
   const recommended = found.find((d) => d.recommended);
-  const picked = choice ?? (existing.length > 0 || looking ? null : recommended ? keyOf(recommended) : found.length > 0 ? null : OTHER);
+  // In the setup guide the first drive found is the one chosen, so Continue makes the folder. In Settings (a person who left
+  // backups out and came back) a drive found is only offered: nothing is chosen until the person picks it.
+  const picked =
+    choice ?? (existing.length > 0 || looking ? null : props.settings ? (found.length > 0 ? null : OTHER) : recommended ? keyOf(recommended) : found.length > 0 ? null : OTHER);
   const ownFolder = picked === OTHER;
 
   /** Makes the choice real: the drive's folder is made and saved, or the typed folder is. True when it went through. */
   const save = async (): Promise<boolean> => {
+    if (made) return acknowledge();
     if (!settings.data || picked === null) return true;
     setBusy(true);
     setProblem("");
+    let kept: boolean;
     try {
       if (ownFolder) {
-        const saved = await api.saveBackupFolder({ path: path.trim(), label: "", fingerprint: settings.data.fingerprint });
+        // Read as the save starts: accounts signed in meanwhile have changed the settings since this screen loaded them.
+        const saved = await inOrder(async () => api.saveBackupFolder({ path: path.trim(), label: "", fingerprint: await freshFingerprint() }));
         setPath("");
         setChecked(null);
+        setMade(saved.made ?? null);
         void afterSave(saved, { message: t("welcome.backup.saved", { path: folderName(path.trim()) }) });
+        kept = !saved.made;
       } else {
         const drive = found.find((d) => keyOf(d) === picked);
-        const saved = await api.backupToCloudFolder({ name: drive?.name ?? "", account: drive?.account ?? "", fingerprint: settings.data.fingerprint });
+        const saved = await inOrder(async () => api.backupToCloudFolder({ name: drive?.name ?? "", account: drive?.account ?? "", fingerprint: await freshFingerprint() }));
+        setMade(saved.made ?? null);
         void afterSave(saved, { message: t("welcome.backup.saved_drive", { name: drive ? driveName(drive) : "" }) });
+        kept = !saved.made;
       }
       setChoice(null);
       // The step goes on when the server has answered: the screens read again behind it, and a step that waited for every one
       // of those reads left the person on this screen for as long as the slowest took.
       void client.invalidateQueries({ queryKey: ["status"] });
       void client.invalidateQueries({ queryKey: ["backups"] });
-      return true;
+      // A key just made is on screen: the step waits for the person to say they have it.
+      return kept;
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) void client.invalidateQueries({ queryKey: ["settings"] });
       setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
@@ -118,12 +137,54 @@ export function WelcomeBackup(props: {
     }
   };
 
+  /** The person has the key: the first copy is made now, locked, and the screen goes on. */
+  const acknowledge = async (): Promise<boolean> => {
+    setAcking(true);
+    setProblem("");
+    try {
+      await api.backupFirst();
+      setMade(null);
+      void client.invalidateQueries({ queryKey: ["status"] });
+      void client.invalidateQueries({ queryKey: ["backups"] });
+      return true;
+    } catch (err) {
+      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
+      return false;
+    } finally {
+      setAcking(false);
+    }
+  };
+
+  /** The key that waits to be saved, shown again here; saying it is saved is the same step as for a key just made. */
+  const showWaitingKey = async () => {
+    setProblem("");
+    try {
+      setMade((await api.backupKeyShow()).made);
+    } catch (err) {
+      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
+    }
+  };
+
+  /** A new key in place of the one that waits; it waits to be saved in its turn. */
+  const replaceWaitingKey = async () => {
+    setProblem("");
+    try {
+      const saved = await inOrder(async () => api.backupKeyReplace({ fingerprint: await freshFingerprint() }));
+      setMade(saved.made ?? null);
+      void afterSave(saved);
+      void client.invalidateQueries({ queryKey: ["status"] });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) void client.invalidateQueries({ queryKey: ["settings"] });
+      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
+    }
+  };
+
   /** Stops backing up to one place; the copies already there stay. */
   const remove = async () => {
     if (!settings.data || !removing) return;
     setRemoveBusy(true);
     try {
-      const saved = await api.removeBackupFolder({ path: removing.path, fingerprint: settings.data.fingerprint });
+      const saved = await inOrder(async () => api.removeBackupFolder({ path: removing.path, fingerprint: await freshFingerprint() }));
       await afterSave(saved);
       setRemoving(null);
       await client.invalidateQueries({ queryKey: ["status"] });
@@ -139,7 +200,9 @@ export function WelcomeBackup(props: {
 
   // A folder the check refused holds Continue, with the reason under the box once: the press never has to find it out again.
   const refused = ownFolder && !!checked && !checked.ok;
-  const missing = looking
+  const missing = made
+    ? ""
+    : looking
     ? t("welcome.backup.looking")
     : ownFolder && !path.trim()
       ? t("welcome.backup.why_path")
@@ -148,7 +211,9 @@ export function WelcomeBackup(props: {
         : refused
         ? t("welcome.backup.why_refused")
         : !settings.data ? t("welcome.backup.getting_ready") : "";
-  useContinue(hasSlot ? { run: save, label: t("welcome.backup.go"), disabled: !!missing, why: missing } : null);
+  useContinue(
+    hasSlot ? { run: save, label: made ? t("welcome.backup.key_saved") : t("welcome.backup.go"), disabled: !!missing || acking, why: missing } : null,
+  );
 
   return (
     <div className="guide-body" data-in-settings={props.settings ? "" : undefined}>
@@ -190,6 +255,20 @@ export function WelcomeBackup(props: {
           )}
         </div>
       )}
+      {waiting && (
+        <div data-key-waiting="">
+          <p className="problem-note" role="status">
+            {t("welcome.backup.key_waiting")}
+          </p>
+          <Actions align="start">
+            <Button onClick={() => void showWaitingKey()}>{t("welcome.backup.key_show")}</Button>
+            <Button variant="quiet" onClick={() => void replaceWaitingKey()}>
+              {t("welcome.backup.key_replace")}
+            </Button>
+          </Actions>
+        </div>
+      )}
+      {made && <MadeKey value={made} hint={t("welcome.backup.key_hint")} doneLabel={t("welcome.backup.key_saved")} busy={acking} noDone={hasSlot} onDone={() => void acknowledge()} />}
       <form
         className={styles.form}
         onSubmit={(e) => {

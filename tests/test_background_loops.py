@@ -55,7 +55,7 @@ def test_each_loop_survives_a_pass_that_exits(env, monkeypatch):
     ):
         calls = []
 
-        def exits(calls=calls):
+        def exits(*_, calls=calls, **__):  # the requests loop passes its turn's length
             calls.append(1)
             if len(calls) == 1:
                 raise SystemExit(1)

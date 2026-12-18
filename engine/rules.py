@@ -121,7 +121,7 @@ def add_rule(tx: Any, store: Any, op: Any, w: WriteContext, st: Any, *, evidence
         from engine.knowledge import close_to_discard, merge_into
         from engine.proposals import duplicate_of
 
-        existing = duplicate_of(tx, "rule", data)
+        existing = duplicate_of(tx, "rule", data, cfg=st.cfg)
         if existing is not None:
             merge_into(tx, "rule", existing, _as_knowledge_evidence(tx, evidence, st), w)
             return [{"kind": "rule", "id": existing.id}]

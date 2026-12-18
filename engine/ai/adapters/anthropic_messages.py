@@ -554,20 +554,26 @@ def _error_message(response: httpx.Response) -> str:
         body = response.json()
     except ValueError:
         return ""
-    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(body, dict):
+        return ""
+    error = body.get("error")
+    if isinstance(error, str):
+        return error
     message = error.get("message") if isinstance(error, dict) else None
     return message if isinstance(message, str) else ""
 
 
 def classify_http_error(response: httpx.Response) -> AiError:
     """Turn an HTTP error into an error kind from the error body's own type, or from the status when the body gives
-    none this adapter knows, never from its wording."""
+    none this adapter knows. An empty balance is read from the error text as well, including when that text is the
+    error itself rather than a nested message."""
     status = response.status_code
     detail = f"HTTP {status}: {response.text[:500]}"
+    message = _error_message(response)
+    if status in (400, 402, 403, 429) and says_no_credit(f"{_error_type(response)} {message}"):
+        return AiError("quota", detail)  # no credit left: a limit with no reset, never retried
     kind: ErrorKind | None = ERROR_TYPES.get(_error_type(response)) or STATUS_KINDS.get(status)
-    if kind is None and status in (400, 403) and says_no_credit(_error_message(response)):
-        kind = "quota"  # the service answers an empty balance as a bad request; it is no credit, never retried
-    if kind is None and status in (400, 404, 410) and says_retired(_error_message(response)):
+    if kind is None and status in (400, 404, 410) and says_retired(message):
         kind = "model_retired"
     if kind is None:
         kind = "provider_down" if status >= 500 else "other"

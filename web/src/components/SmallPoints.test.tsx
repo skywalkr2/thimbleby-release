@@ -1,4 +1,4 @@
-// The small layout points (finding 3.13): the inspector header stays on one line, the Send back box is at most 72
+// The small layout points (finding 3.13): the inspector header stays on one line, the correction box is at most 72
 // characters wide and its disabled submit says why, and "Whose words" in the hand-in is the segmented control.
 import "@testing-library/jest-dom/vitest";
 import { screen, within } from "@testing-library/react";
@@ -19,7 +19,7 @@ test("the pane header's count (\"1 of 21 · j / k\") does not wrap, and never sh
   expect(count).toMatch(/flex:\s*none/);
 });
 
-test("the Send back box is at most 72 characters wide", () => {
+test("the correction box is at most 72 characters wide", () => {
   const css = read("styles.css");
   expect(css).toMatch(/\.sendback textarea\s*\{[^}]*max-width:\s*var\(--measure\)/);
 });
@@ -40,7 +40,7 @@ const reviewing = (): S["ChangeItem"] => ({
   changeset: { id: "CS-1", summary: "One fact.", status: "applied", reviewed: false, trust: "untrusted", ops: [] },
 });
 
-test("Send back's submit says why it is off until there is a note, and is on once there is one", async () => {
+test("Send correction's submit says why it is off until there is a note, and is on once there is one", async () => {
   const user = userEvent.setup();
   fakeApi({});
   renderApp(
@@ -49,12 +49,12 @@ test("Send back's submit says why it is off until there is a note, and is on onc
     </ol>,
   );
   const form = (await screen.findByRole("textbox")).closest("form")!;
-  const submit = within(form).getByRole("button", { name: "Send back" });
+  const submit = within(form).getByRole("button", { name: "Send correction" });
   expect(submit).toBeDisabled();
   expect(within(form).getByText("Write what to do differently first.")).toBeInTheDocument();
   expect(submit).toHaveAccessibleDescription("Write what to do differently first.");
   await user.type(within(form).getByRole("textbox"), "Shorter");
-  expect(within(form).getByRole("button", { name: "Send back" })).toBeEnabled();
+  expect(within(form).getByRole("button", { name: "Send correction" })).toBeEnabled();
   expect(within(form).queryByText("Write what to do differently first.")).toBeNull();
 });
 

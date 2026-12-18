@@ -8,7 +8,7 @@ from pathlib import Path
 from engine import evaluate as ev
 from engine.ai.adapters import stub
 
-DEMO = Path(__file__).resolve().parent.parent / "workspaces" / "demo-a"
+DEMO = Path(__file__).resolve().parent / "workspaces" / "made-up-a"
 CLOSES = "question-settled-by-a-fix-is-closed"
 STAYS = "question-about-another-ticket-stays-open"
 

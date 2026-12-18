@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from engine import sides, week_ahead, week_plan
+from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.firm_due import firm_due
 from engine.names import People
@@ -66,15 +67,15 @@ def _week(cfg: Any, now: datetime) -> tuple[date, date]:
     return week_plan.week_bounds(cfg, now.astimezone(zone(cfg)).date())
 
 
-def _tasks(store: Any, cfg: Any, last: date) -> list[Item]:
+def _tasks(store: Any, cfg: Any, last: date, now: datetime) -> list[Item]:
     """The person's own open to-dos due through the week, and the promises others made to them that fall due in it."""
     view = store.read()
     people = People(store, cfg)
     pm = people.pm
     found: list[Item] = []
-    for action in view.list("action"):
+    for action in open_only(view):
         d = action.data
-        if d.get("status") != "open" or d.get("reply_owed") or standing_hold(view, d, people):
+        if d.get("reply_owed") or standing_hold(view, d, people, now=now):
             continue
         day = firm_due(d)
         if day is None or day > last:
@@ -92,7 +93,7 @@ def narrowed(store: Any, cfg: Any, now: datetime) -> list[Item]:
     """What the assistant is shown for the week: the due to-dos and promises first, then the week's calendar (what
     happens in it, never a to-do twice). Soonest first within each."""
     first, last = _week(cfg, now)
-    found = sorted(_tasks(store, cfg, last), key=lambda i: (i.day or last, i.text.lower(), i.id))
+    found = sorted(_tasks(store, cfg, last, now), key=lambda i: (i.day or last, i.text.lower(), i.id))
     taken = {i.id for i in found}
     calendar = [
         Item(i.id, i.kind, i.first, i.title, i.detail)

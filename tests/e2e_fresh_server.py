@@ -139,6 +139,12 @@ def main() -> None:
     parser.add_argument("--log", action="store_true")
     parser.add_argument("--test-routes", action="store_true")
     parser.add_argument(
+        "--agent",
+        action="store_true",
+        help="a stand-in command-line agent program the person can name as their AI account "
+        "(`info.json` has its path as `agent_command`)",
+    )
+    parser.add_argument(
         "--no-sent-mail", action="store_true", help="the mail add-on names no sent mail (it does by default)"
     )
     args = parser.parse_args()
@@ -172,6 +178,15 @@ def main() -> None:
         info["install_target"] = str(state / "addons" / SITE)
         # The computer's own add-ons folder, which the journeys check stays untouched.
         info["real_install_target"] = str(default_folder() / SITE)
+    if args.agent:
+        # A program the person names by its path: it starts the stand-in agent with the interpreter the tests run on.
+        program = state / "agent" / "stand-in-agent"
+        program.parent.mkdir()
+        program.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).parent / "fake_agent.py"}" "$@"\n', encoding="utf-8"
+        )
+        program.chmod(0o755)
+        info["agent_command"] = str(program)
     if args.log:
         info["log"] = str(state / "app.log")
         # The app's own log file holds its warnings once it runs (the root logger has a handler then, so nothing reaches

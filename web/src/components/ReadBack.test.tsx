@@ -63,6 +63,7 @@ test("a rule stated in a note shows the four lines and Undo, each overlapping ru
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change({ read_back: back() })],
+    "GET changes/REQ-1": () => change({ read_back: back() }),
     "POST changesets/CS-1/undo": () => ({ restored: [0], skipped: [] }),
   });
   renderApp(<WhatChanged />);
@@ -80,12 +81,12 @@ test("a rule stated in a note shows the four lines and Undo, each overlapping ru
 });
 
 test("a rule that matches nothing now says so in words, and one about no record says nothing is counted", async () => {
-  fakeApi({ "GET changes": () => [change({ read_back: back({ count: 0, items: [], matches_nothing: true }) })] });
+  fakeApi({ "GET changes": () => [change({ read_back: back({ count: 0, items: [], matches_nothing: true }) })], "GET changes/REQ-1": () => change({ read_back: back({ count: 0, items: [], matches_nothing: true }) }) });
   const view = renderApp(<WhatChanged />);
   const lines = await screen.findByRole("region", { name: "What this rule does" });
   expect(lines).toHaveTextContent("Nothing: no open item matches it right now");
   view.unmount();
-  fakeApi({ "GET changes": () => [change({ read_back: back({ count: null, items: [], overlaps: [], unchanged: [] }) })] });
+  fakeApi({ "GET changes": () => [change({ read_back: back({ count: null, items: [], overlaps: [], unchanged: [] }) })], "GET changes/REQ-1": () => change({ read_back: back({ count: null, items: [], overlaps: [], unchanged: [] }) }) });
   renderApp(<WhatChanged />);
   const prose = await screen.findByRole("region", { name: "What this rule does" });
   expect(prose).toHaveTextContent("Nothing to count");
@@ -99,6 +100,7 @@ test("a held contradiction asks which rule wins: the new one retires the old and
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change({ status: "held", reason: "contradicts a rule you already have", held: HELD, read_back: back() })],
+    "GET changes/REQ-1": () => change({ status: "held", reason: "contradicts a rule you already have", held: HELD, read_back: back() }),
     "POST changesets/CS-1/ops/0/rule-answer": () => ({ ok: "CS-1", retired: "CS-9" }),
     "POST changesets/CS-1/ops/0/unrelease": () => ({ restored: [0], skipped: [] }),
     "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }),
@@ -117,6 +119,7 @@ test("a held contradiction can keep the old rule, keep both, or narrow the new o
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET changes": () => [change({ status: "held", reason: "x", held: HELD, read_back: back({ applies: { ...back().applies, projects: [] } }) })],
+    "GET changes/REQ-1": () => change({ status: "held", reason: "x", held: HELD, read_back: back({ applies: { ...back().applies, projects: [] } }) }),
     "GET projects": () => [{ id: "PRJ-1", name: "Launch reading" }, { id: "PRJ-2", name: "Print run" }],
     "POST changesets/CS-1/ops/0/decline": () => ({ ok: "CS-1", request: null }),
     "POST changesets/CS-1/ops/0/rule-answer": () => ({ ok: "CS-1", retired: null }),

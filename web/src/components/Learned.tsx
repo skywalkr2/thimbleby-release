@@ -9,7 +9,7 @@ import { api, type S } from "../lib/api";
 import { useDiscardAct } from "../lib/knowledge-acts";
 import { useAct } from "../lib/act";
 import { reachWords } from "../lib/knowledge";
-import { reachChoices, useReachNames, useReachWords, type ReachChoice } from "../lib/reach";
+import { reachChoices, sideChoices, useReachNames, useReachWords, type ReachChoice } from "../lib/reach";
 import { plainDates } from "../lib/read";
 import { useReadable } from "../lib/readable";
 import { useWords } from "../lib/wording";
@@ -43,20 +43,25 @@ export function useProposal(p: Proposal) {
   const names = useProjectNames();
   const words = useReachWords(names);
   const reach = useReachNames();
-  const choices = useMemo(() => reachChoices(p.applies_to), [p.applies_to]);
+  // A proposal learned on one side reaches that side only, unless the person picks every side.
+  const choices = useMemo(
+    () => (p.reach_side ? sideChoices(p.applies_to, p.reach_side_name ?? "") : reachChoices(p.applies_to)),
+    [p.applies_to, p.reach_side, p.reach_side_name],
+  );
   const [chosen, setChosen] = useState<ReachChoice["id"]>("proposed");
   const [editing, setEditing] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const scope = choices.find((c) => c.id === chosen)?.scope ?? p.applies_to;
   // The chosen reach in plain words, with the projects it leaves out.
-  const reachSaid = reachWords(scope, reach.names, wording);
+  const picked = choices.find((c) => c.id === chosen) ?? choices[0];
+  const reachSaid = p.reach_side ? words(picked) : reachWords(scope, reach.names, wording);
 
   const keep = (text?: string) =>
     act(
       () =>
         api.keepKnowledge(p.id, {
           read_version: p.version,
-          ...(chosen !== "proposed" ? { applies_to: scope } : {}),
+          ...(chosen === "every-side" ? { every_side: true } : chosen !== "proposed" ? { applies_to: scope } : {}),
           ...(text !== undefined && text !== p.text ? { text } : {}),
         }),
       (done) => ({ message: t("toast.learned_kept"), undo: () => api.undo(done.changeset) }),

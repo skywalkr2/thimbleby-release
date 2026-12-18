@@ -7,7 +7,7 @@ report_to: "https://thimbleby.app/api/report"
 pack_catalog: "https://raw.githubusercontent.com/skywalkr2/Thimbleby-Catalog/main/packs.yaml"
 pack_catalog_former:
   - "https://raw.githubusercontent.com/skywalkr2/PMCockpit-Catalog/main/packs.yaml"
-# The public key (base64 text) that signs the product's own catalog feed; empty here and in the demos, filled in by the
+# The public key (base64 text) that signs the product's own catalog feed; empty here, filled in by the
 # release build. With it empty, the product's own feed is refused as unsigned.
 pack_catalog_key: ""
 # Where the app looks for a newer version of itself (the public release repository's list of releases, as the release

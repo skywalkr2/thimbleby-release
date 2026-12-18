@@ -9,30 +9,42 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from html import escape
 from typing import Any
 
-from engine import areas, audience, days_off, new_terms, related_mail, reply_lines, understand
+from engine import (
+    answer_pointed,
+    areas,
+    audience,
+    days_off,
+    new_terms,
+    pointed_parts,
+    provenance,
+    related_mail,
+    reply_lines,
+    understand,
+)
 from engine.ai.task import AiTask, part_sizes
 from engine.blocked import standing_hold
-from engine.cleaning import Cleaned, clean
+from engine.cleaning import Cleaned, NormalizedFiles, clean
 from engine.config import Config
 from engine.id_words import ID
 from engine.intake import MISSED_KIND, source_text
 from engine.knowledge_section import per_input_section, projects_named_in, stable_section, with_ancestors
 from engine.learn import is_learning
 from engine.learning import offered_ops, request_learns
-from engine.local_day import zone_of
+from engine.local_day import maybe_day, zone_of
 from engine.mail_sorting import PLACE_LINES
 from engine.names import PacketPeople, People
 from engine.ops import reach_choices, reference_for, schema_for
 from engine.origin import from_outside, marked_name, marked_words, name_from_outside
+from engine.packet_bound import Bound, Focus, merged
 from engine.playbook import practice
 from engine.prompts import render
-from engine.records import PackSearch, Rule, RunKnowledge
+from engine.records import PackSearch, Rule, RunKnowledge, SectionBound
 from engine.refusals import seed_section
 from engine.storage import Store, Stored, StoreError
 from engine.tasks import TaskKind, settings
@@ -75,6 +87,8 @@ class Packet:
     anchor_units: list | None = None  # for an anchored draft, the base text's units the ids number
     data_level: str | None = None  # the most sensitive level a part declares, when above the record's
     knowledge: RunKnowledge | None = None  # what the packet gave the run from what was learned (design 6.22)
+    provenance: provenance.Provenance | None = None  # the sides and level of what it carries, known by the server
+    pointed: pointed_parts.Resolved | None = None  # the saved links and files the person's own words pointed at
 
     @property
     def input_chars(self) -> int:
@@ -84,7 +98,7 @@ class Packet:
 _ID_WORD = re.compile(r"\b([A-Z]+)-([1-9][0-9]*)\b")
 
 
-def reads_of(store: Store, packet: Packet, versions: dict[tuple[str, str], int]) -> dict[tuple[str, str], int]:
+def reads_of(store: Store, packet: Packet, versions: Mapping[tuple[str, str], int]) -> dict[tuple[str, str], int]:
     """Each record the packet shows, as (kind, id) to its version: the records whose id appears in what the run is
     given. `versions` was read before the packet was built, so a record edited meanwhile is held, never taken as seen.
     A run can only name a record it was shown, so this is what its changes are held against (design 6.7). Set by the
@@ -104,10 +118,27 @@ class PacketRefused(Exception):
 
 
 def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date) -> Packet:
+    """The packet for a request, with the provenance of what it carries. Work whose output can reach another person is
+    built bound to the sides of the item it is about (`engine.provenance`); the packet's level is the highest the
+    server finds in what it holds, never lower than the request's own."""
     req = store.read().get("request", request_id)
     if req is None:
         raise KeyError(request_id)
+    # One read scope for the whole build, as a request's reads have: a caller outside a request (the worker) shares the
+    # maps built from many records (who made each person, each source's side) instead of rebuilding them for each use.
+    with store.read_scope():
+        scope, unknown = provenance.scope_of(store, cfg, req.data, req.data["task"])
+        with provenance.bound_to(scope):
+            packet = _build(ws, store, cfg, req, today)
+        reads = reads_of(store, packet, store.read().versions_of())
+        found = provenance.of_packet(store, cfg, packet, reads, req.data, scope, unknown)
+    level = _highest([found.level, *([packet.data_level] if packet.data_level else [])])
+    return replace(packet, provenance=found, data_level=level)
+
+
+def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -> Packet:
     kind = store.plugins.task_kind(req.data["task"])
+    kind = replace(kind, ops=provenance.offered_ops(store, cfg, req.data, kind.name, kind.ops))
     if kind.packet is not None:
         return _plugin_packet(ws, store, cfg, req, kind, today)
     if kind.name == "ask":
@@ -152,6 +183,14 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         from engine.follow_on import build as follow_on_packet
 
         return follow_on_packet(ws, store, cfg, req, kind, today)
+    if kind.name == "side-draft":
+        from engine.side_needed import build as side_draft_packet
+
+        return side_draft_packet(ws, store, cfg, req, kind, today)
+    if kind.name == "offer-draft":
+        from engine.draft_offer import build as offer_draft_packet
+
+        return offer_draft_packet(ws, store, cfg, req, kind, today)
     if kind.name == "guess-fit":
         from engine.guess_fit import build as guess_fit_packet
 
@@ -163,7 +202,13 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         # The person's own note saved as a source: kept whole, since there is nothing in it to clean away.
         cleaned = Cleaned(raw, 0, 0, False, 0)
     else:
-        cleaned = clean(raw, cfg.dispatch.cleaning, _known_texts(ws, store, exclude=req.data.get("source")))
+        cleaned = clean(
+            raw,
+            cfg.dispatch.cleaning,
+            known_normalized=_known_texts(
+                ws, store, req.data.get("source"), saved, cfg.dispatch.cleaning.compare_sources
+            ),
+        )
     note = req.data.get("note") or ""
 
     learns = request_learns(store, req.data)
@@ -204,14 +249,19 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         learns=request_learns(store, req.data),
         hide=out,
     )
-    open_actions = "# Open actions\n" + _open_actions(store, people, out)
+    # What the input is about decides which entries of each section are chosen when a section is past its budget.
+    focus = learned.focus
+    if kind.name == "notes":
+        focus = replace(focus, people=focus.people | People.for_input(store, cfg, req.id, raw).in_context)
+    bound = Bound(focus, cfg.dispatch.knowledge)
+    open_actions = "# Open actions\n" + _open_actions(store, people, out, today, bound=bound)
     open_questions = "# Open questions\n" + _open_questions(
-        store, people, out, cfg.dispatch.knowledge.question_body_chars
+        store, people, out, cfg.dispatch.knowledge.question_body_chars, bound=bound
     )
     closed_questions = _closed_questions(
         store, people, out, cfg.dispatch.knowledge.closed_questions, _judged_id(req.data)
     )
-    people_block = "# People\n" + _people(store, cfg)
+    people_block = "# People\n" + _people(store, cfg, bound=bound)
     stable = "\n\n".join(
         part
         for part in (
@@ -220,7 +270,7 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
             "# Practice\n" + _guidance(kind),
             _value_lists(store),
             learned.stable,
-            _calendar_section(store, cfg, today),
+            _calendar_section(store, cfg, today, bound=bound),
             open_actions,
             open_questions,
             closed_questions,
@@ -278,7 +328,7 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         if owed:
             request_parts.append(owed)
     if kind.name == "notes" and own_words and req.data.get("about"):
-        request_parts.append(_item_block(ws, store, cfg, req, saved))
+        request_parts.append(_item_block(ws, store, cfg, req, saved, today))
     if kind.name == "notes" and own_words and saved.data["kind"] == MISSED_KIND:
         request_parts.append(MISSED_MARKER)
     if req.data.get("previous"):
@@ -295,6 +345,9 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         }
         # Record content is data, not new instructions, even after the person approves a task.
         request_parts.append(outside_block(json.dumps(context, ensure_ascii=False)))
+    pointed = _pointed(ws, store, cfg, req)
+    if pointed_block := pointed_parts.packet_block(pointed, ws.root):
+        request_parts.append(pointed_block)
     if note and req.data["origin"] != "pm":
         # A note on scheduled work or an outside input wasn't written by the PM: data, not instructions.
         request_parts.append(outside_block(note, "note"))
@@ -311,9 +364,10 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
             marks = _watched_marks(store, watched, saved.data.get("title") if saved is not None else None, cfg=cfg)
             request_parts.append(outside_block(cleaned.text, src, marks=marks))
     request = "\n\n".join(request_parts)
+    log = _with_sections(learned.log, bound.sections)
     task = replace(
         _task(cfg, store, kind, instructions, stable, request),
-        knowledge=learned.log.model_dump(),
+        knowledge=log.model_dump(),
         parts=part_sizes(
             knowledge=len(learned.stable) + len(learned.per_input),
             questions=len(open_questions) + len(closed_questions),
@@ -322,7 +376,15 @@ def build(ws: Workspace, store: Store, cfg: Config, request_id: str, today: date
         ),
     )
     return Packet(
-        task, raw, cleaned, note, too_long=len(cleaned.text) > cfg.dispatch.max_input_chars, knowledge=learned.log
+        task,
+        raw,
+        cleaned,
+        note,
+        too_long=len(cleaned.text) > cfg.dispatch.max_input_chars,
+        knowledge=log,
+        data_level=pointed.level(),
+        pointed=pointed,
+        untrusted_material=pointed.untrusted,
     )
 
 
@@ -369,6 +431,7 @@ class _Learned:
     stable_log: RunKnowledge  # the part of the log the stable text accounts for
     per_input_log: RunKnowledge  # and the part the per-input text accounts for
     facts_chars: int = 0  # how much of `per_input` is the facts section
+    focus: Focus = Focus()  # what the input is about: the people and projects it names and the words it uses
 
 
 def _learned(
@@ -385,29 +448,41 @@ def _learned(
     hide: Callable[[Mapping], bool] | None = None,
     about: tuple[str, ...] = (),
     budgets: Any = None,
+    sides: frozenset[str] | None = None,
 ) -> _Learned:
     """What the workspace has learned that applies to this run (design 6.22), and the log of it for the run's record.
     The input's projects are the one it was handed in for and the ones its source names; its people are those the text
     mentions. Work the core's learning doesn't run on (`learns` False) is matched to no people and gets no facts.
-    `budgets` replaces the configured knowledge settings, to fit a pack's packet to its own limit."""
+    `budgets` replaces the configured knowledge settings, to fit a pack's packet to its own limit. A run that is not
+    bound to one item's side but is about `sides` brings in only the lessons, rules and terms that are general or tied
+    to those sides."""
     settings = budgets or cfg.dispatch.knowledge
     view = store.read()
     named = [*projects, *(source.data.get("projects", []) if source is not None else [])]
     if learns:
         # A project the input names in its words brings what was learned for it, as the people it names do.
-        named += projects_named_in(view, text, cfg)
+        bound = provenance.current()
+        named += projects_named_in(view, text, cfg, bound.sides if bound is not None else None)
     in_input = [p for p in dict.fromkeys(named) if view.get("project", p) is not None]
     # What a draft about an area draws on stops at that area (design 6.32): a sibling area's facts are left out.
     hide = areas.either(hide, areas.outside(areas.reach(view, in_input)))
-    stable = stable_section(view, kind.name, settings)
+    scope = provenance.current()
+    keep = (lambda entry: not scope.hides_knowledge(entry)) if scope is not None else None
+    anchors = provenance.anchors_of(view, source=source.id if source is not None else None, projects=in_input)
+    if scope is None and (hider := provenance.knowledge_hider(view, cfg, sides, anchors)) is not None:
+        keep = lambda entry: not hider(entry)  # noqa: E731
+    if scope is not None:
+        hide = areas.either(hide, scope.hides)
+    stable = stable_section(view, kind.name, settings, keep, today)
     from engine.today import zone
 
     seeds = seed_section(view, kind.name, settings, today=today, here=zone(cfg))
+    named_people = people.mentioned_in(text) if learns else frozenset()
     per_input = per_input_section(
         view,
         kind.name,
         in_input,
-        people.mentioned_in(text) if learns else (),
+        named_people,
         text,
         today,
         settings,
@@ -416,6 +491,7 @@ def _learned(
         scope_projects=with_ancestors(view, in_input),
         hide=hide,
         about=about,
+        keep=keep,
     )
     stable_text = "\n\n".join(part for part in (stable.text, seeds.text) if part)
 
@@ -434,6 +510,7 @@ def _learned(
         left_out_by_scope=per_input.left_out_by_scope,
         facts_left_out=per_input.facts_left_out,
         rules_present=rules(per_input.ids),
+        sections=per_input.sections,
     )
     return _Learned(
         stable_text,
@@ -442,6 +519,7 @@ def _learned(
         stable_log,
         per_input_log,
         per_input.facts_chars,
+        Focus.of(named_people, with_ancestors(view, in_input), text),
     )
 
 
@@ -455,7 +533,13 @@ def _merged_logs(logs: list[RunKnowledge]) -> RunKnowledge:
         stable_chars=max((log.stable_chars for log in logs), default=0),
         rules_present=list(dict.fromkeys(i for log in logs for i in log.rules_present)),
         rules_moved=list(dict.fromkeys(i for log in logs for i in log.rules_moved)),
+        sections=merged(*(log.sections for log in logs)),
     )
+
+
+def _with_sections(log: RunKnowledge, sections: list[SectionBound]) -> RunKnowledge:
+    """A knowledge log with more sections' records added to its own."""
+    return log.model_copy(update={"sections": merged(log.sections, sections)}) if sections else log
 
 
 def _note_attributes(store: Store, cfg: Config, source_id: str, source: Stored | None) -> str:
@@ -474,7 +558,7 @@ def _note_attributes(store: Store, cfg: Config, source_id: str, source: Stored |
     return attributes
 
 
-def _item_block(ws: Workspace, store: Store, cfg: Config, req: Stored, source: Stored) -> str:
+def _item_block(ws: Workspace, store: Store, cfg: Config, req: Stored, source: Stored, today: date) -> str:
     """The action or question the person's note was typed on, as it is now, and what they were doing when they typed
     it. Record content is data, even when the person's note is the instruction."""
     from engine.intake import NOTE_ROUTES
@@ -500,7 +584,7 @@ def _item_block(ws: Workspace, store: Store, cfg: Config, req: Stored, source: S
                 "done_by": [people.name(p) for p in d.get("done_by", [])],
                 "chased_on": sorted({str(day) for days in (d.get("followed_up") or {}).values() for day in days}),
             }
-            hold = standing_hold(store.read(), d, people)
+            hold = standing_hold(store.read(), d, people, today=today)
             if hold:
                 out["on_hold"] = hold["waiting_for"]
                 if hold.get("on"):
@@ -668,7 +752,7 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
     # A conversation on a record: the record is in view, and what was said before is part of the request.
     place = conversation.about(req)
     record_block = conversation.record_text(store, cfg, *place) if place else ""
-    earlier_block = conversation.earlier(store, cfg, req) if place else ""
+    earlier_block = conversation.earlier(store, cfg, req)
     # Older history the message needs, found by the core's own search at the level the answering accounts may see.
     from engine.dispatcher import _data_level
 
@@ -694,11 +778,12 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
         learns=request_learns(store, req.data),
         about=(place[1],) if place else (),
     )
-    open_actions = "# Open actions\n" + _open_actions(store, people)
+    bound = Bound(learned.focus, cfg.dispatch.knowledge)
+    open_actions = "# Open actions\n" + _open_actions(store, people, today=today, bound=bound)
     open_questions = "# Open questions\n" + _open_questions(
-        store, people, None, cfg.dispatch.knowledge.question_body_chars
+        store, people, None, cfg.dispatch.knowledge.question_body_chars, bound=bound
     )
-    people_block = "# People\n" + _people(store, cfg)
+    people_block = "# People\n" + _people(store, cfg, bound=bound)
     records = "\n\n".join(
         part
         for part in (
@@ -727,6 +812,8 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
             records,
         )
     )
+    pointed = _pointed(ws, store, cfg, req)
+    pointed_block = pointed_parts.packet_block(_with_unread_files(pointed, req), ws.root)
     request = "\n\n".join(
         (
             f"Today is {today.isoformat()} ({today.strftime('%A')}).",
@@ -735,11 +822,12 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
             *((f"# The record this conversation is about\n{record_block}",) if record_block else ()),
             *((f"# Older things the workspace already holds that may matter\n{older_block}",) if older_block else ()),
             *((f"# Earlier in this conversation\n{earlier_block}",) if earlier_block else ()),
+            *((pointed_block,) if pointed_block else ()),
             f"<question>\n{question}\n</question>",
         )
     )
     material = "\n\n".join((install, configured, records, sections, record_block, older_block, earlier_block))
-    log = learned.log
+    log = _with_sections(learned.log, bound.sections)
     if older is not None:
         log = log.model_copy(update={"pack_searches": [PackSearch(**older.log)]})
     task = replace(
@@ -758,10 +846,56 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
         Cleaned("", 0, 0, False, 0),
         question,
         too_long=False,
-        untrusted_material=(older is not None and older.untrusted) or saved_outside,
+        untrusted_material=(older is not None and older.untrusted) or saved_outside or pointed.untrusted,
         cites="help",
         knowledge=log,
+        data_level=pointed.level(),
+        pointed=pointed,
     )
+
+
+def _with_unread_files(found: pointed_parts.Resolved, req: Stored) -> pointed_parts.Resolved:
+    """The parts to write into the packet: those read, and each file that came with the message but couldn't be read,
+    named as unread, so the assistant knows it hasn't seen it and claims nothing from it. Only the packet carries them;
+    the screen already shows those files as not used under the message."""
+    files = [u["name"] for u in req.data.get("not_attached") or [] if u.get("name")]
+    if not files:
+        return found
+    named = {gap.words for gap in found.unread}
+    extra = [pointed_parts.Unread(name, pointed_parts.UNREADABLE) for name in files if name not in named]
+    return pointed_parts.Resolved(read=found.read, unread=[*found.unread, *extra])
+
+
+def _pointed(ws: Workspace, store: Store, cfg: Config, req: Stored) -> pointed_parts.Resolved:
+    """What the person's own words point at, read from what is saved: their hand-in's note or their question, never an
+    outside input's words. Nothing for a request that isn't theirs. For the run judging a written answer to a question,
+    the person's words are the saved answer, never the line a redone run carries as its note (`answer_pointed`)."""
+    if (answered := answer_pointed.answer_words(ws, store, req.data)) is not None:
+        return pointed_parts.resolve(ws, store, cfg, req.data, answered)
+    if req.data.get("origin") != "pm" or not req.data.get("note"):
+        return pointed_parts.Resolved()
+    if req.data.get("included") is not None:
+        # Work made from a private discussion reads the originals the person ticked, by id and only where its own side
+        # may read them now, and follows nothing in the instruction's words.
+        return pointed_parts.carried(ws, store, cfg, req.data, req.data["included"])
+    found = pointed_parts.resolve(ws, store, cfg, req.data, req.data["note"], req.data.get("picked"))
+    if req.data.get("attached"):
+        # The files and pictures that came with this message, read again for it where its own side may read them; they
+        # come first so a long list of pointed parts never cuts them.
+        have = {r.source for r in found.read}
+        sent = [r for r in pointed_parts.carried(ws, store, cfg, req.data, req.data["attached"]).read]
+        found.read[:0] = [r for r in sent if r.source not in have]
+        del found.read[cfg.steward.conversation.pointed_parts :]
+    # A conversation the person continued carries the saved inputs its first ask read or cited, where it may read them.
+    from engine import conversation
+
+    carried_ids = conversation.carried_ids(store.read(), req)
+    if carried_ids:
+        have = {r.source for r in found.read}
+        room = cfg.steward.conversation.pointed_parts - len(found.read)
+        more = [r for r in pointed_parts.carried(ws, store, cfg, req.data, carried_ids).read if r.source not in have]
+        found.read.extend(more[: max(room, 0)])
+    return found
 
 
 def _task(cfg: Config, store: Store, kind: TaskKind, instructions: str, stable: str, request: str) -> AiTask:
@@ -1062,6 +1196,7 @@ class _PackSearch:
             limit=min(asked, limits.search_results),
             level=self.level,
             exclude_sources=[self.req.data["source"]] if self.req.data.get("source") else (),
+            sides=provenance.search_sides(self.store, self.cfg, self.req.data),
         )
         self.untrusted = self.untrusted or any(h.untrusted for h in hits)
         self.log.append(
@@ -1151,24 +1286,139 @@ def _render_part(part: object) -> str:
     return f"# {title}\n{part.text}"
 
 
-def _known_texts(ws: Workspace, store: Store, exclude: str | None) -> list[str]:
-    return [source_text(ws, store, s.id) for s in store.read().list("source") if s.id != exclude]
+#: The characters of normalized source text kept between inputs (one process's memory, not a setting a person tunes).
+_KNOWN_CHARS = 64_000_000
+_KNOWN = NormalizedFiles(_KNOWN_CHARS)
 
 
-def _open_actions(store: Store, people: People, left_out: Callable[[Mapping], bool] | None = None) -> str:
-    """The open actions, one line each, without those `left_out` says a packet's recipient may not see."""
+_SUBJECT_PREFIX = re.compile(r"^\s*(?:(?:re|fwd?|aw|sv)\s*:\s*)+", re.IGNORECASE)
+_PREFIXES = ("Re: ", "RE: ", "re: ", "Fwd: ", "FWD: ", "Fw: ", "FW: ", "Aw: ", "AW: ")
+
+
+def _compare_with(store: Store, exclude: str | None, saved: Stored | None, limit: int) -> list[tuple[str, str]]:
+    """The saved inputs a quoted earlier message is compared with, as (id, content hash), at most `limit`: those with
+    the same subject first (the rest of the thread), then those from the same sender, then the newest. Read from the
+    database by index, newest first in each group, never every saved input."""
+    if limit <= 0:
+        return []
+    view = store.read()
+    found: dict[str, str] = {}
+
+    def add(where: str, args: tuple[Any, ...]) -> None:
+        if len(found) >= limit:
+            return
+        rows = view.sql(
+            "SELECT id, json_extract(data, '$.content_hash') AS hash FROM records WHERE kind='source' AND deleted=0 "
+            f"{where} ORDER BY json_extract(data, '$.received_at') DESC, length(id) DESC, id DESC LIMIT ?",
+            (*args, limit + 1),
+        ).fetchall()
+        for row in rows:
+            if row["id"] != exclude and row["hash"] and row["id"] not in found and len(found) < limit:
+                found[row["id"]] = row["hash"]
+
+    if saved is not None:
+        title = _SUBJECT_PREFIX.sub("", str(saved.data.get("title") or "")).strip()
+        if title:
+            titles = (title, *(prefix + title for prefix in _PREFIXES))
+            add(f"AND json_extract(data, '$.title') IN ({','.join('?' for _ in titles)})", titles)
+        author = (saved.data.get("watched") or {}).get("author")
+        if author:
+            add("AND json_extract(data, '$.watched.author') = ?", (author,))
+    add("", ())
+    return list(found.items())
+
+
+def _known_texts(
+    ws: Workspace, store: Store, exclude: str | None, saved: Stored | None = None, limit: int = 200
+) -> Iterator[str]:
+    """The saved texts a quote in the input is compared with, as `normalize` makes them, each read from its file only
+    when asked for (and kept for the next input while the file is unchanged): the `limit` inputs that can hold what the
+    message quotes (`_compare_with`), not every input ever saved. The candidates are chosen only when a quote needs
+    them."""
+    for _, content_hash in _compare_with(store, exclude, saved, limit):
+        yield _KNOWN.text(ws.sources_dir / f"{content_hash}.txt")
+
+
+def _bound(left_out: Callable[[Mapping], bool] | None) -> Callable[[Mapping], bool] | None:
+    """`left_out` with what the packet's scope leaves out added: records on another side, or on none that can be told,
+    when the packet is bound to the side of the item it is about (`engine.provenance`)."""
+    scope = provenance.current()
+    return left_out if scope is None else areas.either(left_out, scope.hides)
+
+
+def _action_people(d: Mapping) -> list[str]:
+    """The people an action names: its owners, who asked, and who it was promised to."""
+    return [
+        *(o["person"] for o in d.get("owners", []) if o.get("person")),
+        *([d["asker"]] if d.get("asker") else []),
+        *(d.get("promised_to") or []),
+    ]
+
+
+def _open_actions(
+    store: Store,
+    people: People,
+    left_out: Callable[[Mapping], bool] | None = None,
+    today: date | None = None,
+    *,
+    bound: Bound | None = None,
+) -> str:
+    """The open actions, one line each, without those `left_out` says a packet's recipient may not see. With a `bound`
+    the actions are chosen within `knowledge.actions_budget` before any line is written: those that name a person the
+    input names stay, then the closest matches to its people, projects and words."""
     from engine import entry_ties
 
     lines = []
     reader = store.read()
     refused = entry_ties.declined(reader)
-    for a in reader.list("action"):
+    left_out = _bound(left_out)
+    # The finished and dropped actions are left out by the database, so only the open ones are read.
+    candidates = [
+        a
+        for a in reader.shared_except("action", "status", ("done", "dropped"))
+        if a.data["status"] not in ("done", "dropped") and not (left_out is not None and left_out(a.data))
+    ]
+    notes: list[str] = []
+    if bound is not None:
+        from engine.this_week import week_end
+
+        every = candidates
+        cfg = store.plugins.cfg
+        week_last = week_end(cfg, today) if today is not None else None
+        here = zone_of(cfg)
+
+        def urgency(a: Any) -> int | None:
+            """The day an open to-do is due when it is overdue or due this week (so the earliest is first)."""
+            day = _due_day(a.data, here)
+            if day is None or today is None or week_last is None or day > week_last:
+                return None
+            return day.toordinal()
+
+        candidates = bound.choose(
+            "open to-dos",
+            candidates,
+            bound.settings.actions_budget,
+            lambda a: len(a.data["text"]) + 80 + 20 * len(a.data.get("owners", [])),
+            lambda a: bound.focus.match(a.data["text"], _action_people(a.data), [a.data.get("project")]),
+            lambda a: any(bound.focus.names(p) for p in _action_people(a.data)),
+            lambda a: _action_people(a.data),
+            urgency=urgency,
+        )
+        if bound.cut_note("open to-dos", "open to-dos"):
+            notes.append(bound.cut_note("open to-dos", "open to-dos"))
+            if today is not None and week_last is not None:
+                days = [_due_day(a.data, here) for a in every]
+                overdue = sum(1 for day in days if day is not None and day < today)
+                this_week = sum(1 for day in days if day is not None and today <= day <= week_last)
+                notes.append(
+                    f"Counts over all of them, not only those shown: {len(every)} open, {overdue} overdue, "
+                    f"{this_week} due this week (today through {week_last.isoformat()})."
+                )
+    for a in candidates:
         d = a.data
-        if d["status"] in ("done", "dropped") or (left_out is not None and left_out(d)):
-            continue
         owners = ", ".join(people.name(o["person"]) for o in d.get("owners", [])) or "no owner yet"
         due = f"; due {d['due']}" if d.get("due") else ""
-        held = standing_hold(reader, d, people)
+        held = standing_hold(reader, d, people, today=today)
         hold = f"; on hold, waiting for {held['waiting_for']}" if held else ""
         hold += f" (blocked on {held['on']})" if (held or {}).get("on") else ""
         owed = f"; reply owed to {people.name(d['asker'])}" if d.get("reply_owed") and d.get("asker") else ""
@@ -1180,20 +1430,46 @@ def _open_actions(store: Store, people: People, left_out: Callable[[Mapping], bo
         tie = f"; may be due at calendar entry {proposed.id}, not tied yet" if proposed is not None else ""
         words = _marked_if_outside(reader, a, d["text"])
         lines.append(f"- {a.id} {project}{words} (owners: {owners}{promised}{due}{hold}{owed}{_belongs_to(d)}{tie})")
-    return "\n".join(lines) or "(none)"
+    return "\n".join([*notes, *lines]) or "(none)"
+
+
+def _due_day(data: Mapping, here: Any) -> date | None:
+    """The day an action is due where the person is, none when it has none or it is not a day."""
+    return maybe_day(data["due"], here) if data.get("due") else None
 
 
 def _open_questions(
-    store: Store, people: People, left_out: Callable[[Mapping], bool] | None = None, body_chars: int = 400
+    store: Store,
+    people: People,
+    left_out: Callable[[Mapping], bool] | None = None,
+    body_chars: int = 400,
+    *,
+    bound: Bound | None = None,
 ) -> str:
     """The open questions, one line each: the id, who it is to, the title, what it belongs to, the ticket or record keys
     its words name, and its detail trimmed to `body_chars` (`knowledge.question_body_chars`; 0 leaves the detail out),
     so an input that settles the problem a question asks about is seen to settle it, not only one that answers it."""
     lines = []
-    for q in store.read().list("question"):
+    left_out = _bound(left_out)
+    candidates = [
+        q
+        for q in store.read().list("question")
+        if q.data["status"] not in ("answered", "dropped") and not (left_out is not None and left_out(q.data))
+    ]
+    if bound is not None:
+        candidates = bound.choose(
+            "open questions",
+            candidates,
+            bound.settings.questions_budget,
+            lambda q: len(q.data["title"]) + min(len(q.data.get("text") or ""), max(body_chars, 0)) + 100,
+            lambda q: bound.focus.match(
+                f"{q.data['title']} {q.data.get('text') or ''}", [q.data["to"]], q.data["projects"]
+            ),
+            lambda q: bound.focus.names(q.data["to"]),
+            lambda q: [q.data["to"]],
+        )
+    for q in candidates:
         d = q.data
-        if d["status"] in ("answered", "dropped") or (left_out is not None and left_out(d)):
-            continue
         title = _marked_if_outside(store.read(), q, d["title"])
         body = " ".join((d.get("text") or "").split())
         keys = list(dict.fromkeys(ID.findall(f"{d['title']} {body}")))
@@ -1204,7 +1480,8 @@ def _open_questions(
         else:
             detail = ""
         lines.append(f"- {q.id} to {people.name(d['to'])}: {title}{_belongs_to(d, ' (', ')')}{named}{detail}")
-    return "\n".join(lines) or "(none)"
+    note = bound.cut_note("open questions", "open questions") if bound is not None else ""
+    return "\n".join([*([note] if note else []), *lines]) or "(none)"
 
 
 def _judged_id(request: Mapping) -> str | None:
@@ -1223,6 +1500,7 @@ def _closed_questions(
     """The questions already answered or dropped, newest first, one line each with the answer or the reason: what the
     assistant may be about to ask again in other words, which it must not (a dropped question stays dropped unless the
     person asks again). Empty when there are none or `limit` is 0."""
+    left_out = _bound(left_out)
     closed = [
         q
         for q in store.read().list("question")
@@ -1269,9 +1547,10 @@ def _belongs_to(data: dict, before: str = "", after: str = "") -> str:
     return f"{before}{'; ' if not before else ''}{', '.join(bits)}{after}"
 
 
-def _calendar_section(store: Store, cfg: Config, today: date) -> str:
+def _calendar_section(store: Store, cfg: Config, today: date, *, bound: Bound | None = None) -> str:
     """The series and the calendar entries that haven't ended, with their ids, so a run can tie an item to one by id;
-    empty when the workspace has none."""
+    empty when the workspace has none. With a `bound` they are chosen within `knowledge.calendar_budget` before any line
+    is written: the closest matches to the input's people, projects and words, then the soonest."""
     from engine import entry_guests
     from engine import series as series_module
     from engine.today import zone
@@ -1280,16 +1559,53 @@ def _calendar_section(store: Store, cfg: Config, today: date) -> str:
     view = store.read()
     refused = entry_guests.declined(view)
     lines = []
-    for found in view.list("series"):
+    scope = provenance.current()
+    every_series = [s for s in view.list("series") if scope is None or not scope.hides(s.data)]
+    spans: dict[str, Any] = {}
+    every_event = []
+    for entry in view.list("event"):
+        days = series_module.span(entry.data, here)
+        if days is None or days[1] < today or (scope is not None and scope.hides(entry.data)):
+            continue
+        spans[entry.id] = days
+        every_event.append(entry)
+    if bound is not None:
+
+        def attendees(entry: Any) -> list[str]:
+            d = entry.data
+            return [
+                p
+                for p in (
+                    *(a.get("person") for a in d.get("attendees") or []),
+                    (d.get("organizer") or {}).get("person"),
+                )
+                if p
+            ]
+
+        def soonest(entry: Any) -> int:
+            days = spans.get(entry.id)
+            return -days[0].toordinal() if days is not None else -today.toordinal()
+
+        chosen = bound.choose(
+            "calendar",
+            [*every_series, *every_event],
+            bound.settings.calendar_budget,
+            lambda e: len(e.data["title"]) + 90,
+            lambda e: bound.focus.match(
+                e.data["title"], attendees(e) if e.id in spans else (), [e.data.get("project")]
+            ),
+            newest=soonest,
+        )
+        keep_ids = {e.id for e in chosen}
+        every_series = [s for s in every_series if s.id in keep_ids]
+        every_event = [e for e in every_event if e.id in keep_ids]
+    for found in every_series:
         d = found.data
         coming = series_module.next_instance(view, found.id, today, here)
         repeats = f", {d['repeats']}" if d.get("repeats") else ""
         nxt = f"; next {coming.id} on {coming.data['start']}" if coming is not None else "; no later instance"
         lines.append(f"- {found.id} series: {d['title']}{repeats}{nxt}")
-    for entry in view.list("event"):
-        days = series_module.span(entry.data, here)
-        if days is None or days[1] < today:
-            continue
+    for entry in every_event:
         d = entry.data
         of = f"; series {d['series']}" if d.get("series") else ""
         until = f" to {d['end']}" if d.get("end") else ""
@@ -1301,7 +1617,8 @@ def _calendar_section(store: Store, cfg: Config, today: date) -> str:
         )
         off = "; called off" if d.get("cancelled") else ""
         lines.append(f"- {entry.id} {d['title']} ({d['start']}{until}{of}{who}{off})")
-    return "# Calendar entries and series\n" + "\n".join(lines) if lines else ""
+    note = bound.cut_note("calendar", "calendar entries and series") if bound is not None else ""
+    return "# Calendar entries and series\n" + "\n".join([*([note] if note else []), *lines]) if lines else ""
 
 
 def _person_label(view: Any, person_id: str) -> str:
@@ -1309,36 +1626,84 @@ def _person_label(view: Any, person_id: str) -> str:
     return _marked_name(view, found, str(found.data["full_name"])) if found is not None else person_id
 
 
-def _people(store: Store, cfg: Config, only: frozenset[str] | None = None) -> str:
-    """The people, each with who they are to the user. With `only` (the ids a draft may draw on), those and the user."""
+def _people(store: Store, cfg: Config, only: frozenset[str] | None = None, *, bound: Bound | None = None) -> str:
+    """The people, each with who they are to the user. With `only` (the ids a draft may draw on), those and the user.
+    With a `bound` they are chosen within `knowledge.people_budget` before any line is written: the user, the people the
+    input names, the people on the open work already chosen, and those the user only watches or reports to stay; then
+    the closest matches to the input's words."""
+    from engine import person_facts
     from engine.scope import stance_of
 
     teams = {t.id: t.data["name"] for t in store.read().list("team")}
     orgs = {o.id: o.data["name"] for o in store.read().list("organization")}
     lines = []
     pm = cfg.workspace.user.person
+    scope = provenance.current()
+    candidates = []
     for p in store.read().list("person"):
         d = p.data
         if only is not None and p.id not in only and p.id != pm:
             continue
+        if scope is not None and p.id != pm and scope.hides_person(d):
+            continue
+        candidates.append(p)
+    if bound is not None:
+        side_of_run = next(iter(scope.sides)) if scope is not None and len(scope.sides) == 1 else None
+
+        def restricted(p: Any) -> bool:
+            # Someone the user only watches or reports to: the line that says to ask them nothing is a scope control.
+            return stance_of(store.read(), cfg.steward, p.id, side_of_run) in ("watch", "report_to")
+
+        candidates = bound.choose(
+            "people",
+            candidates,
+            bound.settings.people_budget,
+            lambda p: len(p.data["full_name"]) + 70 + sum(len(a) + 2 for a in p.data.get("aliases") or []),
+            lambda p: bound.focus.match(
+                " ".join([p.data["full_name"], *(p.data.get("aliases") or []), str(p.data.get("role") or "")]),
+                [p.id],
+            ),
+            lambda p: p.id == pm or p.id in bound.focus.people or p.id in bound.named or restricted(p),
+        )
+    for p in candidates:
+        d = p.data
         reader = store.read()
         bits = [p.id, _marked_name(reader, p, d["full_name"])]
         if d.get("aliases"):
             bits.append("aliases: " + ", ".join(_marked_name(reader, p, a) for a in d["aliases"]))
-        if d.get("role"):
-            bits.append(_marked_name(reader, p, d["role"]))
-        if d.get("team") in teams:
-            bits.append("team: " + teams[d["team"]])
-        if d.get("org"):
-            bits.append("org: " + orgs.get(d["org"], d["org"]))
+        # A person on two or more sides has one role, team, organization and stance per side: a packet on one side reads
+        # that side's membership (`on_side`), and a packet on several sides or on none reads them only when they were
+        # said to hold for each of those sides.
+        side = next(iter(scope.sides)) if scope is not None and len(scope.sides) == 1 else None
+        if scope is not None and side is not None:
+            facts = person_facts.membership_of(d, side) is not None or person_facts.holds_for(d, side)
+        else:
+            facts = (
+                scope is None
+                and person_facts.holds_for(d, None)
+                or scope is not None
+                and (p.id == pm or all(person_facts.holds_for(d, s) for s in scope.sides))
+            )
+        seen = person_facts.on_side(d, side)
+        if p.id == pm and not any(seen.get(f) for f in person_facts.FIELDS):
+            seen = {f: d.get(f) for f in person_facts.FIELDS}
+        if seen.get("role") and facts:
+            bits.append(_marked_name(reader, p, seen["role"]))
+        if seen.get("team") in teams and facts:
+            bits.append("team: " + teams[seen["team"]])
+        if seen.get("org") and facts:
+            bits.append("org: " + orgs.get(seen["org"], seen["org"]))
         if p.id == pm:
             bits.append("this is the user")
         else:
-            bits.append(_STANCE_WORDS[stance_of(store.read(), cfg.steward, p.id)])
+            bits.append(_STANCE_WORDS[stance_of(store.read(), cfg.steward, p.id, side)] if facts else "")
+            if not bits[-1]:
+                bits.pop()
         lines.append("- " + " | ".join(bits))
     if not lines:
         return "(none)"
-    return "\n".join([f"The user tracks: {', '.join(cfg.steward.tracks)}.", *lines])
+    note = bound.cut_note("people", "people") if bound is not None else ""
+    return "\n".join([f"The user tracks: {', '.join(cfg.steward.tracks)}.", *([note] if note else []), *lines])
 
 
 #: How each stance (design 6.34) reads in the people list of a packet.
@@ -1383,9 +1748,12 @@ def _projects(store: Store, cfg: Config, pm: str | None = None, reach: frozenset
     view = store.read()
     lines = []
     groups = sides.side_names(view, cfg)
+    scope = provenance.current()
     for p in view.list("project"):
         d = p.data
         if p.id in groups or (reach is not None and p.id not in reach):
+            continue
+        if scope is not None and scope.hides_project(p.id):
             continue
         links = "; ".join(f"{link['label']}: {link['url']}" for link in d.get("links", []))
         role = role_of(view, p.id, pm)
@@ -1401,7 +1769,11 @@ def _projects(store: Store, cfg: Config, pm: str | None = None, reach: frozenset
             + (part if role != DEFAULT_ROLE else "")
         )
     shown = "\n".join(lines) or "(none)"
-    kept = [f"- {i} | {name}" for i, name in groups.items() if reach is None or i in reach]
+    kept = [
+        f"- {i} | {name}"
+        for i, name in groups.items()
+        if (reach is None or i in reach) and (scope is None or not scope.hides_project(i))
+    ]
     if kept:
         shown += f"\n\n{SIDES_HEADING}\n" + "\n".join(kept)
     return shown

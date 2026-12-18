@@ -72,7 +72,9 @@ def test_organizations_are_kept_from_the_screens(env):
     assert again["org_name"] == "Renamed Co"  # one name, shown everywhere
     assert c.post(f"{api}/organizations/{named['id']}/remove").status_code == 409  # still in use
     new = c.post(f"{api}/organizations", json={"name": "Spare Co"}).json()["id"]
-    assert c.post(f"{api}/organizations", json={"name": "spare co"}).status_code == 409
+    asked = c.post(f"{api}/organizations", json={"name": "spare co"})
+    assert asked.status_code == 409 and asked.headers["X-Cockpit-Needs"] == "same-name"  # asked, then the answer saves
+    assert c.post(f"{api}/organizations", json={"name": "spare co", "distinct": True}).status_code == 200
     assert c.post(f"{api}/people", json={"full_name": "Kim Example", "org": "ORG-999"}).status_code == 404
     assert c.post(f"{api}/people", json={"full_name": "Kim Example", "org": new}).status_code == 200
     unused = c.post(f"{api}/organizations", json={"name": "Gone Co"}).json()["id"]

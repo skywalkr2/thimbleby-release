@@ -239,7 +239,7 @@ test("a read that found an older copy says nothing was compared and never says n
 });
 
 test.each([
-  ["seconds", 40_000, /Not read yet: the service asked to wait\. It is tried again in a minute or so/],
+  ["seconds", 40_000, /Not read yet: the service asked to wait\. It is tried again in about a minute/],
   ["minutes", 150_000, /Not read yet: the service asked to wait\. It is tried again in a few minutes/],
 ])("a source the service asked to wait on for %s says so in words, not by a time of day (H5-07)", async (_name, ms, said) => {
   open([source("slowed", { last: run({ outcome: "throttled", retry_at: new Date(Date.now() + ms).toISOString() }) })]);
@@ -360,6 +360,25 @@ test("Read now reads that source and shows what the read returned", async () => 
   expect(calls.some((c) => c.route === "POST watch/a/read")).toBe(true);
   expect(await screen.findByText("Source a: 4 new")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST watch/b/read")).toBe(false);
+});
+
+test("Read now while that source is already being read says so, then says what that read found when the list shows it ended", async () => {
+  let a = source("a", { items: 3 });
+  const calls = fakeApi({
+    "GET watch": () => [a],
+    "POST watch/a/read": () => ({ ...a, reading_now: true }),
+  });
+  const { client } = renderApp(<Sources onAsk={() => {}} />);
+  const user = userEvent.setup();
+  await choose(user, "Source a", "Read now");
+  expect(await screen.findByText("Source a is already being read. What that read finds will show here when it ends.")).toBeInTheDocument();
+  // The previous read's result is not given as this press's.
+  expect(screen.queryByText(/^Source a: /)).toBeNull();
+  expect(calls.filter((c) => c.route === "POST watch/a/read")).toHaveLength(1);
+  // The other read ends: the list now shows a later read, and its result is said.
+  a = source("a", { last: run({ new: 2, started_at: "2026-03-04T10:35:00+00:00" }), items: 5 });
+  await client.invalidateQueries({ queryKey: ["watch"] });
+  expect(await screen.findByText("Source a: 2 new")).toBeInTheDocument();
 });
 
 test("a read that fails says why in the message", async () => {
@@ -1112,13 +1131,15 @@ describe("a source's menu", () => {
       const form = await screen.findByRole("form", { name: "Add mail, calendar or folder" });
       await continueAdd(user, form);
       const pick = await within(form).findByLabelText("Account to read");
+      // The panel is settled once its fields are drawn and the cursor has landed inside it; the list is opened only after that.
+      await waitFor(() => expect(within(form).getByLabelText("About folder")).toBeInTheDocument());
+      await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement));
       expect(within(await snapshotOf(pick)).getAllByRole("option").map((o) => o.textContent)).toEqual([
         "Choose an account",
         "pat@example.com",
         "sam@example.com",
       ]);
       const save = within(form).getByRole("button", { name: "Add connection" });
-      await waitFor(() => expect(within(form).getByLabelText("About folder")).toBeInTheDocument());
       expect(save).toBeDisabled(); // several accounts: one must be chosen
       await user.type(within(form).getByLabelText("About folder"), "INBOX");
       await user.selectOptions(pick, "sam@example.com");
@@ -1203,6 +1224,71 @@ describe("a source's menu", () => {
     await waitFor(() => expect(body(calls, "POST watch/sources/a/remove")).toEqual({ fingerprint: "fp-1" }));
     expect(await screen.findByText("Removed Source a. What it already brought in stays.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  test("Undo after Remove puts the source back as it was", async () => {
+    const user = userEvent.setup();
+    const { calls } = open([source("a")], {
+      "POST watch/sources/a/remove": () => SAVED([{ id: "a", settings: { path: "a-folder" } }], []),
+      "POST settings": () => ({ changes: [], fingerprint: "fp-3", needs_restart: false }),
+    });
+    await choose(user, "Source a", "Remove");
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      const saved = calls.filter((c) => c.route === "POST settings");
+      expect(saved).toHaveLength(1);
+      expect(JSON.stringify(saved[0]!.body)).toContain("a-folder");
+    });
+  });
+
+  test("when removing deletes a saved sign-in at once, Remove asks first, says the sign-in is lost even if Undo restores the source, and removes nothing until it is confirmed", async () => {
+    const user = userEvent.setup();
+    const { calls } = open([source("a", { removal_deletes_sign_in: true })], {
+      "POST watch/sources/a/remove": () => SAVED([{ id: "a" }], []),
+    });
+    await choose(user, "Source a", "Remove");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Its saved sign-in is deleted from this computer now\. Undo brings Source a back, but not the sign-in/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(calls.some((c) => c.route === "POST watch/sources/a/remove")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(calls.some((c) => c.route === "POST watch/sources/a/remove")).toBe(false);
+    await choose(user, "Source a", "Remove");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove it and delete the sign-in" }));
+    await waitFor(() => expect(body(calls, "POST watch/sources/a/remove")).toEqual({ fingerprint: "fp-1", delete_sign_in: true }));
+  });
+
+  test("a screen that was out of date: the server refuses, the question opens with the cursor on Cancel, its button sends the yes, and Cancel sends nothing more", async () => {
+    const user = userEvent.setup();
+    const { calls } = open([source("a", { removal_deletes_sign_in: false })], {
+      "POST watch/sources/a/remove": (sent) =>
+        (sent as { delete_sign_in?: boolean }).delete_sign_in
+          ? SAVED([{ id: "a" }], [])
+          : new Refuse(428, "Removing this deletes its saved sign-in from this computer now."),
+    });
+    await choose(user, "Source a", "Remove");
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Its saved sign-in is deleted from this computer now\. Undo brings Source a back, but not the sign-in/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(screen.queryByText(/Removing this deletes its saved sign-in/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((c) => c.route === "POST watch/sources/a/remove")).toHaveLength(1);
+    await choose(user, "Source a", "Remove");
+    dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Remove it and delete the sign-in" }));
+    await waitFor(() => expect(calls.filter((c) => c.route === "POST watch/sources/a/remove").at(-1)?.body).toEqual({ fingerprint: "fp-1", delete_sign_in: true }));
+  });
+
+  test("with nothing saved to lose, even with no grace period, Remove acts at once with Undo and asks nothing", async () => {
+    const user = userEvent.setup();
+    const { calls } = open([source("a", { removal_deletes_sign_in: false })], {
+      "GET settings": () => ({ ...stored([{ id: "a", settings: { path: "a-folder" } }]), kept_secrets_undo_minutes: 0 }),
+      "POST watch/sources/a/remove": () => SAVED([{ id: "a" }], []),
+    });
+    await choose(user, "Source a", "Remove");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(body(calls, "POST watch/sources/a/remove")).toEqual({ fingerprint: "fp-1" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 
   test("Remove says when the password kept for the source is deleted from this computer, once Undo can't need it", async () => {
@@ -1435,7 +1521,6 @@ const listed = (extra: Partial<S["PackView"]> = {}): S["PackView"] => ({
   homepage: null,
   homepage_domain: null,
   install: "install it",
-  demo: false,
   compatible: null,
   installed_version: null,
   removable: false,
@@ -1466,6 +1551,7 @@ test("a connection whose add-on isn't installed names the add-on in plain words 
   expect(await within(item).findByText("Calendar add-on isn't installed, so this connection can't be read.")).toBeInTheDocument();
   expect(item).not.toHaveTextContent("gone/calendar");
   await user.click(within(item).getByRole("button", { name: "Install Calendar add-on" }));
+  await user.click(within(await screen.findByRole("dialog", { name: /^Before you install/ })).getByRole("button", { name: "Install" }));
   await waitFor(() => expect(installed).toBe(true));
   expect(calls.filter((c) => c.route === "POST packs/gone/install")).toHaveLength(1);
   // Installed, it waits for a restart the person chooses: the row says so with Restart now, and never restarts by itself.
@@ -1552,6 +1638,33 @@ describe("several accounts", () => {
   const openAccounts = (sources: Source[]) =>
     open(sources, { "GET sign-ins": () => [signIn([{ address: ALEX, status: "signed_in" }, { address: BLAKE, status: "expired" }, { address: CASEY, status: "signed_in" }])] });
 
+  test("every control on every connection has a name no other connection's control shares, so a screen reader can tell them apart (S-0126)", async () => {
+    const refused = run({ outcome: "failed", error_kind: "auth", started_at: "2026-03-04T11:00:00+00:00" });
+    openAccounts([
+      mailSource("a1", ALEX),
+      mailSource("a2", ALEX, { label: `Calendar, ${ALEX}`, reads: ["calendar"] }),
+      mailSource("b1", BLAKE, { last: refused, account_state: "expired", problem: "The service asked to sign in again." }),
+      mailSource("b2", BLAKE, { label: `Calendar, ${BLAKE}`, reads: ["calendar"], last: refused, account_state: "expired" }),
+      mailSource("c1", CASEY),
+      mailSource("c2", CASEY, { label: `Calendar, ${CASEY}`, reads: ["calendar"] }),
+      source("f1"),
+      source("f2"),
+    ]);
+    await row("Source f2");
+    await screen.findAllByRole("region", { name: new RegExp(`^${ALEX}|^${BLAKE}|^${CASEY}`) });
+    const list = screen.getByRole("list", { name: "Connections" });
+    const names = within(list)
+      .getAllByRole("button")
+      .map((b) => (b.getAttribute("aria-label") ?? b.textContent ?? "").trim());
+    expect(names.length).toBeGreaterThan(8);
+    const repeated = names.filter((n, i) => names.indexOf(n) !== i);
+    expect(repeated).toEqual([]);
+    // Each connection's own menu button names that connection.
+    for (const label of [`Inbox, ${ALEX}`, `Calendar, ${ALEX}`, `Inbox, ${BLAKE}`, `Calendar, ${CASEY}`, "Source f1", "Source f2"]) {
+      expect(names).toContain(`More actions for ${label}`);
+    }
+  });
+
   test("one account that has to sign in is one card naming it with Sign in again, and its rows say so, not Failed or Read", async () => {
     const refused = run({ outcome: "failed", error_kind: "auth", started_at: "2026-03-04T11:00:00+00:00" });
     openAccounts([
@@ -1632,4 +1745,17 @@ describe("several accounts", () => {
     await waitFor(() => expect(saved).toHaveLength(1));
     expect((saved[0] as { changes: Record<string, Array<{ sides: string[] }>> }).changes["watch.sources"][0].sides).toEqual(["PRJ-2"]);
   });
+});
+
+test("a folder with no new file for a while says so with the date and never says nothing is new", async () => {
+  open([source("quiet", { last: run(), quiet_since: "2026-09-01T09:00:00Z" })]);
+  const quiet = await row("Source quiet");
+  expect(quiet).toHaveTextContent("No new files since");
+  expect(quiet).toHaveTextContent("Whether it is still syncing can't be seen from here");
+  expect(quiet).not.toHaveTextContent("Nothing new");
+});
+
+test("a folder that changed lately, or says nothing about its age, keeps Nothing new", async () => {
+  open([source("fresh", { last: run() })]);
+  expect(await row("Source fresh")).toHaveTextContent("Nothing new");
 });

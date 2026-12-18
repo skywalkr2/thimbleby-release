@@ -1,5 +1,5 @@
-"""What the app handled for the person (design 7.20): two lists on one screen, by whether the assistant read the item,
-and the choices a row offers.
+"""What the app handled for the person (design 7.20): three lists on one screen and the choices a row offers. The
+first, work taken care of, is `engine.handled_work`; the other two are by whether the assistant read the item.
 
 - **Set aside before reading**: what was sorted away before the assistant read it. Mail sorted away by a rule or by the
   sorting (`snapshot.set_aside`, not confirmed; the folder itself is `engine.set_aside`), and a change a triage rule
@@ -22,6 +22,7 @@ where it came from. Nothing here changes the mailbox.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
@@ -31,6 +32,7 @@ from engine import change_rows, closes, set_aside, sides
 from engine.connectors import CORE, declared_reads, reads
 from engine.mail_kinds import kind_of
 from engine.storage import StoreError, WriteContext
+from engine.storage.store import id_number
 from engine.watch import VERSION_RULE
 
 Tab = Literal["set_aside", "closed", "read"]
@@ -131,19 +133,26 @@ def _expired(handled_at: Any, cutoff: datetime) -> bool:
     return moment is not None and moment < cutoff
 
 
-def _mail_requests(view: Any) -> dict[tuple[str, str], list[Any]]:
-    """Every request for a watched item, by (source, key), oldest first."""
-    watched_of = {
-        s.id: s.data.get("watched") or {} for s in view.list("source") if (s.data.get("watched") or {}).get("key")
-    }
-    found: dict[tuple[str, str], list[Any]] = {}
-    for req in view.list("request"):
-        watched = watched_of.get(req.data.get("source") or "")
-        if watched:
-            found.setdefault((watched["source"], watched["key"]), []).append(req)
+def _mail_requests(view: Any, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[Any]]:
+    """Every request for each of these watched items, by (source, key), oldest first."""
+    found = view.requests_of_watched(pairs)
     for requests in found.values():
         requests.sort(key=lambda r: str(r.data["created_at"]))
     return found
+
+
+def _read_nothing_pairs(view: Any) -> list[tuple[str, str]]:
+    """The watched items (source, key) whose latest request could be one that read the mail with nothing to do: those
+    with a request whose change recorded no op."""
+    quiet = view.requests_of_changesets(view.changesets_without_ops())
+    sources = view.get_many("source", {r.data["source"] for r in quiet if r.data.get("source")})
+    pairs = []
+    for request in quiet:
+        source = sources.get(request.data.get("source") or "")
+        watched = (source.data.get("watched") if source is not None else None) or {}
+        if watched.get("key"):
+            pairs.append((watched["source"], watched["key"]))
+    return pairs
 
 
 def _read_nothing(view: Any, requests: list[Any]) -> Any | None:
@@ -191,15 +200,23 @@ def _row(
 
 def _closed_rows(view: Any, cfg: Any, labels: dict[str, str], said: dict[str, str | None], cutoff: datetime) -> list:
     """The changes a rule closed before the assistant read them, of any kind of item, each from when it was closed."""
-    links = {
-        (s.data["source"], s.data["key"]): set_aside.offerable_link(s.data.get("link")) for s in view.list("snapshot")
+    closed = [
+        req
+        for req in view.marked("request", "auto_closed")
+        if req.data.get("auto_closed") and not _expired(req.data["created_at"], cutoff)
+    ]
+    saved = view.get_many("source", {r.data["source"] for r in closed if r.data.get("source")})
+    wanted = {
+        (w["source"], w["key"]) for source in saved.values() if (w := source.data.get("watched") or {}).get("key")
     }
+    links: dict[tuple[str, str], Any] = {}
+    for found in view.snapshots_by_key(wanted).values():
+        for snap in found:  # in id order, so the latest of an item's snapshots is the one kept
+            links[(snap.data["source"], snap.data["key"])] = set_aside.offerable_link(snap.data.get("link"))
     out = []
-    for req in view.list("request"):
-        mark = req.data.get("auto_closed")
-        if not mark or _expired(req.data["created_at"], cutoff):
-            continue
-        source = view.get("source", req.data["source"]) if req.data.get("source") else None
+    for req in closed:
+        mark = req.data["auto_closed"]
+        source = saved.get(req.data["source"]) if req.data.get("source") else None
         watched = (source.data.get("watched") if source else None) or {}
         out.append(
             {
@@ -238,11 +255,13 @@ def rows(ws: Any, store: Any, cfg: Any, tab: Tab, now: datetime | None = None) -
     cutoff = kept_since(cfg, now)
     labels = {s.id: s.label or s.id for s in cfg.watch.sources}
     out: list[dict[str, Any]] = []
-    requests = _mail_requests(view)
     if tab in ("set_aside", "closed"):
         out = _closed_rows(view, cfg, labels, declared(store), cutoff)
-        for item in set_aside.folder(ws, store, cfg):
-            snap = view.get("snapshot", item["id"])
+        folder = set_aside.folder(ws, store, cfg)
+        kept = view.get_many("snapshot", [item["id"] for item in folder])
+        requests = _mail_requests(view, [(s.data["source"], s.data["key"]) for s in kept.values()])
+        for item in folder:
+            snap = kept[item["id"]]
             mark = snap.data.get("set_aside") or {}
             if _expired(mark.get("at") or snap.data.get("seen_at"), cutoff):
                 continue
@@ -266,7 +285,13 @@ def rows(ws: Any, store: Any, cfg: Any, tab: Tab, now: datetime | None = None) -
                 )
             )
     else:
-        for snap in view.list("snapshot"):
+        pairs = _read_nothing_pairs(view)
+        requests = _mail_requests(view, pairs)
+        listed = sorted(
+            (snap for found in view.snapshots_by_key(pairs).values() for snap in found),
+            key=lambda snap: (id_number(snap.id) or 0, snap.id),
+        )
+        for snap in listed:
             data = snap.data
             if not data.get("message") or data.get("deleted") or data.get("gone") or data.get("set_aside"):
                 continue
@@ -382,6 +407,13 @@ def reason_group(row: dict[str, Any]) -> tuple[str, str | None]:
     return (reason, reason or None)
 
 
+def _work_count(ws: Any, store: Any, cfg: Any, now: datetime, side: str | None) -> int:
+    """How many results the list of work taken care of holds (`engine.handled_work`), under the same side choice."""
+    from engine import handled_work
+
+    return len(handled_work.results(ws, store, cfg, now, side))
+
+
 def listing(
     ws: Any,
     store: Any,
@@ -433,28 +465,41 @@ def listing(
         "item": item or None,
         "kept_days": cfg.watch.handled_keep_days,
         "page_rows": cfg.ui.handled_rows_shown,
-        "counts": {t: len(found) for t, found in all_rows.items()},
+        "counts": {**{t: len(found) for t, found in all_rows.items()}, "work": _work_count(ws, store, cfg, now, side)},
         "kinds": [{"item": k, "count": n} for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))],
         "groups": ordered,
     }
 
 
-def counts(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> dict[str, int]:
+def counts(ws: Any, store: Any, cfg: Any, now: datetime | None = None, side: str | None = None) -> dict[str, int]:
     """How many each of the two lists holds, and how many of the mail in both came in on the person's day (`today`),
-    for a line that only counts."""
+    for a line that only counts. With a `side`, only what came from a source that serves that side is counted, as the
+    lists are under the same choice."""
     from engine.today import zone
 
     now = now or datetime.now(UTC)
     here = zone(cfg)
     day = now.astimezone(here).date()
-    found = {t: rows(ws, store, cfg, t, now) for t in TABS}
+    view = store.read()
+    found = {
+        t: [
+            r
+            for r in rows(ws, store, cfg, t, now)
+            if side is None or sides.watch_source_in_side(view, cfg, r.get("source_id"), side)
+        ]
+        for t in TABS
+    }
     came_today = sum(
         1
         for listed in found.values()
         for row in listed
         if row["item"] == "mail" and _moment(row["received"]).astimezone(here).date() == day
     )
-    return {**{t: len(listed) for t, listed in found.items()}, "today": came_today}
+    return {
+        **{t: len(listed) for t, listed in found.items()},
+        "work": _work_count(ws, store, cfg, now, side),
+        "today": came_today,
+    }
 
 
 def read_row(ws: Any, store: Any, cfg: Any, snapshot_id: str) -> dict[str, Any] | None:
@@ -497,7 +542,11 @@ def _earlier_work(view: Any, snapshot_id: str) -> tuple[Any, Any] | None:
     if snap is None or not snap.data.get("message"):
         return None
     live = [
-        r for r in _mail_requests(view).get((snap.data["source"], snap.data["key"]), []) if not r.data.get("dismissed")
+        r
+        for r in _mail_requests(view, [(snap.data["source"], snap.data["key"])]).get(
+            (snap.data["source"], snap.data["key"]), []
+        )
+        if not r.data.get("dismissed")
     ]
     earlier = live[-1] if live else None
     cs = (
@@ -554,7 +603,9 @@ def take_back_read(store: Any, snapshot_id: str) -> None:
     snap = view.get("snapshot", snapshot_id)
     if snap is None or not snap.data.get("message"):
         raise StoreError("That isn't a message the app is holding.")
-    requests = _mail_requests(view).get((snap.data["source"], snap.data["key"]), [])
+    requests = _mail_requests(view, [(snap.data["source"], snap.data["key"])]).get(
+        (snap.data["source"], snap.data["key"]), []
+    )
     live = [r for r in requests if not r.data.get("dismissed")]
     latest = live[-1] if live else None
     if latest is None or latest.data["state"] != "queued":

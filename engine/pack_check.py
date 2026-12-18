@@ -36,7 +36,7 @@ Publishing a pack (the process every plugin repository follows; the catalog's PU
    host's session. A plugin repository never writes to the catalog itself.
 
 5. **The host verifies and proposes:** the host's session checks the release again itself (the same check, the
-   pack's tests, a run in the demo sandbox) and opens a pull request on the catalog with the entry, saying what the
+   pack's tests, a run in a throwaway workspace) and opens a pull request on the catalog with the entry, saying what the
    pack adds, reaches and keeps, and what changed in what it asks for since its last listing.
 
 6. **The owner decides:** the pack is listed only once the owner has said it may be, and the pull request is merged
@@ -128,7 +128,7 @@ def check(plugin: Path | str, entry_path: Path | None = None) -> Report:
             f"plugin_api {manifest.plugin_api} {'includes' if window == 'current' else 'excludes'} "
             f"this host's {PLUGIN_API_VERSION}"
         )
-    _load_in_demo(manifest.name if installed else str(folder), manifest.name, report)
+    _load_in_throwaway(manifest.name if installed else str(folder), manifest.name, report)
     if entry_path is not None:
         _check_entry(entry_path, manifest, report, folder)
     return report
@@ -146,28 +146,28 @@ def _installed(name: str) -> Path | None:
     return None
 
 
-def _load_in_demo(plugin: str, name: str, report: Report) -> None:
-    """Turn the pack on in a throwaway demo workspace (its folder linked, or installed by name) and see whether it
+def _load_in_throwaway(plugin: str, name: str, report: Report) -> None:
+    """Turn the pack on in a throwaway workspace (its folder linked, or installed by name) and see whether it
     loads."""
     from engine.cli import add_plugin
     from engine.config import load_config
-    from engine.shipped import demo
+    from engine.shipped import made_up_workspace_found
     from engine.storage import Store
     from engine.workspace import Workspace, init_workspace
 
     with tempfile.TemporaryDirectory(prefix="cockpit-pack-check-") as tmp:
-        ws = init_workspace(Path(tmp) / "demo", template=demo("demo-b"), git=False)
+        ws = init_workspace(Path(tmp) / "try", template=made_up_workspace_found(), git=False)
         add_plugin(Workspace(ws.root), plugin)
         try:
             cfg = load_config(ws.config_dir, env={})
         except Exception as err:  # noqa: BLE001 - any refusal is the finding
-            report.failed.append(f"the demo workspace refused its settings with the pack on: {err}")
+            report.failed.append(f"the throwaway workspace refused its settings with the pack on: {err}")
             return
         store = Store(ws.db_path, cfg=cfg)
         try:
             status = store.plugins.status.get(name)
             if store.plugins.active(name):
-                report.passed.append("it loads and registers in a demo workspace")
+                report.passed.append("it loads and registers in a throwaway workspace")
                 for note in status.notes if status else []:
                     report.failed.append(f"it loads, with a note: {note}")
                 if any(line.group is None for owner, line in store.plugins.today() if owner == name):
@@ -177,7 +177,7 @@ def _load_in_demo(plugin: str, name: str, report: Report) -> None:
                     )
             else:
                 reason = status.reason if status else "it wasn't found"
-                report.failed.append(f"it doesn't load in a demo workspace: {reason}")
+                report.failed.append(f"it doesn't load in a throwaway workspace: {reason}")
         finally:
             store.close()
 

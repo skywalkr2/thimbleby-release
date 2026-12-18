@@ -16,6 +16,7 @@ import { api, ApiError, type S } from "../lib/api";
 import { clearDrafts, useDraftState, useRestored } from "../lib/draft";
 import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
+import { useSayKept } from "../lib/undo-kept";
 import { useContinue, useHasContinueSlot } from "../lib/walkthrough-continue";
 import { useWords } from "../lib/wording";
 import { insideLines, sideSummary, workLines } from "../lib/work-lines";
@@ -460,6 +461,8 @@ export function SavedSide(props: {
   position: number;
   inside: string[];
   onChanged: () => Promise<unknown>;
+  /** Said the moment the server answers that the side is removed, so its row leaves before the lists are read again. */
+  onGone?: (project: string) => void;
   onProblem: (err: unknown, again?: () => void) => void;
   onClear: () => void;
   /** "setup": Remove at once while nothing is filed under the side, and asking what happens to what is filed when something
@@ -473,6 +476,7 @@ export function SavedSide(props: {
   const offline = useConnection().offline;
   const { side } = props;
   const { push } = useToasts();
+  const sayKept = useSayKept();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(side.name);
   const [busy, setBusy] = useState(false);
@@ -506,12 +510,13 @@ export function SavedSide(props: {
     props.onClear();
     try {
       await api.removeSide(side.project);
-      await props.onChanged();
+      props.onGone?.(side.project);
+      void props.onChanged().catch(() => undefined);
       // Taking a side back out acts at once; Undo brings it back with its projects, its kind and its place.
       push({
         message: t("walkthrough.work.removed", { name: side.name }),
         undo: async () => {
-          await api.restoreSide(side.project, { kind: side.kind, position: props.position });
+          await api.restoreSide(side.project, { kind: side.kind, position: props.position, hours: side.hours ?? null });
           await props.onChanged();
         },
       });
@@ -529,7 +534,8 @@ export function SavedSide(props: {
     try {
       const done = await api.removeSideWithWork(side.project, where, withOrganization ? "remove" : "keep");
       setAsking(false);
-      await props.onChanged();
+      props.onGone?.(side.project);
+      void props.onChanged().catch(() => undefined);
       push({
         message:
           where === "end" && done.acts.length > 0
@@ -538,9 +544,12 @@ export function SavedSide(props: {
         undo: async () => {
           // The one Undo also takes back the notes the ending drafted, while none has gone out, and the organization that
           // went with it (first, as it was removed last).
-          for (const companion of done.companions ?? []) await api.undo(companion);
-          await api.undo(done.changeset);
+          const reports = [];
+          for (const companion of done.companions ?? []) reports.push(await api.undo(companion));
+          reports.push(await api.undo(done.changeset));
           await props.onChanged();
+          // A note the ending drafted that already went, or still can, is said once, in the shared Undo words.
+          sayKept({ kept: reports.flatMap((r) => r.kept ?? []) });
         },
       });
     } catch (err) {

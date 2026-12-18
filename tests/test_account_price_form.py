@@ -132,3 +132,37 @@ def test_a_programs_example_models_have_display_names_and_no_two_share_a_role_or
         labels = [kind["model_labels"].get(m, m) for m in kind["model_examples"]]
         assert len(labels) == len(set(labels)), kind["id"]
         assert all(kind["model_labels"].get(m) not in (None, m) for m in kind["model_roles"]), kind["id"]
+
+
+def test_an_account_view_says_its_content_levels_and_whether_its_price_is_known(web):
+    ws, c, api = web
+    base = {
+        "name": "priced",
+        "adapter": PAID["adapter"],
+        "endpoint": PAID["id"],
+        "key_ref": "env:SOME_KEY",
+        "models": {"everyday": "model-without-price"},
+    }
+    given = {"everyday": {"input_per_million": 0.25, "output_per_million": 1.25}}
+    for extra in ({"name": "priced", "prices": given}, {"name": "unpriced"}):
+        fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
+        assert c.post(f"{api}/ai/accounts", json={**base, **extra, "fingerprint": fingerprint}).status_code == 200
+    by_name = {a["name"]: a for a in c.get(f"{api}/ai/accounts").json()}
+    assert by_name["priced"]["price"] == {
+        "kind": "priced",
+        "uses": [{"tiers": ["routine", "deep"], "input_per_million": 0.25, "output_per_million": 1.25}],
+        "varies": False,
+    }
+    assert by_name["unpriced"]["price"]["kind"] == "unknown" and by_name["unpriced"]["price"]["uses"] == []
+    # No levels set: every level.
+    assert by_name["priced"]["content_levels"] is None
+    # With levels set on the account: exactly those.
+    import yaml
+
+    path = ws.config_dir / "ai.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["content_levels"] = {**(data.get("content_levels") or {}), "lvl-a": "x", "lvl-b": "y"}
+    data["providers"]["priced"]["content_levels"] = ["lvl-a"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    again = {a["name"]: a for a in c.get(f"{api}/ai/accounts").json()}
+    assert again["priced"]["content_levels"] == ["lvl-a"] and again["unpriced"]["content_levels"] is None

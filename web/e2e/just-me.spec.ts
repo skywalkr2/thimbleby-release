@@ -172,6 +172,14 @@ test.describe('"Just me" sees no work words', () => {
     await expect(page.getByRole("link", { name: seeded.area.name })).toBeVisible(LOADED);
   });
 
+  test("Handled for you names its first tab Taken care of, not Work taken care of", async ({ page }) => {
+    await go(page, "work/handled");
+    await heading(page, "Handled for you");
+    const tabs = page.getByRole("group", { name: "Which list" });
+    await expect(tabs.getByRole("button", { name: /^Taken care of/ })).toBeVisible(LOADED);
+    await expect(tabs.getByRole("button", { name: /^Work taken care of/ })).toHaveCount(0);
+  });
+
   test("People shows who they are and how to reach them in one line, with no Organization filter or Organizations", async ({ page }) => {
     await page.evaluate(() => {
       window.location.hash = "records/people";

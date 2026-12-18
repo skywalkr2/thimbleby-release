@@ -12,6 +12,7 @@ missing. Work the app started carries its kind of task and what it is about, whi
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -53,20 +54,21 @@ def title_for(
     *,
     people: People,
     skip: list[str],
-    head: str = "",
+    head: str | Callable[[], str] = "",
     watched_kind: str | None = None,
     min_words: int = 1,
     subject: str = "",
 ) -> Title:
     """The title of one request: `source` is its input's record (if any), `changeset` the assistant's answer (if any),
-    `head` the beginning of the input's text, `watched_kind` "email" or "calendar" when the watched item said what
+    `head` the beginning of the input's text (or a function that reads it, called only when the title needs it),
+    `watched_kind` "email" or "calendar" when the watched item said what
     it was, and `subject` the words of the record work the app started is about. A topic from the assistant with fewer
     than `min_words` words (a bare "Noted.") gives way to the input's first line only when that line is whole."""
-    skipping = [re.compile(p, re.IGNORECASE) for p in skip]
+    skipping = _compiled(tuple(skip))
     assistant = (changeset or {}).get("topic") or ""
 
-    def topic_from(text: str) -> str:
-        return _topic(assistant, text, skipping, min_words)
+    def topic_from() -> str:
+        return _topic(assistant, head() if callable(head) else head, skipping, min_words)
 
     if source is None:
         note = request.get("note") or ""
@@ -77,24 +79,28 @@ def title_for(
             # A change the person made on a screen (setting something up, an edit) carries its own summary as the
             # request's note: it is worded by what it did, not as a note they wrote.
             if changeset is not None and note and note == changeset.get("summary"):
-                return Title("screen", None, None, topic_from(note))
-            return Title("note", None, None, topic_from(note))
+                return Title("screen", None, None, _topic(assistant, note, skipping, min_words))
+            return Title("note", None, None, _topic(assistant, note, skipping, min_words))
         return Title("task", None, None, assistant, request.get("task") or None, subject)
     watched = source.get("watched")
     if watched:
         sender = watched.get("author")
         person, shown = _who(sender, people)
-        return Title(
-            watched_kind or "change", person, shown, _clean_subject(source.get("title") or "") or topic_from(head)
-        )
+        return Title(watched_kind or "change", person, shown, _clean_subject(source.get("title") or "") or topic_from())
     if source.get("trust") == "trusted":
         # The words typed to answer a question are the person's answer, though they are kept as a note.
-        return Title("answer" if source.get("kind") == ANSWER_NOTE else "note", None, None, topic_from(head))
-    headers = _headers(head)
+        return Title("answer" if source.get("kind") == ANSWER_NOTE else "note", None, None, topic_from())
+    headers = _headers(head() if callable(head) else head)
     if "from" in headers or "subject" in headers:
         person, shown = _who(headers.get("from"), people)
-        return Title("email", person, shown, _clean_subject(headers.get("subject", "")) or topic_from(head))
-    return Title("pasted", None, None, topic_from(head))
+        return Title("email", person, shown, _clean_subject(headers.get("subject", "")) or topic_from())
+    return Title("pasted", None, None, topic_from())
+
+
+@lru_cache(maxsize=64)
+def _compiled(patterns: tuple[str, ...]) -> list[re.Pattern[str]]:
+    """The skip patterns, compiled once for each set of them. The list is shared: callers only read it."""
+    return [re.compile(p, re.IGNORECASE) for p in patterns]
 
 
 def _topic(assistant: str, text: str, skipping: list[re.Pattern[str]], min_words: int) -> str:
@@ -165,9 +171,25 @@ def _headers(head: str) -> dict[str, str]:
 
 def _who(sender: str | None, people: People) -> tuple[str | None, str | None]:
     """The person id a sender names when it is one known person, and the sender's name as written (address parts
-    removed) either way, so a title still names the sender when the person's name can't be shown."""
+    removed) either way, so a title still names the sender when the person's name can't be shown. A sender is worked
+    out once for the people as they stand (the same sender heads many rows of a list); a change of who is in context
+    starts the answers again."""
     if not sender:
         return None, None
+    context = getattr(people, "in_context", None)
+    if context is None:
+        return _who_of(sender, people)
+    held = getattr(people, "_who_answers", None)
+    if held is None or held[0] is not context:
+        held = (context, {})
+        people._who_answers = held  # type: ignore[attr-defined]
+    answers = held[1]
+    if sender not in answers:
+        answers[sender] = _who_of(sender, people)
+    return answers[sender]
+
+
+def _who_of(sender: str, people: People) -> tuple[str | None, str | None]:
     name = _ADDRESS.sub(" ", sender).strip().strip('"').strip() or sender.strip()
     # An address a person can be reached at says who on its own, whatever title or spelling the name is written with.
     if "@" in sender and (by_address := people.resolve(sender)).status == "ok" and by_address.person:

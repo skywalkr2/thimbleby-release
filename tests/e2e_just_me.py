@@ -72,3 +72,38 @@ def seed_first_go(store) -> str:
             },
             ctx,
         ).id
+
+
+#: The title of the question `seed_personal_evening` leaves on Personal.
+EVENING_QUESTION = "Which day should the family trip start?"
+
+
+def seed_personal_evening(store, cfg) -> str:
+    """One decision the assistant raised, ten minutes before the server's clock, from a message that came in then, on
+    the Personal project: what a person with no work side finds on a Friday evening. Returns the question's id."""
+    at = (datetime.fromisoformat(store.clock()) - timedelta(minutes=10)).isoformat()
+    ctx = WriteContext(actor="pm", trust="trusted", op="e2e.personal-evening")
+    with store.transaction() as tx:
+        origin = tx.create(
+            "source",
+            {
+                "received_at": at,
+                "kind": "watched:mailbox",
+                "title": "A message",
+                "content_hash": "0" * 64,
+                "trust": "untrusted",
+            },
+            ctx,
+        ).id
+        return tx.create(
+            "question",
+            {
+                "to": cfg.workspace.user.person,
+                "title": EVENING_QUESTION,
+                "text": EVENING_QUESTION,
+                "kind": "decision",
+                "source": origin,
+                "projects": [cfg.workspace.project.personal],
+            },
+            ctx,
+        ).id

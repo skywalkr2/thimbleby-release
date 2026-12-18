@@ -1,13 +1,18 @@
 // The status chip's one state (design 7.1, 7.12): the worst thing going on, so the header says one word, with a dot that is a
 // warning or a danger. In order: offline, work waiting for the network, a restart to finish, a connection that can't be read
 // or is trying again (read from the connections themselves, as the Connections screen and Today show them), a backup needed,
-// the assistant stopped (so there is never an "all good" beside a stopped assistant), spend near a limit, otherwise live.
+// the assistant stopped (so there is never an "all good" beside a stopped assistant), a refresh that left a read failed, reading that is held, waiting for the person's
+// choice or still going, spend near a limit, then the page opening or refreshing, and otherwise live once the status has been read.
 import type { S } from "../lib/api";
 import type { Coverage } from "../lib/coverage";
 import type { LiveState } from "../lib/live";
 
 export type StatusKind =
   | "connecting"
+  | "checking"
+  | "opening"
+  | "refreshing"
+  | "refresh_failed"
   | "offline"
   | "network"
   | "restart"
@@ -18,6 +23,10 @@ export type StatusKind =
   | "connection_failed"
   | "connection_signed_out"
   | "connection_retrying"
+  | "reading_waiting"
+  | "reading_choice"
+  | "reading_behind"
+  | "reading_older"
   | "backup"
   | "spend"
   | "live";
@@ -31,7 +40,22 @@ export function connectionState(found: Coverage | null): "ok" | "retrying" | "fa
   if (found.unread.some((u) => u.kind === "failed")) return "failed";
   // An account the person signed out of is not a failure: it says so, as a warning, until they sign in again.
   if (found.unread.some((u) => u.kind === "signed_out")) return "signed_out";
-  if (found.unread.length > 0 || found.stale.length > 0) return "retrying";
+  // A service that asked to slow down is a wait the app resumes by itself, said with when: never fine, whether or not it was read before.
+  if (found.unread.length > 0 || found.stale.length > 0 || found.throttled.length > 0) return "retrying";
+  return "ok";
+}
+
+/** How far the reading of the person's sources stands, apart from whether a connection works: waiting (a read is held, with why
+ * and until when in the popover), choice (older mail waits for the person's answer to how far back: their choice, never a fault),
+ * behind (a source not read yet, or older mail still being read), older (a source serving an older copy), or ok when nothing meaningful is behind. A read that is only
+ * partly in because of the reach the person set is not behind. */
+export function readingState(found: Coverage | null, standing: { phase: string; held?: { why: string }[] } | null | undefined): "ok" | "waiting" | "choice" | "behind" | "older" {
+  if ((standing?.held ?? []).some((hold) => hold.why !== "choice")) return "waiting";
+  const sources = found ? [...found.read, ...found.pending, ...found.stale, ...found.throttled, ...found.quiet, ...found.older, ...found.unread.map((u) => u.source)] : [];
+  if (sources.some((source) => source.older_waits && !source.from_now_on)) return "choice";
+  if (standing?.phase === "reading" || (found?.pending.length ?? 0) > 0) return "behind";
+  // A source whose latest read served a copy older than one it served before was not compared: it is never counted as read.
+  if ((found?.older.length ?? 0) > 0) return "older";
   return "ok";
 }
 
@@ -44,6 +68,14 @@ export function worstState(input: {
   connections?: "ok" | "retrying" | "failed" | "signed_out";
   /** A problem the assistant's own state names that no other state here already says (a failing account, a failed or stuck run, a paused account): "bad" when it can't do its work, "warn" when work is held. */
   assistant?: "warn" | "bad";
+  /** How far the reading stands (`readingState`); unknown counts as fine. */
+  reading?: "ok" | "waiting" | "choice" | "behind" | "older";
+  /** The screen's own reads: its first ones are out ("opening"), or a refresh of them has run long ("refreshing"). Neither waits for the status read. */
+  page?: "opening" | "refreshing" | null;
+  /** The person's own Refresh is out. */
+  refreshing?: boolean;
+  /** The last refresh left a read failed. */
+  refreshFailed?: boolean;
 }): StatusKind {
   // A restart the person chose drops the connection on purpose: it is a restart, never "offline" and then "online".
   const restarting = input.restartPhase === "waiting" || (input.restartPhase === "done" && input.live !== "live");
@@ -54,14 +86,25 @@ export function worstState(input: {
   if (["stuck", "refused"].includes(input.restartPhase)) return "restart_failed";
   if (input.restartPhase === "asking" || input.status?.restart_needed) return "restart";
   if (input.assistant === "bad") return "assistant_stopped";
+  if (input.refreshFailed) return "refresh_failed";
   if (input.connections === "failed") return "connection_failed";
   if (input.connections === "signed_out") return "connection_signed_out";
   if (input.connections === "retrying") return "connection_retrying";
   // A backup state outranks an assistant that only needs a look (a practice assistant, a paused account), as the chip names the most urgent state its popover lists.
   if (input.status?.backup.needs_attention) return "backup";
   if (input.assistant === "warn") return "assistant_held";
+  // Reading that is held, waiting for the person's choice or still going is never "All good": something meaningful is behind.
+  if (input.reading === "waiting") return "reading_waiting";
+  if (input.reading === "choice") return "reading_choice";
+  if (input.reading === "behind") return "reading_behind";
+  if (input.reading === "older") return "reading_older";
   if (input.status?.spend.warn) return "spend";
+  // Problems are all said above. The page's own opening and refreshing come next, and neither waits for the status read.
+  if (input.page === "opening") return "opening";
+  if (input.refreshing || input.page === "refreshing") return "refreshing";
   if (input.live === "connecting") return "connecting";
+  // Never "All good" before the status has been read: until it answers, the app says it is checking.
+  if (!input.status) return "checking";
   return "live";
 }
 
@@ -110,8 +153,8 @@ export function aliveState(input: { status: S["Status"]; restartPhase: string })
   return { kind: "fine", tone: "ok" };
 }
 
-/** Everything but "live"and "connecting" is something the person may want to act on. */
-export const isWarn = (kind: StatusKind): boolean => kind !== "live" && kind !== "connecting";
+/** Everything but "live", "connecting", "checking", "opening" and "refreshing" is something the person may want to act on. */
+export const isWarn = (kind: StatusKind): boolean => !["live", "connecting", "checking", "opening", "refreshing"].includes(kind);
 
 /** The dot's state: a danger when nothing is being read or done (offline, a connection that failed, a restart that failed, the assistant stopped), a warning for the rest. */
 export function toneOf(kind: StatusKind): StatusTone {

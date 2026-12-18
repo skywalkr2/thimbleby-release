@@ -41,12 +41,14 @@ def dismissed(private_dir: Path) -> set[str]:
     return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
 
 
-def dismiss(private_dir: Path, source: str, on: bool = True) -> None:
-    """Dismiss the offer for this source's mailbox for good (or, with `on` false, bring it back)."""
+def dismiss(private_dir: Path, sources: str | list[str] | tuple[str, ...], on: bool = True) -> None:
+    """Dismiss the offer for these sources' mailboxes for good (or, with `on` false, bring it back), all in one write:
+    it ends for all of them or for none."""
     path = _path(private_dir)
+    given = {sources} if isinstance(sources, str) else set(sources)
     with changing(path):
         names = dismissed(private_dir)
-        names = names | {source} if on else names - {source}
+        names = names | given if on else names - given
         write_whole(path, json.dumps({"dismissed": sorted(names)}, indent=2) + "\n")
 
 

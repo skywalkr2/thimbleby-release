@@ -1,11 +1,12 @@
 import type { S } from "../lib/api";
-import { aliveState, connectionState, initials, isWarn, toneOf, worstState } from "./status";
+import { coverage } from "../lib/coverage";
+import { aliveState, connectionState, initials, isWarn, readingState, toneOf, worstState } from "./status";
 
 const status = (over: Partial<S["Status"]> = {}, backup: Partial<S["BackupStatus"]> = {}, spend: Partial<S["SpendStatus"]> = {}): S["Status"] => ({
-  backup: { configured: true, last_success: null, age_hours: 1, needs_attention: false, last_error: null, encrypted: false, folder: "/mnt/drive", newest_hours: 1, ...backup },
+  backup: { configured: true, last_success: null, age_hours: 1, needs_attention: false, last_error: null, encrypted: false, folder: "/mnt/drive", newest_hours: 1, key_pending: false, place_asked: false, ...backup },
   ai: { state: "ok", detail: null },
-  assistant: { last_run_at: null, last_run_failed: false, runs_today: [], queued: 0, oldest_queued_since: null, chains: [], paused: [], working_count: 0 },
-  spend: { today_usd: 0, month_usd: 0, per_day_usd: 2, per_month_usd: 30, warn: false, warn_today: false, warn_month: false, maybe_today_usd: 0, maybe_month_usd: 0, day_state: "normal", month_state: "normal", day_resets_at: "", month_resets_at: "", ...spend },
+  assistant: { last_run_at: null, last_run_failed: false, runs_today: [], queued: 0, oldest_queued_since: null, chains: [], paused: [], working_count: 0, older_waiting: 0, older_held: 0, new_waiting: 0 },
+  spend: { today_usd: 0, month_usd: 0, per_day_usd: 2, per_month_usd: 30, warn: false, warn_today: false, warn_month: false, maybe_today_usd: 0, maybe_month_usd: 0, equivalent_today_usd: 0, equivalent_month_usd: 0, day_state: "normal", month_state: "normal", day_resets_at: "", month_resets_at: "", ...spend },
   requests: { queued: 0, running: 0, review: 0, needs_you: 0 },
   version: 1,
   has_stages: false,
@@ -16,8 +17,29 @@ const status = (over: Partial<S["Status"]> = {}, backup: Partial<S["BackupStatus
 
 test("all good is live", () => {
   expect(worstState({ live: "live", status: status(), restartPhase: "idle" })).toBe("live");
-  expect(worstState({ live: "live", status: undefined, restartPhase: "idle" })).toBe("live");
   expect(isWarn("live")).toBe(false);
+});
+
+test("All good is never said before the status has been read: until then the app says it is checking", () => {
+  expect(worstState({ live: "live", status: undefined, restartPhase: "idle" })).toBe("checking");
+  expect(worstState({ live: "connecting", status: undefined, restartPhase: "idle" })).toBe("connecting");
+  expect(isWarn("checking")).toBe(false);
+});
+
+test("opening and refreshing come after every problem and before all good, and neither waits for the status read", () => {
+  expect(worstState({ live: "live", status: undefined, restartPhase: "idle", page: "opening" })).toBe("opening");
+  expect(worstState({ live: "connecting", status: undefined, restartPhase: "idle", page: "opening" })).toBe("opening");
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", page: "refreshing" })).toBe("refreshing");
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", refreshing: true })).toBe("refreshing");
+  // Opening outranks refreshing.
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", page: "opening", refreshing: true })).toBe("opening");
+  // A problem outranks both.
+  expect(worstState({ live: "live", status: status({ restart_needed: "settings" }), restartPhase: "idle", page: "opening" })).toBe("restart");
+  expect(worstState({ live: "offline", status: undefined, restartPhase: "idle", page: "refreshing" })).toBe("offline");
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", refreshFailed: true, page: "refreshing" })).toBe("refresh_failed");
+  expect(isWarn("opening")).toBe(false);
+  expect(isWarn("refreshing")).toBe(false);
+  expect(isWarn("refresh_failed")).toBe(true);
 });
 
 test("the worst state wins: offline, then restart, then backup, then spend", () => {
@@ -72,7 +94,7 @@ const alive = (over: Partial<S["Status"]> = {}, restartPhase = "idle", assistant
 test("the assistant's line is fine when nothing is wrong, whatever else the chip says", () => {
   expect(alive()).toEqual({ kind: "fine", tone: "ok" });
   expect(alive({}, "idle", { queued: 3 })).toEqual({ kind: "fine", tone: "ok" });
-  expect(alive({ backup: { configured: true, last_success: null, age_hours: 100, needs_attention: true, last_error: null, encrypted: false, folder: "/mnt/drive" } })).toEqual({ kind: "fine", tone: "ok" });
+  expect(alive({ backup: { configured: true, last_success: null, age_hours: 100, needs_attention: true, last_error: null, encrypted: false, folder: "/mnt/drive", key_pending: false, place_asked: false } })).toEqual({ kind: "fine", tone: "ok" });
 });
 
 test("the assistant's line is amber for the states that hold its work up", () => {
@@ -127,16 +149,16 @@ test("the connections' state: a failed read is failed; no network, or too long s
   const at = "2026-10-19T09:00:00Z";
   const outcome = (kind: string) => ({ outcome: kind, started_at: at, new: 0, changed: 0, removed: 0 });
   expect(connectionState(null)).toBe("ok");
-  expect(connectionState({ enabled: 1, read: [src({})], last: null, unread: [], pending: [], stale: [], complete: true } as never)).toBe("ok");
-  expect(connectionState({ enabled: 1, read: [], last: null, unread: [{ source: src({ last: outcome("failed") }), kind: "failed" }], pending: [], stale: [], complete: false } as never)).toBe("failed");
-  expect(connectionState({ enabled: 1, read: [], last: null, unread: [{ source: src({ last: outcome("offline") }), kind: "offline" }], pending: [], stale: [], complete: false } as never)).toBe("retrying");
+  expect(connectionState({ enabled: 1, read: [src({})], last: null, unread: [], throttled: [], pending: [], stale: [], complete: true } as never)).toBe("ok");
+  expect(connectionState({ enabled: 1, read: [], last: null, unread: [{ source: src({ last: outcome("failed") }), kind: "failed" }], throttled: [], pending: [], stale: [], complete: false } as never)).toBe("failed");
+  expect(connectionState({ enabled: 1, read: [], last: null, unread: [{ source: src({ last: outcome("offline") }), kind: "offline" }], throttled: [], pending: [], stale: [], complete: false } as never)).toBe("retrying");
   expect(connectionState({ enabled: 1, read: [], last: null, unread: [], pending: [], stale: [src({ read_at: at, stale: true })], complete: false } as never)).toBe("retrying");
-  expect(connectionState({ enabled: 1, read: [], last: null, unread: [], pending: [src({})], stale: [], complete: false } as never)).toBe("ok");
+  expect(connectionState({ enabled: 1, read: [], last: null, unread: [], throttled: [], pending: [src({})], stale: [], complete: false } as never)).toBe("ok");
 });
 
 test("after a person's own sign-out the chip says signed out as a warning, never all good and never a danger; a refused sign-in stays a danger", () => {
   const src = (over: object) => ({ id: "a", label: "A", connector: "k", connector_label: "K", enabled: true, every_minutes: 15, items: 0, last: null, read_at: null, failures: 0, problem: null, ...over });
-  const cover = (kind: string) => ({ enabled: 1, read: [], last: null, unread: [{ source: src({}), kind }], pending: [], stale: [], complete: false }) as never;
+  const cover = (kind: string) => ({ enabled: 1, read: [], last: null, unread: [{ source: src({}), kind }], throttled: [], pending: [], stale: [], complete: false }) as never;
   expect(connectionState(cover("signed_out"))).toBe("signed_out");
   expect(connectionState(cover("failed"))).toBe("failed");
   const kind = worstState({ live: "live", status: status(), restartPhase: "idle", connections: "signed_out" });
@@ -154,4 +176,43 @@ test("the connection a restart the person chose drops is a restart, never offlin
   // A restart that never came, or none at all, leaves a lost connection offline.
   expect(worstState({ live: "offline", status: status(), restartPhase: "stuck" })).toBe("offline");
   expect(worstState({ live: "offline", status: status(), restartPhase: "idle" })).toBe("offline");
+});
+
+// S-1113: the chip never says All good while reading is behind or waiting.
+const watched = (over: object) => ({ id: "a", label: "A", connector: "k", connector_label: "K", enabled: true, every_minutes: 15, items: 0, last: null, read_at: null, failures: 0, problem: null, ...over }) as never;
+const throttledTry = { outcome: "throttled", started_at: "2026-10-19T09:00:00Z", retry_at: "2026-10-19T09:30:00Z", new: 0, changed: 0, removed: 0 };
+
+test("a service that asked to slow down is its own coverage kind, read before or not, and the connections are retrying", () => {
+  const never = coverage([watched({ last: throttledTry })]);
+  expect([never.throttled.length, never.pending.length, never.read.length, never.complete]).toEqual([1, 0, 0, false]);
+  const before = coverage([watched({ last: throttledTry, read_at: "2026-10-19T08:00:00Z" })]);
+  expect([before.throttled.length, before.read.length, before.complete]).toEqual([1, 0, false]);
+  expect(connectionState(never)).toBe("retrying");
+  expect(connectionState(before)).toBe("retrying");
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", connections: connectionState(never) })).toBe("connection_retrying");
+});
+
+test("reading: held is waiting, older mail waiting for the person's choice is the choice, a source not read or still being read is behind, and otherwise ok", () => {
+  const read = (over: object) => coverage([watched({ read_at: "2026-10-19T08:00:00Z", last: { outcome: "ok", started_at: "2026-10-19T08:00:00Z", new: 0, changed: 0, removed: 0 }, ...over })]);
+  expect(readingState(null, undefined)).toBe("ok");
+  expect(readingState(read({}), { phase: "complete", held: [] })).toBe("ok");
+  expect(readingState(read({ older_waits: true }), { phase: "complete" })).toBe("choice");
+  // A source the person left at From now on never waits for a choice.
+  expect(readingState(read({ older_waits: true, from_now_on: "2026-10-19" }), { phase: "complete" })).toBe("ok");
+  expect(readingState(read({}), { phase: "reading" })).toBe("behind");
+  expect(readingState(coverage([watched({})]), { phase: "saved" })).toBe("behind");
+  // S-1113: only a source serving an older copy is behind, everything else healthy: the reading and the chip say so, never All good.
+  expect(readingState(read({ serving_older_copy: { made_at: "2026-10-12T10:00:00Z" } }), { phase: "complete", held: [] })).toBe("older");
+  expect(connectionState(read({ serving_older_copy: { made_at: "2026-10-12T10:00:00Z" } }))).toBe("ok");
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", connections: "ok", reading: "older" })).toBe("reading_older");
+  expect(readingState(read({}), { phase: "held", held: [{ why: "limit" }] })).toBe("waiting");
+  expect(readingState(read({ older_waits: true }), { phase: "held", held: [{ why: "limit" }] })).toBe("waiting");
+  for (const [reading, kind] of [["waiting", "reading_waiting"], ["choice", "reading_choice"], ["behind", "reading_behind"], ["older", "reading_older"]] as const) {
+    expect(worstState({ live: "live", status: status(), restartPhase: "idle", reading })).toBe(kind);
+    expect(isWarn(kind)).toBe(true);
+    // Never red: waiting for the person's own choice or for the service is not a fault.
+    expect(toneOf(kind)).toBe("warn");
+  }
+  // A connection that failed still outranks reading that is behind.
+  expect(worstState({ live: "live", status: status(), restartPhase: "idle", connections: "failed", reading: "behind" })).toBe("connection_failed");
 });

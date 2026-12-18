@@ -3,11 +3,11 @@
 // waits for the person's approval to go out (design 7.4), above the messages, in one list | detail. The message can be edited where it is shown; what is marked sent is the box's text.
 // The same follow-ups can be shown as a table (Message | Table) and copied as one: as an HTML table for mail and chat, or as
 // tab-separated cells for a spreadsheet. The table is on screen before anything is copied, and no AI run makes it.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api, type S } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
-import { useAct } from "../lib/act";
+import { PUT_OFF_WRITES, useAct } from "../lib/act";
 import { actTitle, useWaitingActs } from "../lib/acts";
 import { copyBoth, copyMessage, copyPlain, type CopyResult } from "../lib/copy";
 import { day, todayOn, monthDay, sinceDay, shortDay } from "../lib/dates";
@@ -17,10 +17,9 @@ import { sendKeyTo, useRowKeys, type RowKey } from "../lib/keys";
 import { choiceRow, useListChoice, type ListChoice } from "../lib/list-choice";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
 import { showRow, useReveal } from "../lib/reveal";
-import { hasSeenMessage, markMessageSeen } from "../lib/seen-messages";
 import { onSide, useSideFilter, useSides, type SideChoice } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
-import { viewHref } from "../lib/views";
+import { recordView, viewHref } from "../lib/views";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import { useWords } from "../lib/wording";
 import { AfterMoveAnswers } from "./AfterMoveAnswers";
@@ -30,6 +29,7 @@ import { LearnedLines } from "./Learned";
 import { useDropAction } from "./DropAction";
 import { HoldNote, useHold } from "./OnHold";
 import { useHoldFor, useSendNow } from "./HoldFor";
+import { useDefer } from "./DeferRow";
 import { NotesTitle } from "./ActionNotes";
 import { NoteBox, useNoted } from "./NoteBox";
 import { NudgeLeftOut } from "./NudgeLeftOut";
@@ -62,6 +62,8 @@ import { TitleText } from "../ui/TitleText";
 import { FollowUpsByProject } from "./FollowUpsByProject";
 import { ReviewMode } from "./ReviewMode";
 import { CurrentCopy } from "./SameDocument";
+import { copyStands, Reconcile, VoidedCopy } from "./CopyAttest";
+import { ExactSendReview, mayCopy, reviewBinding, useReviewTick, type ReviewRecipient } from "./ExactSendReview";
 import { SendFrom } from "./SendFrom";
 import { Pill } from "../ui/Pill";
 
@@ -75,9 +77,18 @@ import { DetailTop } from "../ui/DetailTop";
 import { RowBody } from "../ui/RowBody";
 import { ItemList, Item } from "../ui/ItemList";
 import { ExpandableRow } from "../ui/Row";
+import { answerTitle, fullTitle } from "../lib/title-dates";
+import { AnswerKeptOpen } from "./PointedParts";
 type Group = "person" | "project";
 type Filter = "send" | "later" | "waiting" | "dropped";
 const FILTERS: Filter[] = ["send", "later", "waiting", "dropped"];
+
+/** What names one section on screen: the person, and with them the side when a person has a section per side (design 7.5). */
+export const keyOf = (s: S["FollowupSection"]): string => (s.side ? `${s.person}~${s.side}` : s.person);
+/** The section a request is for, when the server made one section per side (a section with no `side` field is across sides). */
+const scopeOf = (s: S["FollowupSection"]): S["SectionScope"] | null => (s.side === undefined ? null : { side: s.side });
+/** Where the person sits for this section: the side's name, else their organization. */
+const whereOf = (s: S["FollowupSection"]): string | null => s.side_name || s.org_name || null;
 
 const toSendQuestions = (s: S["FollowupSection"]) => s.questions.filter((q) => q.status === "open");
 /** Ready to send to this owner: never told, and not a promise they made themselves (which they know already). */
@@ -87,14 +98,19 @@ const toSendActions = (s: S["FollowupSection"]) => s.actions.filter(isToSend);
 /** What a person's message holds as it stands: each question and action to send with the version it has, and the words as
  * drafted. It is kept when the message is copied and handed back with Mark sent, so only what went out is marked: an item that
  * arrives afterwards stays to send, and one that changes afterwards is asked about. */
-export function heldOf(s: S["FollowupSection"]): S["HeldItems"] {
+export function heldOf(s: S["FollowupSection"], copiedText: string | null = null): S["HeldItems"] {
   return {
     questions: toSendQuestions(s).map((q) => ({ id: q.id, version: q.version ?? 0 })),
     actions: toSendActions(s).map((a) => ({ id: a.id, version: a.version ?? 0 })),
     message: s.message,
     as_copied: false,
+    // The exact words copied and what they were bound to: Mark sent holds only while both are still as they were.
+    copied_text: copiedText,
+    copy_basis: s.copy_basis ?? null,
   };
 }
+/** What is put off (an unsent question held for a day, or something sent that the person put off): Later's rows. */
+const laterRows = (s: S["FollowupSection"]) => (s.later ?? []).length + (s.later_actions ?? []).length;
 const waitingQuestions = (s: S["FollowupSection"]) => s.questions.filter((q) => q.status === "sent");
 // What was told to the person, and the promises they made themselves (design 6.33): one state each, never also to send.
 const waitingActions = (s: S["FollowupSection"]) => s.actions.filter((a) => !isToSend(a));
@@ -104,28 +120,26 @@ const rowsOnSide = (s: S["FollowupSection"], choice: SideChoice): S["FollowupSec
   ...s,
   questions: s.questions.filter((q) => onSide(q.side, choice, q.views, !!q.project_name)),
   later: (s.later ?? []).filter((q) => onSide(q.side, choice, q.views, !!q.project_name)),
+  later_actions: (s.later_actions ?? []).filter((a) => onSide(a.side, choice, a.views, !!a.project_name)),
   actions: s.actions.filter((a) => onSide(a.side, choice, a.views, !!a.project_name)),
 });
-const hasRows = (s: S["FollowupSection"]) => s.questions.length + (s.later ?? []).length + s.actions.length > 0;
+const hasRows = (s: S["FollowupSection"]) => s.questions.length + laterRows(s) + s.actions.length > 0;
 
 /** The rows of a section that a tab (To send, Later, Waiting on them) holds, for the grouping by project, which lists rows
  * and not people.  */
 function rowsOnTab(s: S["FollowupSection"], filter: Filter): S["FollowupSection"] {
   if (filter === "later") return { ...s, questions: [], actions: [] };
-  if (filter === "send") return { ...s, questions: toSendQuestions(s), actions: toSendActions(s), later: [] };
-  return { ...s, questions: waitingQuestions(s), actions: waitingActions(s), later: [] };
+  if (filter === "send") return { ...s, questions: toSendQuestions(s), actions: toSendActions(s), later: [], later_actions: [] };
+  return { ...s, questions: waitingQuestions(s), actions: waitingActions(s), later: [], later_actions: [] };
 }
 
-/** What shows under a side choice. The by-project list is filtered row by row. A person's section is one message to them, so
- * it stays whole while any of its rows shows, and goes when none does. */
-function sectionsOnSide(found: S["FollowupSection"][], choice: SideChoice, byProject: boolean): S["FollowupSection"][] {
+/** What shows under a side choice. A person's follow-ups are one section per side (the server makes them so, each with its own
+ * message, counts and ages), so a section shows when its rows are on the side, and the rows on no side show under every choice. */
+function sectionsOnSide(found: S["FollowupSection"][], choice: SideChoice): S["FollowupSection"][] {
   if (choice === "all") return found;
   return found.flatMap((s) => {
-    if (byProject) {
-      const kept = rowsOnSide(s, choice);
-      return hasRows(kept) ? [kept] : [];
-    }
-    return hasRows(rowsOnSide(s, choice)) ? [s] : [];
+    const kept = rowsOnSide(s, choice);
+    return hasRows(kept) ? [kept] : [];
   });
 }
 
@@ -148,33 +162,37 @@ export function FollowUps(props: { compact?: boolean }) {
   // A row the person is sent to (a question to answer, a person's group): once the list shows it, it is chosen and in view.
   const [picked, setPicked] = useState<{ key: string; n: number; focus: boolean; enter?: boolean } | null>(null);
   // A link to a person's group (a to-do that waits on them): the filter that shows them is chosen, and their group is looked at.
-  const seek = (person: string) => {
-    const found = latest.current?.find((s) => !s.is_pm && s.person === person);
-    if (!found) return false;
+  // A person with something on two sides has a section for each: the one that waits on them is the one looked at.
+  const seekSection = (person: string) => {
+    const mine = (latest.current ?? []).filter((s) => !s.is_pm && s.person === person);
+    const found = mine.find((s) => waitingQuestions(s).length + waitingActions(s).length > 0) ?? mine[0];
+    if (!found) return null;
     setGroup("person");
     setFilter(waitingQuestions(found).length + waitingActions(found).length > 0 ? "waiting" : "send");
-    setPicked({ key: person, n: Date.now(), focus: true });
-    return true;
+    setPicked({ key: keyOf(found), n: Date.now(), focus: true });
+    return found;
   };
+  const seek = (person: string) => seekSection(person) !== null;
   useReveal("person", seek);
   // A to-do waiting on someone, with its Nudge: their group is looked at and the follow-up message opens, ready to copy.
   const [nudgeFor, setNudgeFor] = useState<string | null>(null);
   useReveal("nudge", (person) => {
-    if (!seek(person)) return false;
-    setNudgeFor(person);
+    const found = seekSection(person);
+    if (!found) return false;
+    setNudgeFor(keyOf(found));
     return true;
   });
   // Follow-ups is about other people. The person's own section is one row that opens To-dos and questions.
-  const present = (followups.data ?? []).filter((s) => !s.is_pm && (s.questions.length || (s.later ?? []).length || s.actions.length));
+  const present = (followups.data ?? []).filter((s) => !s.is_pm && (s.questions.length || laterRows(s) || s.actions.length));
   const side = useSideFilter();
   // With no side beside Personal the follow-ups are by person only: there is no grouping by project to choose.
   const { justMe } = useSides();
   const byProject = group === "project" && !justMe;
-  const sections = sectionsOnSide(present, side.picked, byProject);
+  const sections = sectionsOnSide(present, side.picked);
   // By project the tab picks the rows, since a project holds rows of several people.
   const projectSections = byProject ? sections.map((s) => rowsOnTab(s, filter)).filter(hasRows) : sections;
   const shown = sections.filter((s) =>
-    filter === "send" ? s.to_send > 0 : filter === "later" ? (s.later ?? []).length > 0 : waitingQuestions(s).length + waitingActions(s).length > 0,
+    filter === "send" ? s.to_send > 0 : filter === "later" ? laterRows(s) > 0 : waitingQuestions(s).length + waitingActions(s).length > 0,
   );
   const ownSection = (followups.data ?? []).find((s) => s.is_pm);
   const own = ownSection ? rowsOnSide(ownSection, side.picked) : null;
@@ -189,7 +207,7 @@ export function FollowUps(props: { compact?: boolean }) {
   // With nothing to follow up on any tab (and nothing waiting to go out), the choices between tabs and groupings change nothing, so
   // they are not drawn until there is something. The side choice is the screen's own and stays.
   // What the open tab holds under a side choice, so a count on the side choices is the list's own and an empty tab shows none.
-  const rowsHeld = (r: S["FollowupSection"]) => r.questions.length + r.actions.length + (r.later ?? []).length;
+  const rowsHeld = (r: S["FollowupSection"]) => r.questions.length + r.actions.length + laterRows(r);
   const tabCount = (choice: SideChoice) => present.reduce((n, p) => n + rowsHeld(rowsOnTab(rowsOnSide(p, choice), filter)), 0) + (choice === "all" ? actRows.length : 0);
   const tabHolds = tabCount("all");
   const nothingAnywhere = followups.isSuccess && present.length === 0 && (compact || (!acts.isPending && (acts.data ?? []).length === 0));
@@ -197,9 +215,9 @@ export function FollowUps(props: { compact?: boolean }) {
   // here sooner, and the first row would then be one of them.
   const actsComing = !compact && !byProject && filter === "send" && acts.isPending && !actsFailure.failed;
   // The pane opens on the first person's message when nothing waits to go out.
-  const firstOther = actRows.length === 0 ? (shown[0]?.person ?? null) : null;
+  const firstOther = actRows.length === 0 ? (shown[0] ? keyOf(shown[0]) : null) : null;
   const choice = useListChoice({
-    keys: [...actRows.map((a) => actKey(a.id)), ...shown.map((s) => s.person)],
+    keys: [...actRows.map((a) => actKey(a.id)), ...shown.map(keyOf)],
     first: firstOther,
     beside,
     reset: `${group}|${filter}|${side.picked}`,
@@ -235,7 +253,7 @@ export function FollowUps(props: { compact?: boolean }) {
     setWantAct(null);
   }, [wantAct, acts.data, acts.isFetching]);
   const selectedAct = actRows.find((a) => actKey(a.id) === choice.chosen) ?? null;
-  const selected = shown.find((s) => s.person === choice.chosen) ?? null;
+  const selected = shown.find((s) => keyOf(s) === choice.chosen) ?? null;
   // What a person's message keeps while it is shown on the line and in the detail.
   const [messages, setMessages] = useState<Record<string, MessageState>>({});
   const sharedMessage = (person: string) => ({
@@ -245,7 +263,7 @@ export function FollowUps(props: { compact?: boolean }) {
   // On a phone the messages to send can be gone through one at a time (design 7.1).
   const phone = useIsNarrow() && !compact;
   const [reviewing, setReviewing] = useState(false);
-  const reviewable = filter === "send" && group === "person" ? shown.map((s) => ({ id: s.person, section: s })) : [];
+  const reviewable = filter === "send" && group === "person" ? shown.map((s) => ({ id: keyOf(s), section: s })) : [];
   // A person's group opens with what is due soon, whichever tab is open, so a date on another tab is never out of sight.
   const detailOf = (s: S["FollowupSection"]) => (
     <>
@@ -262,9 +280,9 @@ export function FollowUps(props: { compact?: boolean }) {
     filter === "later" ? (
       <LaterSection section={s} pane />
     ) : filter === "send" ? (
-      <PersonSection section={s} pane shared={sharedMessage(s.person)} />
+      <PersonSection section={s} pane shared={sharedMessage(keyOf(s))} />
     ) : (
-      <WaitingSection section={s} compact={compact} pane nudgeOpen={nudgeFor === s.person} />
+      <WaitingSection section={s} compact={compact} pane nudgeOpen={nudgeFor === keyOf(s)} />
     );
 
   return (
@@ -311,7 +329,7 @@ export function FollowUps(props: { compact?: boolean }) {
           </>
         }
       />
-      {ownRow && filter === "send" && !nothingAnywhere && <OwnTodosRow section={ownRow} />}
+      {ownRow && filter === "waiting" && !nothingAnywhere && <OwnTodosRow section={ownRow} />}
       {!onList ? (
         <DroppedQuestions />
       ) : (
@@ -376,14 +394,12 @@ export function FollowUps(props: { compact?: boolean }) {
               )}
               {shown.map((s) => (
                 <FollowListRow
-                  key={s.person}
+                  key={keyOf(s)}
                   section={s}
                   kind={filter}
                   choice={choice}
                   compact={compact}
-                  copied={sharedMessage(s.person).state.copied}
-                  message={sharedMessage(s.person).state.draft ?? s.message}
-                  onCopied={() => sharedMessage(s.person).set({ copied: true, held: heldOf(s) })}
+                  copied={copyStands(sharedMessage(keyOf(s)).state.copied, sharedMessage(keyOf(s)).state.held, sharedMessage(keyOf(s)).state.draft, sharedMessage(keyOf(s)).state.draft ?? s.message, s.copy_basis)}
                 />
               ))}
             </RowList>
@@ -425,32 +441,67 @@ function focusMessage(tries = 12): void {
   else if (tries > 0) window.requestAnimationFrame(() => focusMessage(tries - 1));
 }
 
+/** The exact-send review's check under `root`, where the person confirms every recipient and address before anything is copied. */
+const REVIEW_CHECK = '[data-exact-review] input[type="checkbox"]';
+
+/** Who a person's message goes to, as the exact-send review lists it. */
+function recipientsOf(s: S["FollowupSection"], t: T): ReviewRecipient[] {
+  return [
+    {
+      key: s.person,
+      name: s.name,
+      address: (s.reach ?? []).join(", ") || t("outgoing.review.no_address"),
+      where: [...(s.person_sides ?? []), ...(s.org_name ? [s.org_name] : [])].join(", ") || null,
+    },
+  ];
+}
+
+/** What a check on a person's message covers: these words, this recipient and address, this side and this way of going. */
+function copyBinding(s: S["FollowupSection"], text: string, basis: string | null | undefined, t: T): string {
+  return reviewBinding({ text, recipients: recipientsOf(s, t), side: s.side_name, channel: `copy|${basis ?? ""}`, attachments: s.attachments ?? [] });
+}
+
+/** The person's section as the server has it now, read again rather than taken from the screen: a panel left open keeps what it
+ * was drawn with, and only a fresh read shows that a recipient or an address changed since. A read that answers also redraws the
+ * screen with it; one that fails throws and leaves the screen as it was. */
+async function sectionNow(client: QueryClient, key: string): Promise<S["FollowupSection"] | undefined> {
+  const latest = await api.followups();
+  client.setQueryData(["followups"], latest);
+  return latest.find((x) => keyOf(x) === key);
+}
+
+/** The cursor goes to the exact-send review's check in the detail once it is on screen. */
+function focusReview(tries = 12): void {
+  const check = document.querySelector<HTMLInputElement>(`[data-detail-pane] ${REVIEW_CHECK}, [data-modal-open] ${REVIEW_CHECK}`);
+  if (check) check.focus();
+  else if (tries > 0) window.requestAnimationFrame(() => focusReview(tries - 1));
+}
+
 /** One person as a line of the list (design 7.13): who, how many asks and how long the oldest has waited, and on To send the
- * one primary, Copy. Choosing the line shows the person's message and asks in the detail; Copy on a line whose detail is not
- * shown shows it first, and the next Copy is the one that copies. */
+ * one primary, Copy. Choosing the line shows the person's message and asks in the detail. The line never copies by itself: its
+ * Copy and its keys go to the detail, whose exact-send review must be checked for the message, recipient and address as they
+ * stand now. Copy on a line whose detail is not shown opens it with the cursor on that check, and copies nothing. */
 function FollowListRow(props: {
   section: S["FollowupSection"];
   kind: "send" | "later" | "waiting";
   choice: ListChoice;
   compact: boolean;
   copied: boolean;
-  /** The message as it stands now (the person's edit, or the assistant's wording). */
-  message: string;
-  /** Called once the line has copied the message itself, so the line and the detail say Mark sent. */
-  onCopied: () => void;
 }) {
   const { t, tn } = useWords();
-  const { push } = useToasts();
   const { section: s, choice, kind } = props;
+  const key = keyOf(s);
   const ref = useRef<HTMLLIElement>(null);
   const questions = waitingQuestions(s);
   const actions = waitingActions(s);
   // The longest anyone has waited, and whether it is time to follow up.
-  const days = [...questions.map((q) => q.waiting_days), ...actions.map((a) => a.told_days)].filter((d): d is number => d !== null);
+  // From the first send: a chase moves the last word, never the start of the wait.
+  const days = [...questions.map((q) => q.waiting_since_days ?? q.waiting_days), ...actions.map((a) => a.waiting_since_days ?? a.told_days)].filter((d): d is number => d !== null && d !== undefined);
   const oldest = days.length ? Math.max(...days) : null;
   const chase = questions.some((q) => q.chase_due) || actions.some((a) => a.chase_due);
   const soonToSend = s.is_pm ? 0 : s.actions.filter((a) => isDueSoon(a) && a.to_send).length;
   const name = s.name;
+  const where = whereOf(s);
   // A batch that has waited says since when ("ready since Tue"), so a stale one shows; one ready today says nothing of it.
   const since = sinceDay(s.ready_since, new Date());
   const sinceText = (what: string) => (since ? t("followups.ready_since", { what, day: since }) : what);
@@ -458,7 +509,7 @@ function FollowListRow(props: {
     kind === "send"
       ? sinceText(tn("followups.to_send", s.to_send))
       : kind === "later"
-        ? tn("followups.later_count", (s.later ?? []).length)
+        ? tn("followups.later_count", laterRows(s))
         : [
             tn("followups.waiting_count", questions.length + actions.length),
             // The panel also lists the not yet sent to-dos that are due soon, in a band of their own: the line counts them too.
@@ -468,36 +519,23 @@ function FollowListRow(props: {
             .join(" · ");
   // Someone away or on a holiday is not chased until they are back.
   const outUntil = s.out_until ? shortDay(s.out_until) : "";
-  // The line's keys and button reach the person's message in the detail once it is shown there. Until then they show it, with
-  // the cursor in the message, and the next press is the one that acts.
-  const showFirst = () => {
-    choice.choose(s.person);
-    if (kind === "send") focusMessage();
-  };
-  // A message the person has already seen, exactly as it is now, is copied at once; a new or changed one is shown first.
-  const copyAtOnce = async () => {
-    if ((await copyMessage(props.message)) === "blocked") {
-      showFirst();
-      return;
-    }
-    markMessageSeen(s.person, props.message);
-    props.onCopied();
-    push({ message: t("followups.copied_not_sent") });
-  };
+  // An absence with no return date says since when, never a day they might be back.
+  const outSince = !outUntil && s.out_since ? shortDay(s.out_since) : "";
+  // The line's keys and button reach the person's message in the detail once it is shown there. Until then they show it: Edit
+  // with the cursor in the message, Copy with the cursor on the review's check. The next press is the one that acts.
   const toDetail = (key: RowKey) => {
-    const detail = choice.chosen === s.person ? document.querySelector<HTMLElement>("[data-detail-pane] [data-row], [data-modal-open] [data-row]") : null;
+    const detail = choice.chosen === keyOf(s) ? document.querySelector<HTMLElement>("[data-detail-pane] [data-row], [data-modal-open] [data-row]") : null;
     if (detail) {
       sendKeyTo(detail, key);
       return;
     }
-    if (kind === "send" && (key === "primary" || key === "copy") && !props.copied && hasSeenMessage(s.person, props.message)) {
-      void copyAtOnce();
-      return;
-    }
-    showFirst();
+    choice.choose(keyOf(s));
+    if (kind !== "send") return;
+    if (key === "edit" || props.copied) focusMessage();
+    else focusReview();
   };
   useRowKeys(ref, {
-    toggle: () => choice.enter(s.person),
+    toggle: () => choice.enter(key),
     primary: kind === "send" ? () => toDetail("primary") : undefined,
     copy: kind === "send" ? () => toDetail("copy") : undefined,
     edit: kind === "send" ? () => toDetail("edit") : undefined,
@@ -506,16 +544,18 @@ function FollowListRow(props: {
     <ExpandableRow
       ref={ref}
       aria-label={name}
-      {...choice.rowProps(s.person)}
+      {...choice.rowProps(key)}
       title={name}
       meta={
         <>
           {sub}
+          {where && <span data-where="">{` · ${where}`}</span>}
           {outUntil && <span data-out-until="">{` · ${t("followups.out_until", { day: outUntil })}`}</span>}
+          {outSince && <span data-out-since="">{` · ${t("followups.out_since", { day: outSince })}`}</span>}
           {kind === "waiting" && <WaitingPill days={oldest} chase={chase} />}
         </>
       }
-      expand={{ expanded: choice.chosen === s.person, inert: choice.chosen === s.person, onToggle: () => choice.choose(s.person) }}
+      expand={{ expanded: choice.chosen === key, inert: choice.chosen === key, onToggle: () => choice.choose(key) }}
       // The detail holds the one Copy: a line only opens it (its keys still copy), so the same action is never in view twice.
       primary={
         kind === "send" && props.compact ? (
@@ -562,6 +602,12 @@ export function DecisionRow(props: { question: S["FollowupQuestion"]; reveal: nu
       <div>
         {!props.inLine && <div className="what">{t(who ? "followups.who_question" : q.kind === "decision" ? "followups.decision" : "followups.question")}</div>}
         {!props.inLine && <div className="title">{q.title}</div>}
+        {/* Opened from Today, the row above says the title; when that row had to shorten it, the whole of it is said here. */}
+        {props.inLine && answerTitle(q.title) !== fullTitle(q.title) && (
+          <div className="title" data-full-title="">
+            {fullTitle(q.title)}
+          </div>
+        )}
         {/* Words that only repeat the title are not shown a second time. */}
         {q.text && q.text.trim() !== q.title.trim() && <SafeText text={q.text} />}
         {q.links.map((l) => (
@@ -571,6 +617,7 @@ export function DecisionRow(props: { question: S["FollowupQuestion"]; reveal: nu
         ))}
         {q.from_outside && q.links.length > 0 && <OutsideStep word="outside.step.open" />}
         <OriginLink origin={q.origin} />
+        <AnswerKeptOpen pointed={q.pointed} />
       </div>
       <Actions>
         <RowMenu label={q.title} actions={[...menu.entries, change.entry, ...notMine.entries]} />
@@ -653,6 +700,7 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   const { push } = useToasts();
   const { justMe } = useSides();
   const s = props.section;
+  const key = keyOf(s);
   const ref = useRef<HTMLLIElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const [open, setOpen] = useState(!!props.open || !!props.pane);
@@ -660,13 +708,13 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   const [ownCopied, setOwnCopied] = useState(false);
   const { shared } = props;
   const draft = shared ? shared.state.draft : ownDraft;
-  const copied = shared ? shared.state.copied : ownCopied;
+  const copiedBefore = shared ? shared.state.copied : ownCopied;
   const setDraft = (value: string | null) => (shared ? shared.set({ draft: value }) : setOwnDraft(value));
   const [ownHeld, setOwnHeld] = useState<S["HeldItems"] | null>(null);
   const held = shared ? (shared.state.held ?? null) : ownHeld;
-  // Copying keeps what the message holds at that moment; anything that takes the copy back forgets it.
-  const setCopied = (value: boolean) => {
-    const kept = value ? heldOf(s) : null;
+  // Copying keeps what the message holds at that moment and the exact words copied; anything that takes the copy back forgets it.
+  const setCopied = (value: boolean, text: string | null = null) => {
+    const kept = value ? heldOf(s, text) : null;
     if (shared) shared.set({ copied: value, held: kept });
     else {
       setOwnCopied(value);
@@ -674,25 +722,49 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
     }
   };
   // What the copied message held that changed before Mark sent, with the words that went: the person says whether it went as copied.
-  const [changed, setChanged] = useState<{ items: S["SentChanged"][]; text: string } | null>(null);
+  const [changed, setChanged] = useState<{ items: S["SentChanged"][]; text: string; basis: string | null } | null>(null);
+  // The server refused Mark sent because the message changed since it was copied (its sentence), and the person saying what they
+  // actually sent, which is the way to mark a message that went out some other way.
+  const [voided, setVoided] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const [view, setView] = useState<"message" | "table">("message");
   // A message that holds many items lists the first few above the box; the rest are one press away.
   const [everyItem, setEveryItem] = useState(false);
   // The browser refused the last copy: Mark sent is then offered beside the box, for a message sent some other way.
   const [copyRefused, setCopyRefused] = useState(false);
   const message = draft ?? s.message;
+  // A copy holds only while the box has the words that were copied and the recipient, sides and channel are as they were.
+  const copied = copyStands(copiedBefore, held, draft, message, s.copy_basis);
   const questions = toSendQuestions(s);
   const actions = toSendActions(s);
+  // The one check that every recipient and address was looked at, for exactly these words, this person, this side and this way of
+  // going: a change to any of them takes it back, so Mark sent is always on what was checked.
+  const recipients = recipientsOf(s, t);
+  const attachments = s.attachments ?? [];
+  const binding = copyBinding(s, message, s.copy_basis, t);
+  const [reviewed, setReviewed] = useReviewTick(binding);
+  const client = useQueryClient();
+  // Before anything reaches the clipboard, the check is held against the person's message as the server has it now. A recipient,
+  // an address or the words changed since the screen was drawn: nothing is copied, the screen shows them as they are now (which
+  // takes the tick away), and the cursor goes to the check.
+  // A read that fails copies nothing too: the check can't be confirmed, so the clipboard is left as it was.
+  const stillChecked = async (): Promise<boolean> => {
+    const now = await sectionNow(client, key).catch(() => null);
+    if (now === null) {
+      push({ message: t("followups.copy_unconfirmed"), tone: "warn" });
+      return false;
+    }
+    if (now && copyBinding(now, draft ?? now.message, now.copy_basis, t) === binding) return true;
+    window.setTimeout(() => ref.current?.querySelector<HTMLInputElement>(REVIEW_CHECK)?.focus(), 0);
+    push({ message: t("followups.copy_stale", { name: s.name }), tone: "warn" });
+    return false;
+  };
 
   const edit = () => {
     setView("message");
     setOpen(true);
     window.setTimeout(() => area.current?.focus(), 0);
   };
-  // Once the message is on screen it counts as seen, so Copy on its line later copies at once while it is unchanged.
-  useEffect(() => {
-    if (open) markMessageSeen(s.person, s.message);
-  }, [open, s.person, s.message]);
 
   // Two deliberate steps. Copy only puts the text on the clipboard, formatted and plain together (mail and documents take
   // the formatting, chat the plain text); nothing changes on the server. Once it has copied, the card offers Mark sent,
@@ -701,6 +773,13 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   // manual copy.
   const copyWith = async (put: (text: string) => Promise<CopyResult>, done: string) => {
     if (!message.trim()) return;
+    if (!mayCopy(reviewed)) {
+      // Nothing reaches the clipboard: the cursor goes to the check that every recipient and address was looked at.
+      ref.current?.querySelector<HTMLInputElement>(REVIEW_CHECK)?.focus();
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    if (!(await stillChecked())) return;
     if ((await put(message)) === "blocked") {
       setCopied(false);
       setCopyRefused(true);
@@ -712,9 +791,9 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
       push({ message: t("toast.copy_blocked"), tone: "warn" });
       return;
     }
-    markMessageSeen(s.person, message);
     setCopyRefused(false);
-    setCopied(true);
+    setVoided(null);
+    setCopied(true, message);
     push({ message: t(done) });
   };
   const copy = () => copyWith(copyMessage, "followups.copied_not_sent");
@@ -756,50 +835,107 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   /** Copies the table as HTML (with the tab-separated cells as its plain text), for mail and chat. */
   const copyTable = async () => {
     if (!tables.length) return;
+    if (!mayCopy(reviewed)) {
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    if (!(await stillChecked())) return;
     // A table that could not go as a table is not told as one: the table on screen is selected to copy by hand.
     if ((await copyBoth(toTsv(tables, words), toHtml(tables, words))) !== "formatted") {
       blocked();
       return;
     }
-    setCopied(true);
+    // The table is the message in rows, so a table copy is bound to the message's words.
+    setCopied(true, message);
     push({ message: t("toast.copied_table") });
   };
   /** Copies the table as tab-separated cells with full web addresses, for a spreadsheet. */
   const copySheet = async () => {
     if (!tables.length) return;
+    if (!mayCopy(reviewed)) {
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    if (!(await stillChecked())) return;
     if ((await copyPlain(toTsv(tables, words))) === "blocked") {
       blocked();
       return;
     }
-    setCopied(true);
+    setCopied(true, message);
     push({ message: t("toast.copied_sheet") });
   };
 
-  // Mark sent marks what the copied message held (what is on screen now when nothing was copied here), never what came after.
-  // `answer` is the person saying the items that changed since went as copied.
-  const markSent = async (answer?: { items: S["SentChanged"][]; text: string }) => {
-    // The words that went: the person's own when they changed the box, else the message as it was drafted when it was copied.
-    const text = answer ? answer.text : (draft ?? held?.message ?? s.message);
+  // Mark sent marks what the copied message held, never what came after, and says it went as copied. With no copy that holds (none
+  // made, or the box or what it was for changed since) it asks what was actually sent instead, and nothing is marked until the person
+  // confirms those words. `answer` is the person saying the items that changed since went as copied.
+  const markSent = async (answer?: { items: S["SentChanged"][]; text: string; basis: string | null }) => {
+    if (!answer && !copied) {
+      setVoided(null);
+      setReconciling(true);
+      return;
+    }
+    if (!answer && !reviewed) {
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    const text = answer ? answer.text : (held?.copied_text ?? message);
     if (!text.trim()) return;
     const only = (kind: string) => (answer?.items ?? []).filter((c) => c.kind === kind).map((c) => ({ id: c.id, version: 0 }));
-    const what: S["HeldItems"] = answer ? { questions: only("question"), actions: only("action"), message: null, as_copied: true } : (held ?? heldOf(s));
+    const what: S["HeldItems"] = answer
+      ? { questions: only("question"), actions: only("action"), message: null, as_copied: true, copied_text: answer.text, copy_basis: answer.basis }
+      : (held ?? heldOf(s));
+    await send(text, what, answer ? "answer" : "first", false, answer);
+  };
+  /** Marks sent with `what` as copied (or, `reconciled`, with the words the person says they sent). */
+  const send = async (text: string, what: S["HeldItems"], once: string, reconciled: boolean, answer?: { items: S["SentChanged"][] }) => {
     const result = await act(
-      () => api.markSent(s.person, text, what),
+      () => api.markSent(s.person, text, what, reconciled, scopeOf(s)),
       (counts) => ({
         message: t("toast.marked_sent", { name: s.name }),
         undo: () => api.unmarkSent(s.person, { question_ids: counts.question_ids, action_ids: counts.action_ids }),
       }),
-      undefined,
-      { once: `mark-sent:${s.person}:${answer ? "answer" : "first"}`, settle: true },
+      (err) => {
+        if (err instanceof ApiError && err.needs === "copy-again") {
+          setCopied(false);
+          setVoided(err.detail);
+          return;
+        }
+        push({ message: t("error.failed", { detail: err instanceof ApiError ? err.detail : "" }), tone: "warn" });
+      },
+      { once: `mark-sent:${key}:${once}`, settle: true },
     );
     if (result) {
       setDraft(null);
       setCopied(false);
       setCopyRefused(false);
+      setVoided(null);
+      setReconciling(false);
       const left = answer ? [] : (result.changed ?? []);
-      setChanged(left.length > 0 ? { items: left, text } : null);
+      setChanged(left.length > 0 ? { items: left, text, basis: what.copy_basis ?? null } : null);
     }
   };
+  const voidedNote = voided !== null && (
+    <VoidedCopy
+      sentence={voided}
+      onCopyAgain={() => {
+        setVoided(null);
+        copyShown();
+      }}
+      onReconcile={() => {
+        setVoided(null);
+        setReconciling(true);
+      }}
+    />
+  );
+  const reconcileForm = reconciling && (
+    <Reconcile
+      id={`sent-${key}`}
+      name={s.name}
+      initial={message}
+      onCancel={() => setReconciling(false)}
+      onConfirm={(text) => void send(text, heldOf(s), "reconcile", true)}
+    />
+  );
   const changedNote = changed && (
     <div className="problem-note" role="alert" data-changed-since-copy="">
       <p>{tn("followups.changed_since_copy", changed.items.length, { name: s.name })}</p>
@@ -819,9 +955,14 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
     </div>
   );
 
-  // Copy never reaches the clipboard unless the message it copies is on screen: on a closed card it opens the message
-  // (with the cursor in it) and the next Copy is the one that copies.
-  const copyShown = () => void (!open ? edit() : view === "table" ? copyTable() : copy());
+  // Copy never reaches the clipboard unless the message it copies is on screen and its review is checked: on a closed card it opens
+  // the message with the cursor on the review's check (in the message once checked), and the next Copy is the one that copies.
+  const showForCopy = () => {
+    setView("message");
+    setOpen(true);
+    window.setTimeout(() => (reviewed ? area.current : ref.current?.querySelector<HTMLInputElement>(REVIEW_CHECK))?.focus(), 0);
+  };
+  const copyShown = () => void (!open ? showForCopy() : view === "table" ? copyTable() : copy());
   const primary = () => void (copied ? markSent() : copyShown());
   // The button turns into Mark sent under the cursor once it has copied: the second click of a double click is Copy's own, never
   // the next step, so nothing is marked sent that was not sent.
@@ -829,7 +970,13 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   const hold = useHoldFor(questions, s.person);
   const menu: MenuAction[] = [
     { id: "edit", label: t("followups.edit"), run: edit },
-    { id: "copy-plain", label: t("followups.copy_plain"), run: () => void (!open ? edit() : view === "table" ? copySheet() : copyPlainText()) },
+    {
+      id: "copy-plain",
+      label: t("followups.copy_plain"),
+      run: () => void (!open ? edit() : view === "table" ? copySheet() : copyPlainText()),
+      disabled: !mayCopy(reviewed, open),
+      reason: !mayCopy(reviewed, open) ? t("outgoing.review.reason") : undefined,
+    },
     // The table is the same message in rows; it is chosen from the menu, and the message is one choice away.
     { id: "view-as", label: t(view === "table" ? "followups.view.show_message" : "followups.view.show_table"), run: () => (view === "table" ? edit() : (setOpen(true), setView("table"))) },
     ...(questions.length > 1 ? [hold.messageEntry] : []),
@@ -843,26 +990,39 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
     edit,
   });
 
+  // Mark sent and Copy both wait for the check; a press that only opens the closed message does not.
+  const waitsForCheck = copied ? !reviewed : !mayCopy(reviewed, open);
   const buttons = (
     <Actions>
-      <Button variant="primary" onClick={press}>
+      <Button variant="primary" onClick={press} disabled={waitsForCheck} reason={waitsForCheck ? t("outgoing.review.reason") : undefined}>
         {copied ? t("followups.mark_sent") : t("followups.copy_message")}
       </Button>
       <RowMenu label={s.name} actions={menu} />
     </Actions>
   );
+  const review = (
+    <ExactSendReview
+      title={t("outgoing.section.who")}
+      recipients={recipients}
+      side={s.side_name}
+      attachments={attachments}
+      via={t("outgoing.review.by_copy")}
+      check={{ ticked: reviewed, onTick: setReviewed }}
+    />
+  );
   const opened = (
     <>
+          {review}
           {view === "table" ? (
             <>
               <div ref={preview}>
                 <FollowUpTables tables={tables} name={s.name} noLink={words.noLink} />
               </div>
               <div className={tableBar}>
-                <Button variant="primary" disabled={!tables.length} onClick={() => void copyTable()}>
+                <Button variant="primary" disabled={!tables.length || !mayCopy(reviewed)} reason={!mayCopy(reviewed) ? t("outgoing.review.reason") : undefined} onClick={() => void copyTable()}>
                   {t("followups.copy_table")}
                 </Button>
-                <Button disabled={!tables.length} onClick={() => void copySheet()}>
+                <Button disabled={!tables.length || !mayCopy(reviewed)} reason={!mayCopy(reviewed) ? t("outgoing.review.reason") : undefined} onClick={() => void copySheet()}>
                   {t("followups.copy_sheet")}
                 </Button>
                 <p className={tableHint}>{t("followups.copy_table_hint")}</p>
@@ -908,16 +1068,28 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
                     {s.withheld}
                   </p>
                 )}
+                {((s.uses_sides ?? []).length > 0 || s.uses_unknown_side) && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-allow-sides=""
+                    onClick={() => void act(() => api.allowFollowupSides(s.person, true, scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
+                  >
+                    {t("outgoing.sides.ack", {
+                      sides: [...(s.uses_sides ?? []).map((x) => x.name), ...(s.uses_unknown_side ? [t("outgoing.sides.unknown_name")] : [])].join(", "),
+                    })}
+                  </Button>
+                )}
                 {s.mention && (
                   <p className="hint" role="note" data-mention="">
                     {s.mention}
                   </p>
                 )}
                 <SendFrom section={s} />
-                <label className="hint" htmlFor={`msg-${s.person}`}>
+                <label className="hint" htmlFor={`msg-${key}`}>
                   {t("followups.message_label", { name: s.name })}
                 </label>
-                <textarea id={`msg-${s.person}`} className="msg" ref={area} rows={Math.min(16, Math.max(6, message.split("\n").length + 1))} value={message} onChange={(e) => setDraft(e.target.value)} />
+                <textarea id={`msg-${key}`} className="msg" ref={area} rows={Math.min(16, Math.max(6, message.split("\n").length + 1))} value={message} onChange={(e) => setDraft(e.target.value)} />
                 <Actions align="end">
                   <span className="hint">{t("followups.clean_copy")}</span>
                   {draft !== null && (
@@ -930,7 +1102,7 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
                       {t("followups.mark_sent")}
                     </Button>
                   )}
-                  <Button variant="primary" onClick={press} disabled={!!s.withheld}>
+                  <Button variant="primary" onClick={press} disabled={!!s.withheld || waitsForCheck} reason={waitsForCheck && !s.withheld ? t("outgoing.review.reason") : undefined}>
                     {copied ? t("followups.mark_sent") : t("followups.copy_message")}
                   </Button>
                 </Actions>
@@ -946,6 +1118,8 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
         <DetailTop state={<span>{tn("followups.to_send", s.to_send)}</span>} actions={open ? <Actions><RowMenu label={s.name} actions={menu} /></Actions> : buttons} />
         {hold.form}
         {changedNote}
+        {voidedNote}
+        {reconcileForm}
         {open && <RowBody pane>{opened}</RowBody>}
       </DetailItem>
     );
@@ -953,13 +1127,13 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
   return (
     <ExpandableRow
       ref={ref}
-      aria-labelledby={`p-${s.person}`}
+      aria-labelledby={`p-${key}`}
       title={s.name}
-      titleId={`p-${s.person}`}
+      titleId={`p-${key}`}
       meta={tn("followups.to_send", s.to_send)}
       expand={{ expanded: open, onToggle: () => setOpen(!open) }}
       primary={
-        <Button variant="primary" onClick={press}>
+        <Button variant="primary" onClick={press} disabled={waitsForCheck} reason={waitsForCheck ? t("outgoing.review.reason") : undefined}>
           {copied ? t("followups.mark_sent") : t("followups.copy_message")}
         </Button>
       }
@@ -967,6 +1141,8 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
     >
       {hold.form}
       {changedNote}
+      {voidedNote}
+      {reconcileForm}
       {open && <RowBody>{opened}</RowBody>}
     </ExpandableRow>
   );
@@ -977,11 +1153,15 @@ function LaterSection(props: { section: S["FollowupSection"]; pane?: boolean }) 
   const { tn } = useWords();
   const s = props.section;
   const later = s.later ?? [];
+  const laterActions = s.later_actions ?? [];
   return (
-    <SectionRow pane={props.pane} title={s.name} titleId={`l-${s.person}`} meta={tn("followups.later_count", later.length)}>
+    <SectionRow pane={props.pane} title={s.name} titleId={`l-${keyOf(s)}`} meta={tn("followups.later_count", laterRows(s))}>
       <ul className="plain-list" aria-label={s.name}>
         {later.map((q) => (
           <LaterQuestion key={q.id} question={q} />
+        ))}
+        {laterActions.map((a) => (
+          <LaterAction key={a.id} action={a} />
         ))}
       </ul>
     </SectionRow>
@@ -992,16 +1172,52 @@ function LaterQuestion(props: { question: S["FollowupQuestion"] }) {
   const { t } = useWords();
   const q = props.question;
   const sendNow = useSendNow(q);
+  const bringBack = useBringBack(q.deferral_signal);
   const when = q.held_until ? day(q.held_until) : "";
+  // Something already sent that the person put off keeps its sent date and first wait, and comes back to Waiting.
+  const putOff = q.status === "sent";
   return (
     <li>
       <span className="title">{q.title}</span>
       <span className="meta">
-        {q.held_for_name ? t("followups.later_for", { meeting: q.held_for_name, date: when }) : t("followups.later_until", { date: when })}
+        {putOff
+          ? t("followups.later_deferred", { date: when })
+          : q.held_for_name
+            ? t("followups.later_for", { meeting: q.held_for_name, date: when })
+            : t("followups.later_until", { date: when })}
       </span>
-      <RowMenu label={q.title} actions={[sendNow]} />
+      {q.person_name && q.person_where && <span className="meta">{t("followups.row.person", { name: q.person_name, where: q.person_where })}</span>}
+      {putOff && <WaitFacts row={q} kind="question" id={q.id} />}
+      <RowMenu label={q.title} actions={putOff ? (q.deferral_signal ? [bringBack] : []) : [sendNow]} />
     </li>
   );
+}
+
+function LaterAction(props: { action: S["FollowupAction"] }) {
+  const { t } = useWords();
+  const a = props.action;
+  const bringBack = useBringBack(a.deferral_signal);
+  return (
+    <li>
+      <span className="title">{a.text}</span>
+      <span className="meta">{t("followups.later_deferred", { date: a.held_until ? day(a.held_until) : "" })}</span>
+      <WaitFacts row={a} kind="action" id={a.id} />
+      <RowMenu label={a.text} actions={a.deferral_signal ? [bringBack] : []} />
+    </li>
+  );
+}
+
+/** Take a put-off back at once: it is chased by its own dates again. Undo puts it off again to the same day. */
+function useBringBack(signal: string | null | undefined): MenuAction {
+  const { t } = useWords();
+  const act = useAct();
+  return {
+    id: "bring-back",
+    label: t("followups.bring_back"),
+    run: () => {
+      if (signal) void act(() => api.undoNotNowSuggestion(signal), () => ({ message: t("toast.brought_back") }), undefined, PUT_OFF_WRITES);
+    },
+  };
 }
 
 // What each person has already been sent or told, one line each, with the step that closes it.
@@ -1015,17 +1231,17 @@ export function WaitingSection(props: { section: S["FollowupSection"]; compact: 
     <SectionRow
       pane={props.pane}
       tabIndex={-1}
-      title={<Heading id={`w-${s.person}`}>{s.name}</Heading>}
-      labelledBy={`w-${s.person}`}
+      title={<Heading id={`w-${keyOf(s)}`}>{s.name}</Heading>}
+      labelledBy={`w-${keyOf(s)}`}
       meta={tn("followups.waiting_count", questions.length + actions.length)}
     >
       {s.nudge && <NudgeCard section={s} nudge={s.nudge} start={!!props.nudgeOpen} />}
       <ItemList pane={props.pane}>
         {questions.map((q) => (
-          <WaitingQuestion key={q.id} question={q} person={s.name} />
+          <WaitingQuestion key={q.id} question={q} person={s.name} deferDays={s.defer_days ?? []} />
         ))}
         {actions.map((a) => (
-          <WaitingAction key={a.id} action={a} person={s.person} name={s.name} />
+          <WaitingAction key={a.id} action={a} person={s.person} name={s.name} deferDays={s.defer_days ?? []} />
         ))}
       </ItemList>
     </SectionRow>
@@ -1040,17 +1256,17 @@ function DueSoonBand(props: { section: S["FollowupSection"]; filter: Filter; com
   const { tn } = useWords();
   const s = props.section;
   // Only what still waits on the person: a to-do not yet sent, or one already sent whose follow-up is due. A sent to-do that
-  // only waits on the other person's own date is on Waiting on them and nowhere else. On Later nothing is a to-do, so every
-  // one of them is from another tab.
+  // only waits on the other person's own date is on Waiting on them and nowhere else. A to-do put off until a later day is in
+  // `later_actions`, not here, so it never shows as due soon; on Later every row of this band is from another tab.
   const rows = s.is_pm ? [] : s.actions.filter((a) => isDueSoon(a) && (props.filter === "send" ? !a.to_send : props.filter === "waiting" ? a.to_send : true));
   if (rows.length === 0) return null;
   const Heading = props.compact ? "h4" : "h3";
-  const id = `soon-${s.person}`;
+  const id = `soon-${keyOf(s)}`;
   return (
     <DetailItem data-due-soon="" aria-labelledby={id}>
       <Heading id={id}>{tn("followups.due_soon.title", rows.length)}</Heading>
       <ItemList pane>
-        {rows.map((a) => (a.to_send ? <DueSoonToSend key={a.id} action={a} name={s.name} person={s.person} onShow={props.onShowMessage} /> : <WaitingAction key={a.id} action={a} person={s.person} name={s.name} />))}
+        {rows.map((a) => (a.to_send ? <DueSoonToSend key={a.id} action={a} name={s.name} person={s.person} onShow={props.onShowMessage} /> : <WaitingAction key={a.id} action={a} person={s.person} name={s.name} deferDays={s.defer_days ?? []} />))}
       </ItemList>
     </DetailItem>
   );
@@ -1088,11 +1304,16 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
   const act = useAct();
   const { push } = useToasts();
   const s = props.section;
+  const key = keyOf(s);
   const { nudge } = props;
   const [open, setOpen] = useState(props.start);
   const [focusBox, setFocusBox] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedBefore, setCopiedBefore] = useState(false);
+  // What the follow-up listed when it was copied, each item with its version, and the exact words copied.
+  const [held, setHeld] = useState<S["HeldItems"] | null>(null);
+  const [voided, setVoided] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   // Asked to open from outside (a to-do's Nudge): the message opens with the cursor in it.
   useEffect(() => {
@@ -1105,10 +1326,47 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
   const today = todayOn(new Date());
   const questions = s.questions.filter((q) => nudge.question_ids.includes(q.id));
   const actions = s.actions.filter((a) => nudge.action_ids.includes(a.id));
+  const heldNow = (copiedText: string | null): S["HeldItems"] => ({
+    questions: questions.map((q) => ({ id: q.id, version: q.version ?? 0 })),
+    actions: actions.map((a) => ({ id: a.id, version: a.version ?? 0 })),
+    message: nudge.text,
+    as_copied: false,
+    copied_text: copiedText,
+    copy_basis: nudge.copy_basis ?? null,
+  });
+  const setCopied = (value: boolean, copiedText: string | null = null) => {
+    setCopiedBefore(value);
+    setHeld(value ? heldNow(copiedText) : null);
+  };
+  // A copy holds only while the box has the words copied and the recipient, sides and channel are as they were.
+  const copied = copyStands(copiedBefore, held, draft, text, nudge.copy_basis);
+  const recipients = recipientsOf(s, t);
+  const attachments = s.attachments ?? [];
+  // One check for every recipient and address, for exactly these words: any change to them takes it back.
+  const binding = copyBinding(s, text, nudge.copy_basis, t);
+  const [reviewed, setReviewed] = useReviewTick(binding);
+  const client = useQueryClient();
+  // The check is held against the nudge as the server has it now before anything is copied (as for a person's message).
+  const stillChecked = async (): Promise<boolean> => {
+    const now = await sectionNow(client, keyOf(s)).catch(() => null);
+    if (now === null) {
+      push({ message: t("followups.copy_unconfirmed"), tone: "warn" });
+      return false;
+    }
+    const fresh = now?.nudge;
+    if (now && fresh && copyBinding(now, draft ?? fresh.text, fresh.copy_basis, t) === binding) return true;
+    push({ message: t("followups.copy_stale", { name: s.name }), tone: "warn" });
+    return false;
+  };
   const first = s.name.split(" ")[0];
   const round = has(`followups.nudge.round.${nudge.round}`) ? t(`followups.nudge.round.${nudge.round}`) : t("followups.nudge.round_n", { n: nudge.round });
   const copyWith = async (put: (text: string) => Promise<CopyResult>, done: string) => {
     if (!text.trim()) return;
+    if (!mayCopy(reviewed)) {
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    if (!(await stillChecked())) return;
     if ((await put(text)) === "blocked") {
       setCopied(false);
       area.current?.focus();
@@ -1116,15 +1374,36 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
       push({ message: t("toast.copy_blocked"), tone: "warn" });
       return;
     }
-    setCopied(true);
+    setVoided(null);
+    setCopied(true, text);
     push({ message: t(done) });
   };
   const copy = () => copyWith(copyMessage, "followups.copied_not_sent");
   const copyPlainText = () => copyWith(copyPlain, "toast.copied_plain");
-  const markSent = async () => {
-    if (!text.trim()) return;
+  // With no copy that holds (none made, or the box or what it was for changed since) it asks what was actually sent, and nothing is
+  // marked until the person confirms those words.
+  const markSent = async (reconciledText?: string) => {
+    if (reconciledText === undefined && !copied) {
+      setVoided(null);
+      setReconciling(true);
+      return;
+    }
+    if (reconciledText === undefined && !reviewed) {
+      push({ message: t("outgoing.review.reason"), tone: "warn" });
+      return;
+    }
+    const sent = reconciledText ?? held?.copied_text ?? text;
+    if (!sent.trim()) return;
     const done = await act(
-      () => api.nudgeSent(s.person, { text, question_ids: nudge.question_ids, action_ids: nudge.action_ids }),
+      () =>
+        api.nudgeSent(s.person, {
+          text: sent,
+          question_ids: nudge.question_ids,
+          action_ids: nudge.action_ids,
+          held: reconciledText === undefined ? held : heldNow(null),
+          reconciled: reconciledText !== undefined,
+          ...(scopeOf(s) ? { scope: scopeOf(s) } : {}),
+        }),
       (result) => ({
         message: t("toast.followed_up", { name: first }),
         undo: () =>
@@ -1136,12 +1415,21 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
             signal_at: result.signal_at ?? null,
           }),
       }),
-undefined,
-      { once: `nudge-sent:${s.person}`, settle: true },
+      (err) => {
+        if (err instanceof ApiError && err.needs === "copy-again") {
+          setCopied(false);
+          setVoided(err.detail);
+          return;
+        }
+        push({ message: t("error.failed", { detail: err instanceof ApiError ? err.detail : "" }), tone: "warn" });
+      },
+      { once: `nudge-sent:${key}`, settle: true },
     );
     if (done) {
       setDraft(null);
       setCopied(false);
+      setVoided(null);
+      setReconciling(false);
       setOpen(false);
     }
   };
@@ -1160,10 +1448,26 @@ undefined,
     );
   return (
     <div className="nudge" data-nudge="">
-      <div className="what" id={`nudge-${s.person}`}>
+      {voided !== null && (
+        <VoidedCopy
+          sentence={voided}
+          onCopyAgain={() => {
+            setVoided(null);
+            void copy();
+          }}
+          onReconcile={() => {
+            setVoided(null);
+            setReconciling(true);
+          }}
+        />
+      )}
+      {reconciling && (
+        <Reconcile id={`nudge-sent-${key}`} name={s.name} initial={text} onCancel={() => setReconciling(false)} onConfirm={(sent) => void markSent(sent)} />
+      )}
+      <div className="what" id={`nudge-${key}`}>
         {t("followups.in_message")}
       </div>
-      <ul className="plain-list" aria-labelledby={`nudge-${s.person}`}>
+      <ul className="plain-list" aria-labelledby={`nudge-${key}`}>
         {questions.map((q) => (
           <li key={q.id}>
             <span className="title">{q.title}</span>
@@ -1198,17 +1502,37 @@ undefined,
             {nudge.withheld}
           </p>
         )}
+        {((nudge.uses_sides ?? []).length > 0 || nudge.uses_unknown_side) && (
+          <Button
+            variant="secondary"
+            size="sm"
+            data-allow-sides=""
+            onClick={() => void act(() => api.allowFollowupSides(s.person, true, scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
+          >
+            {t("outgoing.sides.ack", {
+              sides: [...(nudge.uses_sides ?? []).map((x) => x.name), ...(nudge.uses_unknown_side ? [t("outgoing.sides.unknown_name")] : [])].join(", "),
+            })}
+          </Button>
+        )}
         {nudge.mention && (
           <p className="hint" role="note" data-mention="">
             {nudge.mention}
           </p>
         )}
+        <ExactSendReview
+          title={t("outgoing.section.who")}
+          recipients={recipients}
+          side={s.side_name}
+          attachments={attachments}
+          via={t("outgoing.review.by_copy")}
+          check={{ ticked: reviewed, onTick: setReviewed }}
+        />
         <SendFrom section={s} />
-        <label className="hint" htmlFor={`nudge-msg-${s.person}`}>
+        <label className="hint" htmlFor={`nudge-msg-${key}`}>
           {t("followups.message_label", { name: s.name })}
         </label>
         <textarea
-          id={`nudge-msg-${s.person}`}
+          id={`nudge-msg-${key}`}
           className="msg"
           ref={area}
           autoFocus={focusBox}
@@ -1227,10 +1551,23 @@ undefined,
               {t("followups.mark_sent")}
             </Button>
           )}
-          <Button variant="primary" onClick={() => void (copied ? markSent() : copy())} disabled={!!nudge.withheld}>
+          <Button
+            variant="primary"
+            onClick={() => void (copied ? markSent() : copy())}
+            disabled={!!nudge.withheld || !mayCopy(reviewed)}
+            reason={!mayCopy(reviewed) && !nudge.withheld ? t("outgoing.review.reason") : undefined}
+          >
             {copied ? t("followups.mark_sent") : t("followups.nudge.copy")}
           </Button>
-          <RowMenu label={s.name} actions={[{ id: "copy-plain", label: t("followups.copy_plain"), run: () => void copyPlainText() }]} />
+          <RowMenu label={s.name} actions={[
+              {
+                id: "copy-plain",
+                label: t("followups.copy_plain"),
+                run: () => void copyPlainText(),
+                disabled: !mayCopy(reviewed),
+                reason: !mayCopy(reviewed) ? t("outgoing.review.reason") : undefined,
+              },
+            ]} />
         </Actions>
       </div>
     </div>
@@ -1244,6 +1581,79 @@ function sentLine(date: string | null, days: number | null, project: string, tn:
 
 /** "waiting 5 days", in the warning color and with "follow up" added once the follow-up rule says it is time. Nothing on
  * the day it went out, which the sent line already says ("sent today"). */
+type WaitFacts = Pick<
+  S["FollowupQuestion"],
+  | "person_name"
+  | "person_where"
+  | "waiting_since"
+  | "waiting_since_days"
+  | "last_contact"
+  | "last_contact_days"
+  | "next_step"
+  | "next_touch_why"
+  | "still_waiting"
+  | "holds_up"
+  | "sent_message"
+>;
+
+/** What a waiting row says beyond its title, from the record's own fields: who and where, the day it has waited since
+ * and the last verified contact (apart, never one blended date), the next step, what it holds up, the sent message and
+ * the record page. A day that is not on the record is never written. */
+function WaitFacts(props: { row: WaitFacts; kind: string; id: string }) {
+  const { t, tn } = useWords();
+  const r = props.row;
+  const since =
+    r.waiting_since == null
+      ? null
+      : r.waiting_since_days
+        ? tn("followups.waiting_since", r.waiting_since_days, { date: day(r.waiting_since) })
+        : t("followups.waiting_since_today");
+  const contact =
+    r.last_contact == null
+      ? t("followups.last_contact_none")
+      : r.last_contact_days
+        ? tn("followups.last_contact", r.last_contact_days, { date: day(r.last_contact) })
+        : t("followups.last_contact_today");
+  return (
+    <ul className="plain-list wait-facts" data-wait-facts="">
+      {r.person_name && (
+        <li className="meta">
+          {r.person_where ? t("followups.row.person", { name: r.person_name, where: r.person_where }) : r.person_name}
+        </li>
+      )}
+      {since && <li className="meta">{since}</li>}
+      <li className="meta">{contact}</li>
+      {r.still_waiting && (
+        <li className="meta" data-still-waiting="">
+          {t("followups.still_waiting", { date: day(r.still_waiting.on) })}
+          {r.still_waiting.quote && <> {t("followups.still_waiting_quote", { quote: r.still_waiting.quote })}</>}
+          {r.still_waiting.source && (
+            <>
+              {" "}
+              <a href={viewHref(recordView("source", r.still_waiting.source))}>{r.still_waiting.source_title || t("followups.still_waiting_source")}</a>
+            </>
+          )}
+        </li>
+      )}
+      {r.next_step && <li className="meta">{t("followups.next", { step: r.next_step })}</li>}
+      {r.next_touch_why && <li className="meta">{t("followups.next_why", { why: r.next_touch_why })}</li>}
+      {(r.holds_up ?? []).map((h) => (
+        <li key={h.id} className="meta">
+          <a href={viewHref(recordView("action", h.id))}>{t("followups.holds_up", { text: h.text })}</a>
+        </li>
+      ))}
+      {r.sent_message && (
+        <li className="meta">
+          <OriginLink origin={r.sent_message} label={t("followups.sent_message")} inline />
+        </li>
+      )}
+      <li className="meta">
+        <a href={viewHref(recordView(props.kind, props.id))}>{t("followups.open_record")}</a>
+      </li>
+    </ul>
+  );
+}
+
 function WaitingPill(props: { days: number | null; chase: boolean }) {
   const { tn } = useWords();
   if (props.days === null || (props.days === 0 && !props.chase)) return null;
@@ -1254,7 +1664,7 @@ function WaitingPill(props: { days: number | null; chase: boolean }) {
   );
 }
 
-function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: string }) {
+function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: string; deferDays: S["SnoozeDayView"][] }) {
   const { t, tn } = useWords();
   const act = useAct();
   const addOwn = useAddOwnRequest();
@@ -1263,6 +1673,7 @@ function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: strin
   const [text, setText] = useState("");
   const row = useRef<HTMLLIElement>(null);
   const menu = useQuestionMenu(q, { canMarkSent: false, onClosed: () => row.current?.focus() });
+  const defer = useDefer({ kind: "question", id: q.id }, props.deferDays);
   const change = useChangeThis({ kind: "question", id: q.id }, () => row.current?.focus());
   const notMine = useNotMineToTrack({ kind: "question", id: q.id }, q.origin);
   const first = props.person.split(" ")[0];
@@ -1293,6 +1704,7 @@ function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: strin
           <WaitingPill days={q.waiting_days} chase={!!q.chase_due} />
         </div>
         {meta && <div className="meta">{meta}</div>}
+        <WaitFacts row={q} kind="question" id={q.id} />
         <OriginLink origin={q.origin} />
       </div>
       <Actions>
@@ -1301,8 +1713,9 @@ function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: strin
             {t("followups.record_reply")}
           </Button>
         )}
-        <RowMenu label={q.title} actions={[...menu.entries, change.entry, ...notMine.entries]} />
+        <RowMenu label={q.title} actions={[...menu.entries, defer.entry, change.entry, ...notMine.entries]} />
       </Actions>
+      {defer.form}
       {menu.form}
       {change.form}
       <LearnedLines records={[q.id]} />
@@ -1343,7 +1756,7 @@ function WaitingQuestion(props: { question: S["FollowupQuestion"]; person: strin
 
 // A waiting action's one primary is Followed up once it has waited past the nudge threshold, and They finished it before
 // then; the other is in the row's menu. A chase keeps the action open and counts as told again.
-function WaitingAction(props: { action: S["FollowupAction"]; person: string; name: string }) {
+function WaitingAction(props: { action: S["FollowupAction"]; person: string; name: string; deferDays: S["SnoozeDayView"][] }) {
   const { t, tn } = useWords();
   const act = useAct();
   const noted = useNoted();
@@ -1373,6 +1786,7 @@ undefined,
     );
   const chase = a.chase_due;
   const hold = useHold(a);
+  const defer = useDefer({ kind: "action", id: a.id }, props.deferDays);
   const change = useChangeThis({ kind: "action", id: a.id }, () => ref.current?.focus());
   const notMine = useNotMineToTrack({ kind: "action", id: a.id }, a.origin);
   const drop = useDropAction(a, () => ref.current?.focus());
@@ -1399,14 +1813,16 @@ undefined,
             <ActionMeta a={a} rest={rest} />
           </div>
         )}
+        <WaitFacts row={a} kind="action" id={a.id} />
         <OriginLink origin={a.origin} />
       </div>
       <Actions>
         <Button variant="primary" onClick={() => void (chase ? followedUp() : finished())}>
           {t(chase ? "followups.followed_up" : "followups.they_finished")}
         </Button>
-        <RowMenu label={a.text} actions={[chase ? finish : chased, note, ...(a.version != null && a.owners ? [reassign.entry] : []), hold.entry, change.entry, ...notMine.entries, drop.entry]} />
+        <RowMenu label={a.text} actions={[chase ? finish : chased, note, ...(a.version != null && a.owners ? [reassign.entry] : []), defer.entry, hold.entry, change.entry, ...notMine.entries, drop.entry]} />
       </Actions>
+      {defer.form}
       {noting && (
         <NoteBox
           sends={chase ? [sends[1], sends[0]] : sends}

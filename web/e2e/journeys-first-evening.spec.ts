@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { test } from "./test";
 import { choose } from "./choose";
-import { collectProblems, fakeAddress, openView, pressStart, startOnToday, visit, widerThanWindow, type Info, type Requests, type SignInSeen, pickFolder, turnOnAndGoOn } from "./journey-helpers";
+import { collectProblems, fakeAddress, openView, pressStart, startOnToday, visit, widerThanWindow, type Info, type Requests, type SignInSeen, pickFolder, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
 import { openScreen, screenReady } from "./open-screen";
 
 const FAKE = fakeAddress("JOURNEY_EVENING_FAKE_PORT", 8761);
@@ -100,7 +100,7 @@ test.describe.serial("journey: a first evening", () => {
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible();
+    await expect(main.getByText("Works. The check passed.")).toBeVisible();
     // The model is picked for the person and never shown here; the account that is saved holds a usable one.
     await expect(main.getByLabel("AI model for everyday work")).toHaveCount(0);
     await expect(main.getByText(/no longer offered|has been deprecated/)).toHaveCount(0);
@@ -152,9 +152,9 @@ test.describe.serial("journey: a first evening", () => {
     await expect(main.locator("[data-account-row]")).toContainText(/.+@example\.com/);
     await page.keyboard.press("Escape");
     expect(page.url()).not.toMatch(/code=|state=|sign_in=/);
+    // The older mail waits for the answer to how far back, so the person answers it (a week) before going on.
+    await answerHowFarBack(main);
     await main.getByRole("button", { name: "Continue" }).click();
-    // The account's "Read in full from" is unanswered, so Continue asks first (H5-12); going on without choosing goes on.
-    await page.getByRole("button", { name: "Go on without choosing" }).click();
 
     // 4. After Mail and calendar the first reading is waited for on screen, then People follows by itself.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
@@ -174,7 +174,7 @@ test.describe.serial("journey: a first evening", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Backups" })).toBeVisible();
     expect(await widerThanWindow(page, "Backups")).toEqual([]);
     await pickFolder(page, main, ["offsite"]);
-    await main.getByRole("button", { name: "Continue" }).click();
+    await continueBackups(main);
     // Headed Done when every counted step is done, else where things stand.
     await expect(main.getByRole("heading", { level: 2, name: /^(Done|Where things stand|You're set\.)$/ })).toBeVisible();
     expect(await widerThanWindow(page, "Done")).toEqual([]);
@@ -235,6 +235,7 @@ test.describe.serial("journey: a first evening", () => {
     // The one-time code is set aside under notices, and is not in What changed, which is the history of the work.
     // It is on Handled for you, in the group of its reason, which is collapsed until it is opened.
     await openView(page, "Handled for you");
+    await page.getByRole("button", { name: /^Set aside/ }).click();
     const handled = page.locator("[data-handled]");
     await expect(handled.locator("[data-group]").first()).toBeVisible({ timeout: 60_000 });
     const shut = handled.locator("[data-group] > h2 button[aria-expanded=false]");

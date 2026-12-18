@@ -5,12 +5,13 @@
 // the person asked to be asked about waits for their go, shown with its estimate.
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
-import { api, type S } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { whenText } from "../lib/dates";
 import { useTotal } from "../lib/money";
 import { useWords } from "../lib/wording";
 import { SafeText } from "./SafeText";
+import { Cites } from "../ui/Cites";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { RowList } from "../ui/RowList";
@@ -18,8 +19,18 @@ import { Row } from "../ui/Row";
 import { Pill } from "../ui/Pill";
 import { RowBody } from "../ui/RowBody";
 import { AskAboutThis } from "../ui/AskAboutThis";
+import { SubmitDisclosure, useDisclosureGate } from "../ui/SubmitDisclosure";
 import { clearIfUnchanged } from "../lib/clear-if-unchanged";
+import { useStagedFiles, type StagedRow } from "../lib/staged-files";
+import { useSideFilter } from "../lib/sides";
+import { StagedFileList } from "../ui/StagedFileList";
+import { Select } from "../ui/Select";
+import { FormField } from "../ui/FormField";
+import { ConversationSources } from "./ConversationSources";
+import { ConversationWork } from "./ConversationWork";
 type Turn = S["AskView"];
+/** What became of a file or picture sent with a message. */
+type SentStatus = S["AttachedView"]["status"];
 type Op = S["OpView"];
 
 /** The kinds of record a conversation can be about: every kind that has a page of its own (the engine's list). */
@@ -48,7 +59,13 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
   const base = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState("");
+  const gate = useDisclosureGate();
   const [busy, setBusy] = useState(false);
+  const { rows: files, stage, setRow, remove, clear } = useStagedFiles<SentStatus>();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const filter = useSideFilter();
+  const [workSide, setWorkSide] = useState<string>("");
+  const [working, setWorking] = useState<{ side: string; name: string } | null>(null);
   const talk = useQuery({
     queryKey: ["conversation", props.kind, props.id],
     queryFn: () => api.conversation(props.kind, props.id),
@@ -56,22 +73,48 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
     refetchInterval: (query) => (query.state.data?.turns.some((x) => x.state === "queued" || x.state === "running") ? 3000 : false),
   });
 
+  // Each staged file or picture is saved on the conversation's side only now, as the message is sent. One that can't be used is
+  // named under the message, and the message still goes.
+  const saveStaged = async (row: StagedRow<SentStatus>) => {
+    try {
+      const saved = await api.attachToConversation(props.kind, props.id, row.file);
+      setRow(row.id, { status: saved.status, reason: saved.reason ?? undefined, sent: true });
+      return saved;
+    } catch (error) {
+      const reason = error instanceof ApiError ? error.detail : undefined;
+      setRow(row.id, { status: "refused", reason, sent: true });
+      return { name: row.name, status: "kept" as const, source: null, file: null, reason: reason ?? t("handin.file.refused", { reason: "" }) };
+    }
+  };
+
   const send = async () => {
     const text = message.trim();
-    if (!text || busy) return;
+    if (!text || busy || gate.blocked) return;
     setBusy(true);
+    const saved: S["AttachedView"][] = [];
+    for (const row of files.filter((r) => r.status === "staged")) saved.push(await saveStaged(row));
+    const more: Partial<Omit<S["ConversationIn"], "message">> = {};
+    const attached = saved.flatMap((a) => (a.status === "read" && a.source ? [a.source] : []));
+    const pictures = saved.flatMap((a) => (a.status === "picture" && a.file ? [a.file] : []));
+    const unused = [...saved.filter((a) => a.status === "kept"), ...files.filter((r) => r.status === "refused").map((r) => ({ name: r.name, reason: r.reason ?? "" }))].map((a) => ({ name: a.name, reason: a.reason ?? "" }));
+    if (attached.length) more.attached = attached;
+    if (pictures.length) more.pictures = pictures;
+    if (unused.length) more.unused = unused;
     const sent = await act(
-      () => api.say(props.kind, props.id, text),
+      () => api.say(props.kind, props.id, text, more),
       () => ({ message: t("conversation.toast.sent") }),
     );
     setBusy(false);
     if (sent) {
       clearIfUnchanged(setMessage, message);
+      clear();
       field.current?.focus();
     }
   };
 
   const turns = talk.data?.turns ?? [];
+  // The latest answer asks the person something: what they write next is the reply, in this same thread.
+  const replying = !!turns[turns.length - 1]?.answer?.asks;
   return (
     <section aria-labelledby={`${base}-title`} className="conversation" data-conversation="" title={props.about ? t("conversation.hint") : undefined}>
       <h2 id={`${base}-title`} className={props.about ? "conversation-title" : "sr"}>
@@ -84,17 +127,69 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
           ))}
         </RowList>
       )}
+      <ConversationSources kind={props.kind} id={props.id} version={turns.map((x) => `${x.id}:${x.state}:${x.attachments?.length ?? 0}`).join(",")} />
+      <SubmitDisclosure kind="conversation" record={{ kind: props.kind, id: props.id }} named={files.filter((r) => r.status === "staged").length} words={message} {...gate.bind} />
       <AskAboutThis
-        label={t("conversation.label")}
-        placeholder={props.about ? t("conversation.about_placeholder", { name: props.about }) : t("conversation.placeholder")}
+        label={t(replying ? "conversation.reply_label" : "conversation.label")}
+        placeholder={replying ? t("conversation.reply_placeholder") : props.about ? t("conversation.about_placeholder", { name: props.about }) : t("conversation.placeholder")}
         hint={props.about ? undefined : t("conversation.hint")}
         value={message}
         onChange={setMessage}
         onSend={() => void send()}
         busy={busy}
+        blocked={gate.blocked}
         sendLabel={t("conversation.send")}
         inputRef={field}
+        onFiles={stage}
       />
+      <div className="file-pick">
+        <Button type="button" icon="upload" disabled={busy} onClick={() => fileInput.current?.click()}>
+          {t("conversation.attach.choose")}
+        </Button>
+      </div>
+      <input
+        ref={fileInput}
+        hidden
+        type="file"
+        multiple
+        aria-label={t("conversation.attach.choose")}
+        onChange={(event) => {
+          const picked = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          stage(picked);
+        }}
+      />
+      <StagedFileList
+        rows={files}
+        label={t("conversation.attach.list")}
+        waits={t("conversation.attach.waits")}
+        onRemove={remove}
+        result={(row) => t(`conversation.attach.result.${row.status === "read" || row.status === "picture" ? row.status : "kept"}`)}
+      />
+      {turns.length > 0 && filter.options.length > 0 && (
+        <div className="work-from" data-conversation-work-open="">
+          {filter.options.length > 1 && (
+            <FormField id={`${base}-work-side`} label={t("conversation.work.side")}>
+              <Select id={`${base}-work-side`} value={workSide || filter.options[0].id} onChange={(e) => setWorkSide(e.target.value)}>
+                {filter.options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          )}
+          <Button
+            onClick={() => {
+              const pick = filter.options.find((o) => o.id === (workSide || filter.options[0].id)) ?? filter.options[0];
+              setWorking({ side: pick.id, name: pick.name });
+            }}
+          >
+            {t("conversation.work.open", { side: (filter.options.find((o) => o.id === workSide) ?? filter.options[0]).name })}
+          </Button>
+        </div>
+      )}
+      {working && <ConversationWork kind={props.kind} id={props.id} side={working.side} sideName={working.name} onClose={() => setWorking(null)} />}
     </section>
   );
 }
@@ -164,15 +259,27 @@ function TurnRow(props: { turn: Turn }) {
             {turn.answer.cites.length > 0 && (
               <div className="because">
                 <span className="what">{t("ask.based_on")}</span>
-                <ul className="plain-list">
-                  {turn.answer.cites.map((cite, i) => (
-                    <li key={i}>
-                      <SafeText text={`“${cite.quote}”`} />
-                    </li>
-                  ))}
-                </ul>
+                <Cites cites={turn.answer.cites} />
               </div>
             )}
+          </div>
+        )}
+        {(turn.attachments ?? []).length > 0 && (
+          <div className="ask-item" data-turn-attachments="">
+            <span className="what">{t("conversation.attachments.title")}</span>
+            <ul className="plain-list">
+              {(turn.attachments ?? []).map((a, i) => (
+                <li key={i}>
+                  <span>{a.name}</span> <span className="hint">{a.state === "not_used" ? t("conversation.attachment.not_used", { reason: a.reason ?? "" }) : t(`conversation.attachment.${a.state}`)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {turn.answer?.asks && (
+          <div className="ask-back" data-ask-back="">
+            <span className="what">{t("conversation.asks")}</span>
+            <SafeText text={turn.answer.asks} />
           </div>
         )}
         {ops.length > 0 && (

@@ -25,6 +25,10 @@
 .ask { flex: 1 10000 auto; min-width: 96px; max-width: 640px; }
 .spacer { flex: 1 1 0; min-width: 0; }
 .status { display: flex; align-items: center; gap: var(--space-1); flex: 0 1 auto; min-width: 0; }
+/* The Refresh button and the time the data arrived sit in the status group; the button keeps its size whatever its word, so nothing moves. */
+.refresh { min-inline-size: 7.5rem; justify-content: center; flex: none; }
+.refreshed { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); white-space: nowrap; flex: none; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .end { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .avatar {
   display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: 0; border-radius: var(--radius-full); cursor: pointer;

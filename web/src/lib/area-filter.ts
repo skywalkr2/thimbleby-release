@@ -75,7 +75,7 @@ export interface AreaFilter {
 
 /** The filter's state from the queue as the server gave it (before any filter), sharing the queue's own query. */
 export function useAreaFilter(): AreaFilter {
-  const queue = useQuery({ queryKey: ["today", "queue"], queryFn: api.todayQueue });
+  const queue = useQuery({ queryKey: ["today", "queue", "all"], queryFn: () => api.todayQueue() });
   const picked = useStoredArea();
   const lines = queue.data ?? [];
   return { offered: mixesAreas(lines), options: areasOf(lines), choice: chosenArea(lines, picked), set: setAreaChoice };

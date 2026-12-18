@@ -37,9 +37,17 @@ QUESTION = fixture_records(DEMO_B, "question")[0]["id"]
 _TEST = WriteContext(actor="pm", trust="trusted", op="test.catch-up-learning")
 
 
+def _no_near_duplicate_return(ws) -> None:
+    """These cases add a to-do whose words match an open one in the fixtures; the near-duplicate return (S-1040) is
+    tested in tests/test_replays_intake_1209.py, so here it only warns and each case counts its own runs."""
+    checks = ws.root / "config" / "checks.yaml"
+    checks.write_text(checks.read_text().replace("near-duplicate-action: return", "near-duplicate-action: warn"))
+
+
 @pytest.fixture
 def env(tmp_path):
     ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    _no_near_duplicate_return(ws)
     cfg = ws.config(env={}, flags={"storage.backups.automatic": False})
     cfg.ai.prices["stub/default"] = Price(
         input_per_million=2.0, output_per_million=2.0

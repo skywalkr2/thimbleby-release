@@ -2,6 +2,7 @@
 threads and the worker's threads never lose each other's changes or read a half-written file. One test per file that
 several threads touch, and one for the helper they share."""
 
+import contextlib
 import json
 import os
 import stat
@@ -137,6 +138,49 @@ def test_pauses_made_together_each_stay_and_a_reader_never_finds_half_a_file(tmp
     until = now + timedelta(hours=1)
     run_together(lambda n: pauses.pause(f"account-{n}", until))
     assert sorted(pauses.active()) == [f"account-{n}" for n in range(THREADS)]
+
+
+def test_two_accounts_held_for_the_lockdown_check_together_are_both_kept(tmp_path, monkeypatch):
+    from engine.ai import pauses
+
+    real = pauses._unsafe
+    both_read = threading.Barrier(2)
+
+    def read_then_meet(private):
+        found = real(private)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_read.wait(timeout=0.3)  # without a lock around read, change and write, both read first
+        return found
+
+    monkeypatch.setattr(pauses, "_unsafe", read_then_meet)
+    run_together(lambda n: pauses.hold_unsafe(tmp_path, f"account-{n}", "failed"), count=2)
+    monkeypatch.setattr(pauses, "_unsafe", real)
+    assert sorted(pauses.held_unsafe(tmp_path)) == ["account-0", "account-1"]
+
+
+def test_two_saves_of_the_same_content_both_succeed(tmp_path, monkeypatch):
+    from engine import brand, files, texts
+
+    both_written = threading.Barrier(2)
+    real = Path.write_bytes
+
+    def write_then_meet(self, data):
+        done = real(self, data)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_written.wait(timeout=0.3)  # both writers have written their temporary file before either renames it
+        return done
+
+    store = SimpleNamespace(path=tmp_path / "db" / "workspace.sqlite")
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+    for save in (
+        lambda: texts.store_text(store, "the same words"),
+        lambda: files.store_blob(store, b"the same bytes"),
+        lambda: brand.save_logo(tmp_path / "config", png, 64),
+    ):
+        both_written.reset()
+        with monkeypatch.context() as m:
+            m.setattr(Path, "write_bytes", write_then_meet)
+            run_together(lambda n, save=save: save(), count=2)
 
 
 def _write_and_read(write, read, text_size: int = 200_000) -> None:

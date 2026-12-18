@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { checkedWhen } from "../lib/briefing-words";
 import { day } from "../lib/dates";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -13,6 +14,7 @@ import { CaptureForm } from "./CaptureForm";
 import { InvitationChanges } from "./InvitationChanges";
 import { ITEM_KINDS, PrepItems } from "./PrepItems";
 import { Button } from "../ui/Button";
+import { Pill } from "../ui/Pill";
 type Person = S["PersonPrepView"];
 
 /** "Last in touch: mail from them on Oct 18", and the subject when it is mail. */
@@ -76,6 +78,32 @@ function PrepNote(props: { entry: string; note: S["PrepNoteView"] }) {
   return <p className="hint">{t(`meeting.note.${note.state}`)}</p>;
 }
 
+/** A source that is behind (waiting, out of date, failed or needing the person) has not been checked now, so the time it gave is only as last checked. */
+const BEHIND = new Set(["waiting", "stale", "failed", "needs_action"]);
+
+/** What the entry's prep can state as fact and what it cannot: the time and who is coming as last checked (with that check's
+ * time, and said so when the source is behind), the agenda and the others' availability as known or not known. */
+function Known(props: { known: NonNullable<S["MeetingPrepView"]["known"]> }) {
+  const { t } = useWords();
+  const { known } = props;
+  const when = known.checked_at ? checkedWhen(known.checked_at, t) : "";
+  const time =
+    known.time === "yours"
+      ? t("meeting.known.time.yours")
+      : known.time === "checked" && when
+        ? known.source_status && BEHIND.has(known.source_status)
+          ? t("meeting.known.time.behind", { when, source: known.source ?? t("meeting.known.source_fallback") })
+          : t("meeting.known.time.checked", { when })
+        : t("meeting.known.time.unchecked");
+  return (
+    <ul className="hint" aria-label={t("meeting.known.heading")} data-known={known.time} style={{ listStyle: "none", margin: 0, padding: 0 }}>
+      <li data-known-time={known.time}>{time}</li>
+      <li data-known-agenda={known.agenda}>{t(known.agenda === "unknown" ? "meeting.known.agenda.unknown" : "meeting.known.agenda.known")}</li>
+      {known.availability !== "nobody" && <li data-known-availability={known.availability}>{t(known.availability === "unknown" ? "meeting.known.availability.unknown" : "meeting.known.availability.known")}</li>}
+    </ul>
+  );
+}
+
 /** Whether any words the prep shows came from outside content; the prep says so once, not beside each line. */
 const fromOutside = (prep: S["MeetingPrepView"]): boolean => prep.people.some((p) => p.last_in_touch?.untrusted || p.left_open?.untrusted);
 
@@ -96,6 +124,7 @@ export function MeetingPrep(props: { entry: string; title: string }) {
       <div className="heading">
         <h2 id="meeting-prep">{t("meeting.prep.heading")}</h2>
       </div>
+      {prep.known && <Known known={prep.known} />}
       {fromOutside(prep) && (
         <p className="hint" data-outside-note="">
           {t("queue.detail.outside.other")}
@@ -104,6 +133,11 @@ export function MeetingPrep(props: { entry: string; title: string }) {
       {(prep.since_last ?? []).length > 0 && <PrepItems kind="changed" items={prep.since_last ?? []} name="" />}
       {prep.no_agenda && <p className="hint" data-no-agenda="">{t("meeting.prep.no_agenda")}</p>}
       {prep.coming.length === 0 && <p className="hint">{t("meeting.prep.alone")}</p>}
+      {guide.length > 0 && (
+        <p className="hint" data-suggestion="">
+          <Pill tone="neutral">{t("meeting.known.suggestion")}</Pill> {t("meeting.known.suggestion_hint")}
+        </p>
+      )}
       {prep.role === "run" && guide.length > 0 && (
         <div data-guide="run">
           <p className="hint">{t("meeting.guide.run_intro")}</p>

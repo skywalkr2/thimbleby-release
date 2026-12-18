@@ -2,7 +2,7 @@
 // Names come from the fixture's cases and people, never written out here.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
-import { test } from "./test";
+import { serverDay, test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
 import { choicesOf, choose } from "./choose";
 import { expectQueueShows, openFold, pressStart, settingsSections, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
@@ -129,7 +129,9 @@ async function handIn(page: Page, c: Case) {
     .poll(
       async () => {
         if ((await made.allInnerTexts()).some((line) => !before.includes(line))) return true;
-        const now: Array<{ changeset: unknown }> = await (await page.request.get("api/changes")).json();
+        // The test's own checking is marked as a background read, as the page marks its own: a person's screen holds the
+        // assistant's work for a moment, and a poll every second counted as a screen would hold it until the wait runs out.
+        const now: Array<{ changeset: unknown }> = await (await page.request.get("api/changes", { headers: { "X-Thimbleby-Read": "background" } })).json();
         return now.length > known.length && !!now[0]?.changeset;
       },
       { timeout: 20_000 },
@@ -145,7 +147,7 @@ async function handIn(page: Page, c: Case) {
   // list, which is what the steps read.
   const rows = page.getByRole("main").locator("[data-row-list] > li[data-row]");
   const line = mine ? rows.and(page.locator(`[data-changeset="${mine}"]`)).first() : rows.first();
-  await expect(line.locator("[data-state-mark]").first()).toHaveText(/Review|not yet checked|filed/i, { timeout: 20_000 });
+  await expect(line.locator("[data-state-mark]").first()).toHaveText(/Review|unchecked|filed/i, { timeout: 20_000 });
   const expander = line.locator("[data-expander]").first();
   if ((await expander.getAttribute("aria-expanded")) !== "true") await expander.click();
   const detail = page.locator("aside[data-detail-pane] [data-detail-item]");
@@ -359,9 +361,9 @@ test.describe.serial("acceptance scenario", () => {
   // A delivery on the schedule shows its carrier and a Track link with the carrier page's real domain, never the long
   // tracking number as text, and nothing is wider than the window. The agenda is answered here, since the shared
   // workspace holds no delivery.
-  test("a delivery on Today shows its carrier and a Track link with its real domain, never the tracking number, at every width", async ({ page }) => {
+  test("a delivery on Today shows its carrier and a Track link with its real domain, never the tracking number, at every width", async ({ page, baseURL }) => {
     const number = "TRK" + "0".repeat(23) + "7";
-    const today = new Date().toISOString().slice(0, 10);
+    const today = await serverDay(baseURL);
     const parcel = {
       snapshot: "EVT-delivery-1",
       source: "",
@@ -574,12 +576,12 @@ test.describe.serial("acceptance scenario", () => {
     await expect(line).toContainText(/every week\./);
   });
 
-  test("a demo workspace says so on every screen, and feedback is a mail draft the person sends", async ({ page }) => {
+  test("a workspace of made-up data says so on every screen, and feedback is a mail draft the person sends", async ({ page }) => {
     await signIn(page);
     const header = page.getByRole("banner");
-    await expect(header.getByText("Demo", { exact: true })).toBeVisible();
+    await expect(header.getByText("Made up", { exact: true })).toBeVisible();
     await go(page, "Settings");
-    await expect(header.getByText("Demo", { exact: true })).toBeVisible();
+    await expect(header.getByText("Made up", { exact: true })).toBeVisible();
     // The status popover carries the sentence.
     await expect(await openStatus(page)).toContainText("Everything here is made up. Nothing you do here reaches anyone.");
     await page.keyboard.press("Escape");
@@ -587,7 +589,7 @@ test.describe.serial("acceptance scenario", () => {
     await page.setViewportSize({ width: 360, height: 740 });
     await expect(page.locator("html")).toHaveAttribute("data-narrow", "");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-    await expect(header.getByText("Demo", { exact: true })).toBeVisible();
+    await expect(header.getByText("Made up", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.locator("html")).not.toHaveAttribute("data-narrow", "");
     await checkAccessibility(page);
@@ -799,6 +801,8 @@ test.describe.serial("acceptance scenario", () => {
     // Text that would be markup if it were not escaped, added to what is shown.
     const hostile = `<img src=x onerror="window.pasted=1"> & "quoted"`;
     await box.fill(`${target!.message}\n\n${hostile}`);
+    // Copy waits for the recipient-and-address check, as Waiting to go out's does (S-0956).
+    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect(page.getByText("Copied. Nothing has been sent yet. Paste it into your email and send it there.", { exact: true })).toBeVisible();
 
@@ -866,6 +870,7 @@ test.describe.serial("acceptance scenario", () => {
       // The message is on screen before it is copied (design 7.5): choosing the person shows it; Copy puts it on the clipboard.
       await choose(s.name);
       await expect(pane.getByRole("textbox").first()).toBeVisible();
+      await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
       await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
       // Copy writes the formatted and the plain message together, which finishes a moment after the click.
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(s.message);
@@ -900,6 +905,7 @@ test.describe.serial("acceptance scenario", () => {
     const card = sectionOf(target.name);
     await choose(target.name);
     await expect(pane.getByRole("textbox").first()).toBeVisible();
+    await page.locator("aside[data-detail-pane]").getByRole("checkbox", { name: "I checked every recipient and address" }).check();
     await page.locator("aside[data-detail-pane]").getByRole("button", { name: "Copy message" }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(target.message);
     await expect(page.getByText(`Marked as sent to ${target.name}`)).toHaveCount(0);

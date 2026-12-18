@@ -147,7 +147,7 @@ def _resolve(people: Any, who: EventPerson | None) -> str | None:
     if who is None:
         return None
     label = f"{who.name} <{who.address}>" if who.name and who.address else who.address or who.name or ""
-    found = people.match_entries([label]) if label else set()
+    found = people.match_entries([label], lenient=True) if label else set()  # a calendar the person set up for this
     return next(iter(found)) if len(found) == 1 else None
 
 

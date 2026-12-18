@@ -35,7 +35,9 @@ def apply(tx: Tx, op: ReminderEntryOp, ctx: Any, w: WriteContext) -> list[dict[s
         for entry in have:
             tx.delete("event", entry.id, w, read_version=entry.version)
         return [{"kind": "event", "id": entry.id} for entry in have]
-    if action.data.get("status") != "open" or standing_hold(tx, action.data):
+    if action.data.get("status") != "open" or standing_hold(
+        tx, action.data, now=datetime.fromisoformat(ctx.store.clock())
+    ):
         raise StoreError("that to-do has no reminder to keep")
     minutes = int(reminder_template.load(reminder_content.root_of(ctx.store))["event_minutes"])
     start = op.at.astimezone(UTC)
@@ -58,7 +60,7 @@ def apply(tx: Tx, op: ReminderEntryOp, ctx: Any, w: WriteContext) -> list[dict[s
 def due_entry(view: Any, action: Any, now: datetime) -> datetime | None:
     """The reminder time an open to-do's entry is for: its time while it is still ahead, else None."""
     d = action.data
-    if d.get("status") != "open" or standing_hold(view, d) or not d.get("remind_at"):
+    if d.get("status") != "open" or standing_hold(view, d, now=now) or not d.get("remind_at"):
         return None
     at = reminder_content.instant(d["remind_at"])
     return at if at >= now else None

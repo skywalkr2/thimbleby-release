@@ -105,3 +105,33 @@ def test_an_omission_covers_only_the_op_it_names_and_needs_a_reason():
     assert unexplained_drops(lost, answer([{"op": "fact", "reason": "  "}])) == ["fact"], "no reason, no cover"
     assert unexplained_drops(lost, answer([{"op": "note", "reason": "other op"}])) == ["fact"]
     assert unexplained_drops(["fact", "fact"], answer([{"op": "fact", "reason": "one only"}])) == ["fact"]
+
+
+def test_a_drop_said_only_in_the_summary_is_sent_back_and_the_same_drop_in_omitted_goes_through(env):
+    """S-0408: the structured contract. The same drop, explained only in the summary's words, is sent back; explained
+    as an `omitted` entry with a reason, the answer is applied."""
+    _, _, store = env
+    said = "I left out the proof date on purpose: it was already recorded."
+    asked, cs_id = run(
+        env,
+        {"ops": [GOOD, BAD, JACKET]},
+        {"summary": said, "ops": [FIXED, JACKET]},
+        {"ops": [GOOD, FIXED, JACKET]},
+    )
+    assert len(asked) == 3, "the summary's words don't count as leaving it out"
+    assert "left out these ops, which had no problem: fact" in asked[2].request
+    assert [o["status"] for o in outcomes(store, cs_id)] == ["applied"] * 3
+
+
+def test_the_same_drop_with_an_omitted_entry_and_a_reason_is_applied_without_a_return(env):
+    _, _, store = env
+    omitted = [{"op": "fact", "reason": "it was already recorded"}]
+    asked, cs_id = run(env, {"ops": [GOOD, BAD, JACKET]}, {"ops": [FIXED, JACKET], "omitted": omitted})
+    assert len(asked) == 2, "an omitted entry with a reason explains the drop"
+    assert [o["status"] for o in outcomes(store, cs_id)] == ["applied"] * 2
+
+
+def test_the_note_that_sends_back_a_dropped_op_says_how_to_leave_one_out_on_purpose():
+    """S-0408: a deliberate omission is said in `omitted`, with its reason; the note about a drop tells the assistant
+    so, and a silent drop is still refused (the test above)."""
+    assert 'name it in "omitted" with the reason' in DROPPED

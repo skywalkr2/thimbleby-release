@@ -167,7 +167,7 @@ test("a drop of something that reached someone keeps who was told off the line: 
   expect(row).not.toHaveTextContent("were told");
 });
 
-test("a drop of something that reached someone is one answer, Drop it and tell them, which drafts the note that waits for the yes, and one Undo takes both back", async () => {
+test("a drop of something that reached someone is one answer, Drop it and draft a note to them, which drafts the note that waits for the yes, and one Undo takes both back", async () => {
   const user = userEvent.setup();
   const { calls } = show([held({ ask: "drop", item: "Send the interior file", told: ["Robin Sample", "Casey Moor"], told_on: "2026-10-10" })], {
     "POST changesets/CS-1/ops/0/release-with-note": () => ({ changesets: ["CS-1", "CS-20", "CS-21"], acts: ["XACT-1", "XACT-2"] }),
@@ -185,10 +185,10 @@ test("a drop of something that reached someone is one answer, Drop it and tell t
     expect(screen.queryByRole("menuitem", { name: /Drop it/ })).toBeNull();
     await user.keyboard("{Escape}");
   }
-  await user.click(within(row).getByRole("button", { name: "Drop it and tell them" }));
+  await user.click(within(row).getByRole("button", { name: "Drop it and draft a note to them" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/release-with-note")).toBe(true));
   expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/release")).toBe(false);
-  expect(await screen.findByText("Dropped “Send the interior file”. A note to Robin Sample, Casey Moor is waiting for your yes.")).toBeInTheDocument();
+  expect(await screen.findByText("Dropped “Send the interior file”. A note to Robin Sample, Casey Moor is drafted, and goes only after you approve it.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/unrelease")).map((c) => c.route)).toEqual(["POST changesets/CS-1/ops/0/unrelease"]));
 });
@@ -198,7 +198,7 @@ test("a drop nobody was told about is just Drop it, with no note to tell anyone"
   show([held({ ask: "drop", item: "Confirm the seating plan", told: [] })]);
   const row = await rowOf("Drop 'Confirm the seating plan'?");
   expect(within(row).getByRole("button", { name: "Drop it" })).toBeInTheDocument();
-  expect(within(row).queryByRole("button", { name: "Drop it and tell them" })).toBeNull();
+  expect(within(row).queryByRole("button", { name: "Drop it and draft a note to them" })).toBeNull();
   const more = within(row).queryByRole("button", { name: /More actions for/ });
   if (more) await user.click(more);
   expect(screen.queryByRole("menuitem", { name: /tell them|draft the note/ })).toBeNull();
@@ -446,4 +446,41 @@ test("a line that came from outside has no Outside tag, and its meta wraps at a 
   const meta = row.querySelector("p[class*='meta']") as HTMLElement;
   expect(meta.textContent).not.toMatch(/from outside|not instructions/i);
   expect(meta.className).not.toMatch(/oneLine/);
+});
+
+const ORG_ASK: S["HeldAsk"] = {
+  ask: "organization",
+  item: "Harbor Works",
+  choices: [
+    { id: "ORG-1", name: "Harbor Works", detail: "Sample Day Job, harbor.example.org" },
+    { id: "ORG-2", name: "Harbor Works", detail: "Sample Day Job" },
+  ],
+};
+
+test("a named organization the evidence doesn't settle asks which one it is: another organization is the primary and each kept one is an answer to pick", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([held(ORG_ASK)], {
+    "POST changesets/CS-1/ops/0/release": () => ({ ok: "CS-1" }),
+    "POST changesets/CS-1/ops/0/unrelease": () => ({ restored: [0], skipped: [] }),
+  });
+  const row = await rowOf("Is 'Harbor Works' the same organization as one already kept?");
+  expect(within(row).getAllByRole("button", { name: "It's another organization" })).toHaveLength(1);
+  expect(within(row).queryByRole("textbox")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+  const items = await screen.findAllByRole("menuitem", { name: /^It's Harbor Works/ });
+  expect(items.map((i) => i.textContent)).toEqual(["It's Harbor Works (Sample Day Job, harbor.example.org)", "It's Harbor Works (Sample Day Job)"]);
+  await user.click(items[1]);
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/release")).toBe(true));
+  expect(calls.find((c) => c.route === "POST changesets/CS-1/ops/0/release")?.body).toEqual({ person: null, organization: "ORG-2" });
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/unrelease")).toBe(true));
+});
+
+test("saying it is another organization releases plainly, with no organization named", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([held(ORG_ASK)], { "POST changesets/CS-1/ops/0/release": () => ({ ok: "CS-1" }) });
+  const row = await rowOf("Is 'Harbor Works' the same organization as one already kept?");
+  await user.click(within(row).getByRole("button", { name: "It's another organization" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/release")).toBe(true));
+  expect(calls.find((c) => c.route === "POST changesets/CS-1/ops/0/release")?.body).toEqual({ person: null });
 });

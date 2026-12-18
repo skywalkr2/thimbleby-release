@@ -81,7 +81,7 @@ describe("beside the list", () => {
     // The line holds the state, the title, one line of what was done, Looks good and the menu: nothing of the details.
     const second = await line("Second thing");
     expect(within(second).getByText("Second thing")).toBeInTheDocument();
-    expect(within(second).getByText(/Recorded 1 thing|Recorded a fact|Handed in/)).toBeInTheDocument();
+    expect(within(second).getByText(/Recorded “|Recorded 1 thing|Recorded a fact|Handed in/)).toBeInTheDocument();
     expect(within(second).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([expect.stringMatching(/^Second thing/), "Looks good", "More actions for Second thing"]);
     expect(within(second).queryByText("Send Second thing")).toBeNull();
     expect(screen.queryByText("Send Second thing")).toBeNull();
@@ -163,22 +163,22 @@ describe("beside the list", () => {
     expect(chosenId()).toBe("B");
   });
 
-  test("Send back, from the detail's menu or the line's, opens its note in the detail", async () => {
+  test("Correct, from the detail's menu or the line's, opens its note in the detail", async () => {
     const user = userEvent.setup();
     const calls = fakeApi(routes(() => [change("A", "First thing"), change("B", "Second thing")], { "POST changesets/CS-B/send-back": () => ({ request: "REQ-9" }) }));
     renderApp(<WhatChanged />);
     const first = await screen.findByRole("complementary", { name: "First thing" });
     // From the detail's own menu.
     await user.click(within(first).getByRole("button", { name: "More actions for First thing" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Send back with a note" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Correct" }));
     expect(within(first).getByLabelText(/^What should .* do differently\?/)).toBeInTheDocument();
     // From another line's menu: that change is chosen and its note is in the detail.
     const row = await line("Second thing");
     await user.click(within(row).getByRole("button", { name: "More actions for Second thing" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Send back with a note" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Correct" }));
     const second = await screen.findByRole("complementary", { name: "Second thing" });
     await user.type(await within(second).findByRole("textbox"), "Change the dates");
-    await user.click(within(second).getByRole("button", { name: "Send back" }));
+    await user.click(within(second).getByRole("button", { name: "Send correction" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST changesets/CS-B/send-back")?.body).toEqual({ note: "Change the dates" }));
   });
 

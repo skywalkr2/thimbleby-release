@@ -188,7 +188,7 @@ def _expects_a_due_date(stage) -> bool:
     )
 
 
-@pytest.mark.parametrize("template", [DEMO_A, DEMO_B], ids=["demo-a", "demo-b"])
+@pytest.mark.parametrize("template", [DEMO_A, DEMO_B], ids=["made-up-a", "made-up-b"])
 def test_a_scored_input_whose_date_is_an_actions_own_forbids_a_calendar_entry(template):
     """A calendar entry is for a real event. A stage that expects an action with a due date, or a new due date for an
     open action, forbids an entry, so a model that adds one for the action's own date is scored down, unless the same

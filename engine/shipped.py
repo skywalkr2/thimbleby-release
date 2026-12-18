@@ -1,5 +1,5 @@
-"""Files the product ships beside its code: starting templates, the AI endpoint catalog, the built web screens and the
-fictional demo workspaces.
+"""Files the product ships beside its code: starting templates, the AI endpoint catalog, the built web screens, the
+evaluation corpus.
 
 An installed package carries them in `engine/_shipped/` (the wheel's build hook copies them there); a checkout of the
 repository uses them where they are. Code asks for a shipped folder by name and never builds the path itself.
@@ -22,11 +22,12 @@ FOLDERS = {
     "templates": "templates",
     "catalog": "catalog",
     "web": "web/dist",
-    "demos": "workspaces",
 }
 
-#: The demo workspaces a person can start from; each holds only made-up names.
-DEMOS = ("demo-a", "demo-b")
+#: The two fictional workspaces of the tests, in a checkout's `tests/workspaces/`. They hold only made-up names and are
+#: never offered to a person; a build from the private source tree also carries them for add-on builders' tests.
+TEST_DATA = ("made-up-a", "made-up-b")
+TEST_DATA_FOLDER = "tests/workspaces"
 
 
 def shipped(name: str, packaged: Path = PACKAGED, checkout: Path = CHECKOUT) -> Path:
@@ -37,11 +38,45 @@ def shipped(name: str, packaged: Path = PACKAGED, checkout: Path = CHECKOUT) -> 
     return inside if inside.is_dir() else checkout / FOLDERS[name]
 
 
-def demo(name: str = "demo-b", packaged: Path = PACKAGED, checkout: Path = CHECKOUT) -> Path:
-    """A demo workspace's folder, to copy a new workspace from."""
-    if name not in DEMOS:
+#: The internal folder an installed app carries the evaluation corpus in: the allowlisted part of the test data's
+#: second workspace that the evaluator reads (`deploy/desktop/build_support/evaluation_corpus.yaml`). It is not a
+#: workspace and is never offered as one.
+EVALUATION = "evaluation-corpus"
+
+
+def evaluation(packaged: Path | None = None, checkout: Path | None = None) -> Path:
+    """Where the evaluator finds its cases, learning pairs, scenarios, replays and the settings and records a case run
+    starts from: the installed app's internal corpus when it has one, else the test workspace they are kept in (the
+    checkout's `tests/workspaces/made-up-b`). One corpus; the installed app carries a copy of the allowlisted
+    part, never a second one."""
+    packaged = PACKAGED if packaged is None else packaged
+    checkout = CHECKOUT if checkout is None else checkout
+    inside = packaged / EVALUATION
+    return inside if inside.is_dir() else made_up_workspace("made-up-b", checkout)
+
+
+def evaluation_found(root: Path | None = None) -> bool:
+    """Whether the evaluation corpus is there: its folder of golden cases holds at least one case."""
+    folder = (root if root is not None else evaluation()) / "evals"
+    return folder.is_dir() and any(folder.glob("*.yaml"))
+
+
+def made_up_workspace(name: str = "made-up-b", checkout: Path = CHECKOUT, packaged: Path = PACKAGED) -> Path:
+    """A fictional test workspace's folder, to copy a new workspace from: the checkout's, else the copy a build from
+    the private source tree carries. A public build has neither."""
+    if name not in TEST_DATA:
         raise KeyError(name)
-    return shipped("demos", packaged, checkout) / name
+    here = checkout / TEST_DATA_FOLDER / name
+    inside = packaged / "made-up" / name
+    return here if (here / "config" / "workspace.yaml").is_file() or not inside.is_dir() else inside
+
+
+def made_up_workspace_found(
+    name: str = "made-up-b", checkout: Path = CHECKOUT, packaged: Path = PACKAGED
+) -> Path | None:
+    """The test workspace's folder when this install holds it, else None."""
+    folder = made_up_workspace(name, checkout, packaged)
+    return folder if (folder / "config" / "workspace.yaml").is_file() else None
 
 
 def product(packaged: Path = PACKAGED, checkout: Path = CHECKOUT) -> dict[str, Any]:

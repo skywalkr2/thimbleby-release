@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { day } from "../lib/dates";
+import { addDays, day, todayOn } from "../lib/dates";
 import { revealOrKeep } from "../lib/reveal";
 import { plain } from "../lib/read";
 import { shortTitle } from "../lib/title-dates";
@@ -15,6 +15,7 @@ import type { MenuAction } from "./RowMenu";
 import { Pill } from "../ui/Pill";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
+import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
 import { clearIfUnchanged } from "../lib/clear-if-unchanged";
 type Blocker = NonNullable<S["TodoView"]["blocker"]>;
@@ -41,6 +42,8 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
   const [asking, setAsking] = useOneEditor(`${action.id}:hold`);
   const [what, setWhat] = useState("");
   const [on, setOn] = useState("");
+  // The day it comes back on its own, after today; empty for a hold with no day.
+  const [until, setUntil] = useState("");
   // A chore that repeats isn't waiting on anyone: it is paused until a day or a time of year, said in words.
   const repeats = !!action.repeat;
   const options = useBlockers(action.id, asking);
@@ -51,7 +54,7 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
     if (!waiting && !on) return;
     const named = waiting || label(on);
     const done = await act(
-      () => api.putOnHold(action.id, waiting, on || null),
+      () => api.putOnHold(action.id, waiting, on || null, until || null),
       (result) => ({
         message: t("toast.put_on_hold", { what: named }),
         undo: () => api.restoreHold(action.id, result.previous ?? null),
@@ -61,6 +64,7 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
       setAsking(false);
       clearIfUnchanged(setWhat, what);
       setOn((now) => (now === on ? "" : now));
+      setUntil((now) => (now === until ? "" : now));
     }
   };
   const release = () =>
@@ -131,6 +135,10 @@ export function useHold(action: { id: string; on_hold?: string | null; blocker?:
       </Select>
         </>
       )}
+      <label className="hint" htmlFor={`hold-until-${action.id}`}>
+        {t("hold.until_label")}
+      </label>
+      <DateField id={`hold-until-${action.id}`} min={addDays(todayOn(new Date()), 1)} value={until} onChange={(e) => setUntil(e.target.value)} />
       <Actions align="end">
         <Button variant="quiet" onClick={() => setAsking(false)}>
           {t("action.cancel")}

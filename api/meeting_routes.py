@@ -27,15 +27,18 @@ from api.schemas import (
     PersonPrepView,
     PrepGuestView,
     PrepGuideView,
+    PrepKnownView,
     PrepNoteAsk,
     PrepNoteView,
     ReachView,
     TouchView,
 )
+from api.scoped import read_scoped
 from engine import invitation_history, meeting_prep, people_memory
 from engine.config import Config
 from engine.intake import IntakeError
 from engine.names import People
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.today import zone
 from engine.worker import Events, Worker
@@ -43,7 +46,7 @@ from engine.workspace import Workspace
 
 
 def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def items(found: list[people_memory.Item]) -> list[OpenItemView]:
         return [OpenItemView(**asdict(i)) for i in found]
@@ -57,7 +60,9 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         touch and what the last entry with them left open."""
         found = meeting_prep.prep(store, cfg, event_id, worker.now(), occurrence=occurrence)
         if found is None:
-            raise HTTPException(status_code=404, detail=f"There is no calendar entry {event_id}.")
+            raise HTTPException(
+                status_code=404, detail=said("routes.there_is_no_calendar_entry_eventid", event_id=event_id)
+            )
         names = People(store, cfg)
         view = store.read()
         entry = view.get("event", event_id)
@@ -119,6 +124,7 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
             since_last=items(found.since_last),
             guide=[PrepGuideView(key=g.key, items=items(g.items)) for g in found.guide],  # type: ignore[arg-type]
             no_agenda=found.no_agenda,
+            known=PrepKnownView(**asdict(found.known)) if found.known is not None else None,
         )
 
     @r.post("/meetings/{event_id}/capture")
@@ -161,7 +167,7 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         """What the records say about one person, by rules, each part with the words or the record it rests on."""
         found = people_memory.memory(store, cfg, person_id, worker.now())
         if found is None:
-            raise HTTPException(status_code=404, detail=f"There is no person {person_id}.")
+            raise HTTPException(status_code=404, detail=said("routes.there_is_no_person_personid", person_id=person_id))
         fields: dict[str, Any] = {
             "asked_of": items(found.asked_of),
             "asked_by": items(found.asked_by),

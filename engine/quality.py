@@ -28,6 +28,12 @@ from engine.knowledge_section import _covers_task, _in_scope_of_projects, with_a
 from engine.learn import NETTED_WAITING, kind_of_id, learn_request
 from engine.records import Scope
 
+
+def counts(signal: Any) -> bool:
+    """Whether a correction still counts: one the person took back (its note says so) counts for nothing."""
+    return signal.data.get("note") != "taken back"
+
+
 #: The corrections that count: the person changed, undid or sent back what the assistant made. What the person does to
 #: what was learned (keep, discard, retire, narrow, just this time) is not one, and neither is a drop: work no longer
 #: needed says nothing about the assistant, so drops are counted apart (`apart_per_week`).
@@ -246,7 +252,7 @@ def repeat_corrections(
     total: dict[tuple[str, date], int] = defaultdict(int)
     repeated: dict[tuple[str, date], int] = defaultdict(int)
     for signal in view.list("signal"):
-        if signal.data["kind"] not in CORRECTIONS or not signal.data.get("run"):
+        if signal.data["kind"] not in CORRECTIONS or not signal.data.get("run") or not counts(signal):
             continue
         when = at_of(signal.data["at"])
         run = view.get("run", signal.data["run"])

@@ -123,7 +123,9 @@ def false_alerts(view: Any, now: datetime, days: int, here: tzinfo) -> tuple[dic
     corrected: dict[date, int] = {}
     for signal in view.list("signal"):
         kind = signal.data["kind"]
-        if kind not in FALSE_ALERT_CORRECTIONS and kind != "suggestion_chosen":
+        if (kind not in FALSE_ALERT_CORRECTIONS and kind != "suggestion_chosen") or (
+            kind == "pulled_back" and signal.data.get("note") == TAKEN_BACK
+        ):
             continue
         when = _within(signal.data["at"], start, now)
         if when is None:

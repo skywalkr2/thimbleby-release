@@ -243,3 +243,18 @@ def test_the_question_carries_the_estimate_on_the_other_account_and_a_yes_prices
     assert router.estimate(TASK) is None, "the paused routine account has no price"
     answer(ws, store, cfg, "routine", REF, True, clock())
     assert router.estimate(TASK) is not None, "with the yes, a run is priced on the account that will take it"
+
+
+def test_an_account_with_two_models_in_the_chain_waits_and_is_borrowed_for_as_one_paused_account(env):
+    """With a second model of the paused account in the routine chain, the work still waits durably on the account's
+    reset, the second model isn't called, and the borrowing question is asked as for one account (Batch 1C review)."""
+    ws, cfg, store, clock = env
+    account = account_of(cfg)
+    cfg.ai.providers[account].models["second-model"] = "scripted-2"
+    cfg.ai.providers[account].accepted_unchecked = True
+    cfg.ai.tiers["routine"].fallback = [f"{account}/second-model"]
+    worker, request, limited, other = paused_routine(env)
+    assert limited.calls == 1 and data(env, request)["cause"]["kind"] == "paused"
+    assert data(env, request)["cause"]["until"]  # the wait is kept on the request, with when it lifts
+    [line] = borrow_lines(env)
+    assert line.text == account and line.count == 1

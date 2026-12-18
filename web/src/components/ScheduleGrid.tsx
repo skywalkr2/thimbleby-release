@@ -82,7 +82,7 @@ type Words = (key: string, values?: Record<string, string | number>) => string;
  * overlap, 4:11 PM to 6:00 PM" (or "Clash: not enough time to get there, ..." for places too far apart for the time between). */
 export function clashName(group: { items: unknown[]; start: number; end: number; overlap: number }, t: Words, tn: (key: string, n: number) => string): string {
   return t("schedule.clash.label_reason", {
-    reason: group.overlap > 0 ? t("schedule.clash.label_overlap", { meetings: tn("schedule.meetings", group.items.length) }) : t("schedule.clash.label_travel"),
+    reason: group.overlap > 0 ? t("schedule.clash.label_overlap", { meetings: tn("schedule.things", group.items.length) }) : t("schedule.clash.label_travel"),
     start: clockWords(group.start),
     end: clockWords(group.end),
   });

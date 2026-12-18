@@ -13,6 +13,8 @@ const status = (age_hours: number | null): S["BackupStatus"] => ({
   newest_hours: age_hours,
   newest_at: null,
   problem: null,
+  key_pending: false,
+  place_asked: false,
 });
 
 test("a backup's age is said in whole hours, singular for one, and in days from two days", () => {
@@ -68,4 +70,27 @@ test("a copy never made on this computer is its own warning, not a copy that doe
   const b = local({ needs_attention: true, problem: "never", newest_hours: null });
   expect(backupState(b)).toBe("never");
   expect(backupText(b, t)).toBe("backup.local_never{}");
+});
+
+test("a copy off this computer says whether it is locked, so one with no key is never taken for a protected one", () => {
+  const off = { ...status(2), last_success: "2026-12-12T10:00:00+00:00" };
+  expect(backupText(off, t)).toContain("backup.not_locked");
+  expect(backupText({ ...off, encrypted: true }, t)).toContain("backup.encrypted");
+  expect(backupText({ ...off, encrypted: true }, t)).not.toContain("backup.not_locked");
+});
+
+test("a key made at setup that waits to be saved is its own state, said the same on every screen", () => {
+  const b = { ...status(null), needs_attention: true, last_error: "waiting", key_pending: true };
+  expect(backupState(b)).toBe("key_pending");
+  expect(backupTone(b)).toBe("warn");
+  expect(backupText(b, t)).toBe("backup.key_pending{}");
+  expect(backupWord(backupState(b), (k) => k)).toBe("backup.word.key_pending");
+});
+
+test("a workspace opened at a new place waits for an answer, said the same on every screen", () => {
+  const b = { ...status(null), needs_attention: true, last_error: "waiting", place_asked: true };
+  expect(backupState(b)).toBe("place_asked");
+  expect(backupTone(b)).toBe("warn");
+  expect(backupText(b, t)).toBe("backup.place_asked{}");
+  expect(backupWord(backupState(b), (k) => k)).toBe("backup.word.place_asked");
 });

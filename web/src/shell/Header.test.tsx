@@ -14,13 +14,13 @@ function below1440() {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width:\s*1439px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
-function show(over: { status?: ReturnType<typeof statusFixture>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onReport" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
+function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; refresh: () => void; lastUpdate: Date | null }>; screen?: string; status?: ReturnType<typeof statusFixture> | Promise<ReturnType<typeof statusFixture>>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onReport" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
   const calls = fakeApi({
     "GET settings": () => ({ fingerprint: "fp", items: over.links === undefined ? [] : [linksItem(over.links)] }),
     "GET status": () => over.status ?? statusFixture(),
     "GET me": () => ({ full_name: "Casey Example", person: null }),
     "GET runtime-config": () => ({ instance: null }),
-    "GET changes": () => over.changes ?? [{ id: "REQ-1" }],
+    "GET changes/any": () => ({ any: (over.changes ?? [{ id: "REQ-1" }]).length > 0 }),
     "GET brand/logo": () => ({}),
   });
   const rc = rcFixture({ demo: over.demo ?? false, logo: over.logo ?? false, workspace_name: "Example Workspace" });
@@ -30,7 +30,8 @@ function show(over: { status?: ReturnType<typeof statusFixture>; changes?: unkno
     <RestartProvider hellos={1}>
       <Header
         rc={rc}
-        live={{ state: "live", lastUpdate: null, refresh: noop }}
+        live={{ state: "live", lastUpdate: null, refresh: noop, ...over.live }}
+        screen={over.screen ?? "today"}
         narrow={over.narrow ?? false}
         shortcuts={rc.shortcuts}
         onHandIn={h.onHandIn ?? noop}
@@ -113,7 +114,7 @@ test("a workspace with a logo shows the image, fetched from the API's brand addr
 
 test("a demo workspace shows the Demo chip, in words, and others don't", () => {
   show({ demo: true });
-  expect(screen.getByText("Demo")).toBeInTheDocument();
+  expect(screen.getByText("Made up")).toBeInTheDocument();
 });
 
 test("the assistant's line is a dot and its name in the header beside the status chip", async () => {
@@ -134,7 +135,7 @@ const BAD_ASSISTANTS: [string, ReturnType<typeof statusFixture>][] = [
 
 test.each(BAD_ASSISTANTS)("%s: one status in the header, it names the assistant's state and never says All good", async (_name, status) => {
   show({ status });
-  await waitFor(() => expect(screen.getByRole("button", { name: /^App status: / })).not.toHaveTextContent("All good"));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^App status: / })).toHaveTextContent(/^Helper: /));
   const chip = screen.getByRole("button", { name: /^App status: / });
   expect(chip).toHaveTextContent(/^Helper: /);
   expect(screen.queryByRole("button", { name: /^Helper: / })).toBeNull();
@@ -151,7 +152,7 @@ test("a fine assistant: the chip says All good, and the assistant's line shows b
 
 test("no Demo chip when the workspace is not a demo", () => {
   show();
-  expect(screen.queryByText("Demo")).toBeNull();
+  expect(screen.queryByText("Made up")).toBeNull();
 });
 
 test("the header carries a search field named for the assistant, which is not a button that opens a box", () => {
@@ -238,10 +239,10 @@ test("on a phone only the brand, the status chip, a search icon and the user men
   expect(within(header).queryByRole("button", { name: "Search or ask" })).toBeNull();
   expect(within(header).queryByRole("button", { name: "Hand something in" })).toBeNull();
   expect(within(header).queryByRole("button", { name: "Help" })).toBeNull();
-  expect(within(header).getByText("Demo")).toBeInTheDocument();
+  expect(within(header).getByText("Made up")).toBeInTheDocument();
 });
 
-test("on a phone only the logo, the status chip, the search icon and the avatar are in the header: no workspace name, no assistant label", async () => {
+test("on a phone only the logo, the status chip, the Refresh icon, the search icon and the avatar are in the header: no workspace name, no assistant label", async () => {
   show({ narrow: true });
   const header = screen.getByRole("banner");
   const brand = within(header).getByRole("link", { name: "Go to Today · Example Workspace" });
@@ -250,7 +251,7 @@ test("on a phone only the logo, the status chip, the search icon and the avatar 
   expect(brand.querySelector("img[data-brand-mark]")).not.toBeNull();
   await within(header).findByRole("button", { name: /^App status: / });
   expect(within(header).queryByRole("button", { name: /^Helper/ })).toBeNull();
-  expect(Array.from(header.querySelectorAll("button, a")).map((el) => el.getAttribute("aria-label") ?? el.textContent)).toHaveLength(4);
+  expect(Array.from(header.querySelectorAll("button, a")).map((el) => el.getAttribute("aria-label") ?? el.textContent)).toHaveLength(5);
 });
 
 test("the search icon on a phone opens the search field in a strip under the header, which ends with Ask", async () => {
@@ -446,4 +447,63 @@ test("the assistant's line settles within two draws on a row that fits only with
   expect(nextLineFits(false, true, 1180, hiddenAt)).toBe(true);
   // A row that fits with the line keeps it.
   expect(nextLineFits(true, true, 1180, hiddenAt)).toBe(true);
+});
+
+test("a Refresh button is in the header beside the status, not only in the status menu: it reads the screen again", async () => {
+  const user = userEvent.setup();
+  const refresh = vi.fn();
+  show({ live: { refresh } });
+  const button = await screen.findByRole("button", { name: "Refresh" });
+  expect(button.closest("[data-header-status]")).not.toBeNull();
+  await user.click(button);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+test("while Refresh runs the button says Refreshing at once and does nothing when pressed again, and so does the status", async () => {
+  const user = userEvent.setup();
+  const refresh = vi.fn();
+  show({ live: { refresh, refreshing: true } });
+  const button = await screen.findByRole("button", { name: "Refreshing…" });
+  expect(button).toBeDisabled();
+  await user.click(button);
+  expect(refresh).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByRole("button", { name: /^App status: / })).toHaveTextContent("Refreshing…"));
+});
+
+test("the header says the time the data arrived as Last refreshed, never Updated, and says nothing until there is one", async () => {
+  show({ live: { lastUpdate: new Date(2026, 11, 17, 14, 15) } });
+  expect(await screen.findByText(/^Last refreshed /)).toBeInTheDocument();
+  expect(screen.queryByText(/Updated/)).toBeNull();
+});
+
+test("All good is not said until the status has been read: the chip says it is checking, then All good", async () => {
+  let answer: (status: ReturnType<typeof statusFixture>) => void = () => undefined;
+  show({ status: new Promise((resolve) => (answer = resolve)) });
+  const chip = await screen.findByRole("button", { name: /^App status: / });
+  expect(chip).toHaveTextContent("Checking…");
+  expect(screen.queryByText("All good")).toBeNull();
+  // The assistant's line shows nothing until the status is read either.
+  expect(screen.queryByRole("button", { name: /^Helper/ })).toBeNull();
+  answer(statusFixture());
+  await waitFor(() => expect(chip).toHaveTextContent("All good"));
+});
+
+test("a refresh that left a read failed says so in the status and keeps the old time", async () => {
+  show({ live: { failed: true, lastUpdate: new Date(2026, 11, 17, 14, 15) } });
+  const chip = await screen.findByRole("button", { name: /^App status: / });
+  await waitFor(() => expect(chip).toHaveTextContent("Couldn't refresh"));
+  expect(chip).toHaveAttribute("data-status", "refresh_failed");
+  expect(screen.queryByText(/^Last refreshed /)).toBeNull();
+});
+
+test("at a desktop width the Refresh button shows its words, and says Refreshing and is busy while it runs", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*(1024|1440)px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const user = userEvent.setup();
+  const refresh = vi.fn();
+  show({ live: { refresh, refreshing: true } });
+  const button = await screen.findByRole("button", { name: "Refreshing…" });
+  expect(button).toHaveTextContent("Refreshing…");
+  expect(button).toHaveAttribute("aria-busy", "true");
+  await user.click(button);
+  expect(refresh).not.toHaveBeenCalled();
 });

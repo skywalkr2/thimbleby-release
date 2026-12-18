@@ -66,6 +66,9 @@ ROUTES: dict[str, Declared] = {
     "POST /api/records/{kind}/{record_id}/conversation": _to(
         "a message about a record is queued as an ask about it, read as the person's own words"
     ),
+    "POST /api/records/{kind}/{record_id}/conversation/work": _to(
+        "the instruction the person confirmed is queued as a note on one side, with only the originals they ticked"
+    ),
     "POST /api/changesets/{cs_id}/send-back": _to("the note on the changes sent back is queued with the new run"),
     "POST /api/questions/{qid}/reply": _to("a pasted reply is handed in with a note saying which question it answers"),
     "POST /api/task-kinds/{name}/start": _to("the note on a started piece of work is queued with it"),
@@ -150,6 +153,8 @@ ROUTES: dict[str, Declared] = {
         "a side's description, kept on the side as its own record, never read as a note"
     ),
     "POST /api/setup/work": _local("a side's description, kept on the side as its own record, never read as a note"),
+    "POST /api/sides/{side}/people": _local("what someone is on a side: their roles and notes, kept on their record"),
+    "POST /api/sides/{side}/people/{pid}": _local("a change to what someone is on a side, kept on their record"),
     "POST /api/setup/people-paste": _local("a list of names the person types, each kept as a person record's name"),
     "POST /api/setup/people-paste/preview": _local("the same list, read to show what would be added; nothing is kept"),
     "POST /api/watch/sources": _local(_SETTING),

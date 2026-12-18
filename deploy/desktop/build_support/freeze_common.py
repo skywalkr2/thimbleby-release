@@ -7,7 +7,7 @@ import platform
 import sys
 from pathlib import Path
 
-from build_model import bundled_data, release_versions
+from build_model import bundled_data, missing_evaluation_paths, release_versions
 from packaging.version import Version
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
@@ -38,6 +38,9 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
     for source, _ in datas:
         if not Path(source).is_dir() or not any(Path(source).rglob("*")):
             raise SystemExit(f"Required data folder is missing or empty: {source}")
+    absent = missing_evaluation_paths(root)
+    if absent:
+        raise SystemExit(f"The evaluation corpus lists paths that are missing or empty: {', '.join(absent)}")
     if not (root / "web" / "dist" / "index.html").is_file():
         raise SystemExit("Build the front end first: web/dist/index.html is missing")
     datas.extend(copy_metadata(distribution.metadata["Name"], recursive=True))

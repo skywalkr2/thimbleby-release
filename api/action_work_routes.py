@@ -8,15 +8,17 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import HandedActionView, HandedOver, HandOverIn
+from api.scoped import read_scoped
 from engine import action_work, conversation
 from engine.config import Config
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_action_work_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     @r.post("/actions/{action_id}/hand-over")
     def hand_over(action_id: str, body: HandOverIn) -> HandedOver:
@@ -24,7 +26,9 @@ def build_action_work_router(ws: Workspace, cfg: Config, store: Store, events: E
         words, they go to the one reading about the record, as in its conversation: it may propose or apply a standing
         rule, change or close the action, or ask for the writing. The action stays the person's until they close it."""
         if store.read().get("action", action_id) is None:
-            raise HTTPException(status_code=404, detail=f"action {action_id} doesn't exist")
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
         try:
             words = " ".join((body.note or "").split())
             if words and action_work.draft_problem(store.read(), action_id) is None:

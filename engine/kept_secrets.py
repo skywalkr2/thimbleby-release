@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -147,6 +148,30 @@ def release(
     minutes = cfg.storage.kept_secrets.undo_grace_minutes
     sweep(ws, store, cfg, now)
     return Released(going=len(going), undo_minutes=minutes)
+
+
+@contextlib.contextmanager
+def held(ws: Any) -> Iterator[None]:
+    """Hold the index of kept secrets while a removal checks what would go, saves and lets go, so that no secret can be
+    kept for what is being removed in between (keeping one takes the same lock). Re-entrant: `release` takes it too.
+    The lock order is this index first, then the settings save's lock: nothing the settings save runs takes this
+    index, and keeping a secret takes it and lets it go before its save begins."""
+    with changing(_path(ws)):
+        yield
+
+
+def would_go(ws: Any, cfg: Any, *, owner: str | None = None, value: Any = None) -> int:
+    """How many kept secrets removing a source or an account would delete at once: 0 unless the grace period is 0,
+    otherwise the ones `release` would pick (kept for `owner`, or named in `value` and in the index, never `forever`)
+    that no other setting refers to. The names in `value` count as referred to only by the thing being removed, so a
+    secret that another setting also uses is counted, and the question errs toward asking."""
+    if cfg.storage.kept_secrets.undo_grace_minutes != 0:
+        return 0
+    named = _names_in(ws, value)
+    still = referenced(ws, cfg) - named
+    index = _load(ws)
+    mine = {n for n, e in index.items() if owner and e.get("owner") == owner} | (named & set(index))
+    return len([n for n in mine if n not in still and not index[n].get("forever")])
 
 
 def sweep(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> list[str]:

@@ -14,9 +14,10 @@ raises an unexpected exception, is turned off for the run with the reason in its
 carry on. Today lines, interface items, event handlers and jobs are contained per call: a failing call is skipped and
 noted, and the plugin is turned off only after `workspace.plugins.failures_before_off` failures in a row there.
 
-To try a plugin without touching a real workspace, run `thimbleby demo --plugin <its folder>`: it makes (or reuses) a
-demo workspace of made-up data, links the plugin folder into it, turns the plugin on and serves it. Edits show after a
-restart; `--fresh` starts the demo over, and an installed plugin is named instead of its folder.
+To try a plugin without touching a real workspace, make a new workspace in a throwaway folder (`thimbleby init <a new
+folder>`), link or copy the plugin's folder into that workspace's `plugins/` folder and add its name to
+`plugins.enabled` in `config/workspace.yaml`. A plugin's own tests use `engine.plugin_api.testing`
+(`plugin_workspace`), which loads the plugin in a throwaway workspace.
 
 For a plugin's own tests, install the host from its repository without the web screens, which need npm to build:
 `PM_COCKPIT_WITHOUT_SCREENS=1 uv pip install "thimbleby @ git+<the host's repository address>@<branch or tag>"`.
@@ -40,7 +41,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin, overload
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -52,7 +53,7 @@ from engine.tasks import TaskKind
 from engine.texts import LongText, Unit
 from engine.tools import ToolBox, ToolError, ToolResult
 
-PLUGIN_API_VERSION = "0.3.107"
+PLUGIN_API_VERSION = "0.3.111"
 
 #: The earlier minor version this core still serves (one minor back). A pack whose range reaches the end of that minor
 #: stays on, marked "Built for an earlier version"; the window ends with the next minor release. Every name the core
@@ -128,6 +129,7 @@ FAILURE_CODES: dict[str, str] = {
     "invalid_record": "The record would not be valid for its kind.",
     "missing_reference": "A reference field names a record that doesn't exist.",
     "no_such_file": "There is no file with that id.",
+    "undeclared_read": "A plugin read the core's coverage or reading state without declaring it in `requires.reads`.",
     "other_plugins_task": "An action asked for the price of another plugin's task kind.",
     "outside_declared_fields": "An op wrote a record kind or field it didn't declare in `writes`.",
     "person_only": "An op set a value only the person may set; it is held for them.",
@@ -252,6 +254,13 @@ class ReadView:
     user: str | None = None
     #: Set by the host: the settings the wording of a history row's source follows.
     source_cfg: Any = None
+    #: Set by the host: the core's reads a plugin declared in `requires.reads`.
+    declared_reads: frozenset[str] = frozenset()
+    #: Set by the host: the workspace's clock (aware), which `coverage` and `reading` take as the time.
+    clock: Callable[[], datetime] | None = None
+    #: Set by the host: the day's coverage and the sources' reading, worked out by the core for a given time.
+    read_coverage: Callable[[datetime], Any] | None = None
+    read_acquisition: Callable[[datetime], Any] | None = None
 
     def changes(self, kind: str, record_id: str, /) -> list[Change]:
         """The history of a record as readers are shown it, oldest first, for a status page or a report: every change
@@ -283,6 +292,21 @@ class ReadView:
         empty when there is no such person."""
         person = self.get("person", person_id or self.user or "")
         return person.data["full_name"] if person is not None else ""
+
+    def person_name_part(self, person_id: str | None = None) -> Part:
+        """A person's display name as a packet `Part`, for a packet that names someone. Its `trusted` is False when
+        the name was read only from outside content (the record was made by work on a mail or page, and the person has
+        neither made it nor confirmed it), so the packet marks it as material, never instructions, and the run's
+        changeset is untrusted. It is True for the workspace's own person, for a name the person entered or
+        confirmed, and when there is no such person (the text is then empty). Use `person_name` for a byline or a
+        signature, which is the person's own text; use this where a name goes into what a model reads."""
+        from engine.origin import name_from_outside
+
+        person = self.get("person", person_id or self.user or "")
+        if person is None:
+            return Part("Person", "", trusted=True)
+        outside = name_from_outside(self.__view, person)
+        return Part("Person", person.data["full_name"], trusted=not outside)
 
     def interface(self, interface: str, /, *, project: Any = ANY) -> list[InterfaceItem]:
         """The items every running provider offers for an interface this plugin declares in `interfaces.uses`
@@ -476,6 +500,80 @@ class ReadView:
         self._allow(record_or_project_id.kind)
         return sides.side_of_item(self.__view, self.source_cfg, record_or_project_id)
 
+    def _declared_read(self, name: str) -> datetime:
+        if name not in self.declared_reads:
+            raise PluginMisuse(
+                f"reading {name} needs it declared among the reads this add-on asks for", code="undeclared_read"
+            )
+        return self.clock() if self.clock is not None else datetime.now(UTC)
+
+    def coverage(self) -> Coverage:
+        """What the day's briefing rests on, worked out by the core at the workspace's clock: whether it is ready, and
+        for each source that could change the day how it stands (see `Coverage`). Labels, states, counts and times
+        only, never a request, an account or text read from a source. Declare `reads: [coverage]` under `requires` in
+        plugin.yaml; an undeclared read raises PluginMisuse (code `undeclared_read`)."""
+        now = self._declared_read("coverage")
+        found = self.read_coverage(now) if self.read_coverage is not None else None
+        if found is None:
+            return Coverage()
+        return Coverage(
+            state=found.state,
+            checked_by=found.checked_by,
+            unprocessed=found.unprocessed,
+            new_unprocessed=found.new_unprocessed,
+            gaps=tuple(found.gaps),
+            sources=tuple(
+                SourceCoverage(
+                    r.source, r.label, r.status, r.last_checked_at, r.why, r.until, r.unprocessed, r.tied_older
+                )
+                for r in found.sources
+            ),
+        )
+
+    @overload
+    def reading(self) -> Reading: ...
+    @overload
+    def reading(self, *, source: str) -> SourceReading | None: ...
+    def reading(self, *, source: str | None = None) -> Reading | SourceReading | None:
+        """How each source's reading stands, and overall, worked out by the core at the workspace's clock (see
+        `Reading`). With `source=<id>`, that one source's `SourceReading`, or None when it isn't there or is off. Never
+        carries a request or an AI account. Declare `reads: [reading]` under `requires` in plugin.yaml; an undeclared
+        read raises PluginMisuse (code `undeclared_read`)."""
+        now = self._declared_read("reading")
+        found = self.read_acquisition(now) if self.read_acquisition is not None else None
+        rows = tuple(
+            SourceReading(
+                p.source,
+                p.label,
+                p.phase,
+                p.why,
+                p.until,
+                p.read_state,
+                p.window,
+                p.window_finished_at,
+                p.check,
+                p.check_until,
+                p.last_read_at,
+                p.taken,
+                p.about,
+            )
+            for p in (found.sources if found is not None else [])
+            if p.phase != "off"
+        )
+        if source is not None:
+            return next((r for r in rows if r.source == source), None)
+        if found is None:
+            return Reading()
+        standing = found.standing
+        return Reading(
+            phase=standing.phase,
+            held=tuple(ReadingHold(h.source, h.why, h.until) for h in standing.held),
+            queued=tuple(standing.queued),
+            partial=tuple(standing.partial),
+            last_read_at=standing.last_read_at,
+            sources=rows,
+        )
+
 
 class OpWriter(ReadView):
     """An op's only write surface; context and declared fields cannot be replaced."""
@@ -538,6 +636,9 @@ class OpWriter(ReadView):
                         f"{path.replace('[]', '')} refers to {target} {value}, which doesn't exist",
                         code="missing_reference",
                     )
+        links = getattr(self, "check_links", None)
+        if links is not None:
+            links(model, data)
 
     def _write(self, kind: str, fields: set[str]) -> None:
         self._allow(kind)
@@ -590,6 +691,36 @@ class OpWriter(ReadView):
             accept=person,
         )
         self.touched.append({"kind": kind, "id": record_id})
+        return version
+
+    def copy_text(
+        self,
+        source: tuple[str, str, str],
+        target: tuple[str, str, str],
+        *,
+        source_version: int,
+        passages: list[str] | None = None,
+        place: Literal["append", "replace"] = "append",
+    ) -> Stored:
+        """Copy a long text field, or the passages of it named by id (p1, p2, ...), from `source` (kind, id, field) into
+        one of this plugin's long text fields `target` (the op declares the field in `writes`). Each passage keeps its
+        author; `source_version` is the version of the source record that was read, and a record that changed since
+        refuses the op. The copy becomes the target's text at once. Returns the new `text_version` record."""
+        from engine.texts import copy_text
+
+        self._allow(source[0])
+        self._write(target[0], {target[2]})
+        version = copy_text(
+            self.__store,
+            self.__tx,
+            self.__context,
+            source,
+            source_version,
+            list(passages or []),
+            target,
+            place=place,
+        )
+        self.touched.append({"kind": target[0], "id": target[1]})
         return version
 
     def update(self, kind: str, record_id: str, changes: dict[str, Any], *, read_version: int) -> Stored:
@@ -1412,6 +1543,94 @@ class Side:
 
 
 @dataclass(frozen=True)
+class SourceCoverage:
+    """One source the day's briefing depends on, as `ReadView.coverage()` tells it: its id and label, its `status`
+    (current, stale, waiting, processing, partial, failed or needs_action), when it was last successfully checked
+    (an ISO time, None when never), why it waits (`why`, a short code) and until when (`until`, an ISO time, None when
+    the wait has no end or waits on the person), how many relevant items read from it are not yet processed
+    (`unprocessed`) and, of those, how many are older items a record link ties to today's meetings or commitments
+    (`tied_older`)."""
+
+    source: str
+    label: str
+    status: str
+    last_checked_at: str | None = None
+    why: str | None = None
+    until: str | None = None
+    unprocessed: int = 0
+    tied_older: int = 0
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """What the day's briefing rests on, from `ReadView.coverage()`. `state` is ready (every relevant source is current
+    and nothing relevant waits), preparing (something does) or none (nothing relevant is on); `checked_by` the earliest
+    last successful check among the relevant sources (an ISO time, None when none was); `unprocessed` how many
+    relevant items were read and are not yet processed, `new_unprocessed` of them mail that arrived from now on and
+    belongs to no one source; `gaps` the ids of the sources that keep it from being ready; `sources` the relevant
+    sources, each once. A source that is off is never listed."""
+
+    state: str = "none"
+    checked_by: str | None = None
+    unprocessed: int = 0
+    new_unprocessed: int = 0
+    gaps: tuple[str, ...] = ()
+    sources: tuple[SourceCoverage, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReadingHold:
+    """A source whose reading is held, from `ReadView.reading()`: its id, why (a short code) and until when (an ISO
+    time, None when the wait has no end or waits on the person)."""
+
+    source: str
+    why: str
+    until: str | None = None
+
+
+@dataclass(frozen=True)
+class SourceReading:
+    """How one source's reading stands, from `ReadView.reading()`. `phase` is the one phase the app tells (saved,
+    queued, discovering, reading, held, partial or complete); while held, `why` is the reason and `until` the time it
+    ends.
+    `read_state` is how its reads stand (ok, never, stale, failed, offline, throttled, older_copy or quiet),
+    `last_read_at` when it was last read successfully, `check` how the latest check went (ok, failed, offline,
+    throttled or never) and
+    `check_until` when a throttled one is tried again. `window` is how far older mail's window stands (none, partial or
+    complete) and `window_finished_at` when reading it ended; `taken` is the items a stopped read of older mail kept
+    and `about` about how many there will be (None when unknown). Times are ISO strings."""
+
+    source: str
+    label: str
+    phase: str
+    why: str | None = None
+    until: str | None = None
+    read_state: str = "ok"
+    window: str = "none"
+    window_finished_at: str | None = None
+    check: str = "never"
+    check_until: str | None = None
+    last_read_at: str | None = None
+    taken: int = 0
+    about: int | None = None
+
+
+@dataclass(frozen=True)
+class Reading:
+    """How the sources' reading stands overall, from `ReadView.reading()`: the one `phase`, the sources `held` (each
+    with why and until when), the labels of the sources waiting their turn (`queued`) and partly complete (`partial`),
+    the latest successful read across sources (`last_read_at`, an ISO time) and every source that is on, each as a
+    `SourceReading`. A source that is off is never listed."""
+
+    phase: str = "none"
+    held: tuple[ReadingHold, ...] = ()
+    queued: tuple[str, ...] = ()
+    partial: tuple[str, ...] = ()
+    last_read_at: str | None = None
+    sources: tuple[SourceReading, ...] = ()
+
+
+@dataclass(frozen=True)
 class StageStatus:
     """Where a record stands in the workspace's own stages (`stages.yaml`, else the plugin's defaults): `current` is
     its stage id (None before the first), `stages` the ids of the stages that apply to it in order, `next` the next
@@ -1631,6 +1850,7 @@ class Registrar:
         requires_ops: tuple[str, ...] | list[str] = (),
         learning: str = "core",
         min_context: int | None = None,
+        needs_note: bool = False,
     ) -> None:
         """Register AI work: the core or own ops its answer may use, and `label`, what to call it on screen.
 
@@ -1728,6 +1948,11 @@ class Registrar:
         invariant, which gets the usual fix round, then a stronger tier; one still without them is held for the
         person as refused.
 
+        `needs_note=True` says the work cannot run without the person's own words (what to change, what to look for).
+        The start control on a record or screen then asks for the note in a form before anything starts, and the start
+        route refuses an empty one before a request is queued or any estimate is made. The note reaches `packet` as its
+        `note` argument. Work the core or a job starts without a person is unaffected.
+
         `learning` is "core" (the default) or "own". With "own" the core's learning from inputs, new-term scan,
         first-name resolution against people and fact ranking into the workspace's facts don't run on this work, and
         a run's knowledge section (`view.knowledge`) leaves out facts. A task kind working `on` a record type that
@@ -1805,6 +2030,7 @@ class Registrar:
             all_or_nothing=bool(all_or_nothing),
             requires_ops=tuple(requires_ops),
             learning=learning,
+            needs_note=bool(needs_note),
         )
 
     def _own_file(self, name: str, folder: str) -> Path | None:
@@ -2301,7 +2527,10 @@ class Registrar:
         and `context.access_token(name)` gives a current token for one of the plugin's sign-ins: the token of the
         account the source reads with (see `registrar.sign_in`), so a connector needs no change to read several
         accounts. `context.account` is that account's address, read-only (None when the sign-in names no accounts, or
-        several are signed in and the source names none). Test a connector with `engine.plugin_api.testing`.
+        several are signed in and the source names none). `context.first_window` (a `FirstWindow`: `since`, `days`,
+        `max_days`, `max_items`) is the window the core takes in on a source's first read when it takes in quietly
+        (`first_run: intake`), so a read fetches no more than the core keeps; it is None on every later read and in any
+        other first-read mode. Test a connector with `engine.plugin_api.testing`.
         `reads="mail"` or `reads="calendar"` says what the connector reads, so the setup walkthrough offers its
         add-on as a mail or calendar service, also before it is installed. Say it in the manifest too, as
         `provides.connector_reads: {<connector>: mail}`, which the registration must match. A connector that says
@@ -2599,8 +2828,10 @@ class Registrar:
         `acting_scopes` are the extra scopes acting needs (send, change messages, write events), asked for only when the
         person turns on **Let the assistant act after your yes** for an account of this sign-in; `scopes` stay the
         reading ones, and signing in asks for those alone. Turning acting on starts the sign-in again for that
-        account with `scopes` and `acting_scopes` together; turning it off stops the core using the wider access, and
-        signing in again with the reading scopes gives it back where the service allows. Declare them only when a
+        account with `scopes` and `acting_scopes` together; turning it off asks the service to withdraw the
+        token at `revoke_url` (when declared; the person is told when the service has none, or the request fails, that
+        it keeps the wider access until they remove it in its own settings), forgets the account's tokens so its
+        sources wait with the line to sign in again, and starts a sign-in with `scopes` alone. Declare them only when a
         channel of the plugin serves this sign-in's accounts.
 
         `sources` are what the core starts reading as soon as the person signs in, so signing in is all the setup
@@ -2922,6 +3153,7 @@ from engine.connectors import (  # noqa: E402 - part of the plugin API
     EventDetails,
     EventOccurrence,
     EventPerson,
+    FirstWindow,
     ItemFile,
     MessageDetails,
     OlderCount,
@@ -2956,6 +3188,7 @@ __all__ = [
     "EventDetails",
     "EventOccurrence",
     "EventPerson",
+    "FirstWindow",
     "MessageDetails",
     "PLUGIN_API_VERSION",
     "PLUGIN_API_COMPAT",
@@ -2966,6 +3199,8 @@ __all__ = [
     "ANY",
     "NeedsPerson",
     "PluginMisuse",
+    "Reading",
+    "ReadingHold",
     "RefTo",
     "InList",
     "Tier",
@@ -2994,6 +3229,7 @@ __all__ = [
     "NewFile",
     "Preview",
     "Choice",
+    "Coverage",
     "Group",
     "Item",
     "Registrar",
@@ -3001,6 +3237,8 @@ __all__ = [
     "StageCheckResult",
     "StageStatus",
     "Side",
+    "SourceCoverage",
+    "SourceReading",
     "SetupState",
     "ToolBox",
     "ToolResult",

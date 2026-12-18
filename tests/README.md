@@ -21,7 +21,7 @@ Flag of `tests.e2e_server`:
 
 | Flag | What it gives |
 | --- | --- |
-| `--many-sides` | The "just me" workspace plus a job and three businesses added through the setup route (five sides with Personal); three names are 50+ characters. `GET /__e2e/many-sides` lists them. The two shipped demo workspaces are not changed. |
+| `--many-sides` | The "just me" workspace plus a job and three businesses added through the setup route (five sides with Personal); three names are 50+ characters. `GET /__e2e/many-sides` lists them. The two made-up test workspaces are not changed. |
 
 Read-only is data only (the engine has no read-only calendar concept), and `--many-sides` runs on `tests.e2e_server`,
 which is a different app from the one wired to the fake sign-in (`tests.e2e_fresh_server`).

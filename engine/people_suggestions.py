@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from email.utils import getaddresses
-from typing import Any
+from typing import Any, Literal
 
 from engine.connectors import CORE, declared_reads, reads
 from engine.contacts import all_values
@@ -194,7 +194,10 @@ def parse_list(text: str, company_words: frozenset[str] = frozenset()) -> Pasted
         if person is None:
             left_out.append(re.sub(r"\s+", " ", line))
             continue
-        keys = {person.name.lower(), *([person.address] if person.address else [])}
+        # A line with an address is known by its address, and repeats of it merge; a line with only a name is known by
+        # the name, and merges only with another name-only line of that name. A name never joins a name-only row to a
+        # contact with an address, nor two contacts with different addresses: who a name means is asked (`classify`).
+        keys = {f"@{person.address}"} if person.address else {f"name:{person.name.lower()}"}
         earlier = next((k for k in keys if k in seen), None)
         if earlier is not None:
             # A repeat is the same person: what it adds (an address, how they relate) is kept on the first.
@@ -208,10 +211,70 @@ def parse_list(text: str, company_words: frozenset[str] = frozenset()) -> Pasted
     return PastedList(found[:_PASTE_LIMIT], left_out)
 
 
-def on_file(store: Any, pasted: list[Pasted]) -> dict[str, bool]:
-    """For each pasted name, whether someone of that name or address is on file already."""
-    addresses, names = _known(store)
-    return {p.name: p.name.lower() in names or bool(p.address and p.address in addresses) for p in pasted}
+@dataclass(frozen=True)
+class Match:
+    """Someone a name-only pasted line might be: their id (None for a contact in the same paste, not on file yet), name,
+    address (when they have one) and side names."""
+
+    id: str | None
+    name: str
+    address: str | None
+    sides: list[str]
+
+
+@dataclass(frozen=True)
+class Classified:
+    """One pasted line and what is done with it: `on_file` (its address is a person's: skipped), `new` (added) or `ask`
+    (a name alone that someone on the side already has: nothing is saved until the person says), with who it might
+    be."""
+
+    line: Pasted
+    kind: Literal["on_file", "new", "ask"]
+    matches: list[Match]
+
+
+def classify(view: Any, cfg: Any, lines: list[Pasted], sides: set[str]) -> list[Classified]:
+    """What each pasted line is, the one rule the preview and the save both use. An address someone holds is that
+    person, so the line is skipped and a list pasted twice adds nobody twice. A name alone never says who someone is
+    (design 5.1): a line giving an address no one holds is a new person even when the name is on file, and a line with
+    no address whose name someone on the side being pasted into (or on no side) has, or a contact of the same name in
+    this same paste has, is asked about (a contact in the paste is a match with no id yet)."""
+    from engine import sides as side_rules
+
+    people = view.list("person")
+    held = {v.lower() for p in people for v in all_values(p.data.get("how_to_reach"))}
+    names = side_rules.side_names(view, cfg)
+    out: list[Classified] = []
+    for line in lines:
+        if line.address and line.address in held:
+            out.append(Classified(line, "on_file", []))
+            continue
+        if line.address:
+            out.append(Classified(line, "new", []))
+            continue
+        wanted = " ".join(line.name.split()).lower()
+        found: list[Match] = []
+        for p in people:
+            known = [p.data.get("full_name"), *(p.data.get("aliases") or [])]
+            if wanted not in {" ".join(str(n).split()).lower() for n in known if n}:
+                continue
+            theirs = side_rules.person_sides(view, cfg, p.data)
+            if theirs and sides and not set(theirs) & sides:
+                continue
+            reach = all_values(p.data.get("how_to_reach"))
+            found.append(
+                Match(
+                    p.id,
+                    str(p.data.get("full_name") or ""),
+                    reach[0] if reach else None,
+                    [names.get(i, i) for i in theirs],
+                )
+            )
+        for other in lines:
+            if other.address and " ".join(other.name.split()).lower() == wanted:
+                found.append(Match(None, other.name, other.address, []))
+        out.append(Classified(line, "ask" if found else "new", found))
+    return out
 
 
 def company_words_of(cfg: Any) -> frozenset[str]:

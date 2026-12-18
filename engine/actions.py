@@ -30,8 +30,9 @@ PREVIEW_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "text/pla
 #: file.add is the host's own, made from the proposal's files; file.forget and person.forget are the person's own,
 #: from the Files screen and a person's page.
 #: The ops that keep what the assistant learned belong to the person's own screens and the learning work, never to a
-#: plugin's action. Of the outward act's ops an action may propose only `act.draft`: the person's yes, their answers
-#: and the publisher's states are never an add-on's.
+#: plugin's action, and `question.keep_open` belongs to the run judging a person's answer. Of the outward act's ops an
+#: action may propose only `act.draft`: the person's yes, their answers and the publisher's states are never an
+#: add-on's.
 ACTION_CORE_OPS = (
     frozenset(OP_MODELS)
     - (NEEDS_EVIDENCE - EVIDENCE_UNLESS_PERSON)
@@ -48,8 +49,15 @@ ACTION_CORE_OPS = (
         "week.read",
         "week.goals",
         "area.offer",
+        "request.needs_side",
+        "request.pick_side",
+        "action.create_draft",
+        "action.decline_draft",
+        "question.allow_sides",
+        "question.keep_open",
         "person.offer",
         "person.keep_offer",
+        "person.facts_side",
     }
     - (ACT_OPS - {"act.draft"})
 )
@@ -803,7 +811,7 @@ def apply(
         [],
         ctx,
         run=None,
-        extra={"action": action, "reviewed": True},
+        extra={"action": action, "reviewed": True, "reviewed_by": "person"},
         all_or_nothing=pending.all_or_nothing,
     )
     if pending.requests and store.read().get("changeset", cs_id).data["status"] != "rejected":

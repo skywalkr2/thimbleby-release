@@ -15,7 +15,7 @@ const offerPeople = async (request: APIRequestContext, baseURL: string, count: n
   expect(made.ok(), await made.text()).toBe(true);
 };
 
-/** A person's path: skip People with nobody found (confirmed), settle every other step, finish the walkthrough's work. */
+/** A person's path: skip People with nobody found (one press), settle every other step, finish the walkthrough's work. */
 async function skipPeopleAndSettleTheRest(page: Page, request: APIRequestContext) {
   await page.goto("?token=e2e-token");
   await expect(page.getByRole("heading", { level: 1, name: "Getting started" })).toBeVisible(LOADED);
@@ -24,7 +24,6 @@ async function skipPeopleAndSettleTheRest(page: Page, request: APIRequestContext
   await page.getByRole("navigation", { name: /steps/i }).locator('button[data-screen="people"]').click();
   await expect(page.getByRole("heading", { level: 2, name: "People" })).toBeVisible(LOADED);
   await page.getByRole("button", { name: "I'll do this later" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Leave it out" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   for (const step of OTHER_STEPS) {
     const done = await request.post(`api/setup/${step}/skip`, { headers: AUTH });

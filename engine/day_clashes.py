@@ -4,7 +4,9 @@
 (`steward.clashes.days_ahead`): two that overlap, and two in different places with less than
 `steward.clashes.travel_minutes`
 between them (an online meeting needs none). A meeting the person hasn't accepted never makes one, and a clash that has
-already ended today is left out. Reads only.
+already ended today is left out. Only what the person attends can clash: an entry marked a window (a reservation, a
+stay, a delivery window) never does, and a pair that looks like one appointment held twice is asked about
+(`engine.entry_same`) and never counts until the person answers. Reads only.
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from engine import clashes as clash_rules
+from engine import entry_same
 from engine.day_calendar import Timed, timed
-from engine.same_entry import same_entry
+from engine.same_entry import Held, code_of, same_entry
 from engine.today import zone
 
 
@@ -107,6 +110,32 @@ def groups(found: list[Found], fine: set[str] | frozenset[str] = frozenset()) ->
     return sorted(out, key=lambda g: (g.at, g.key))
 
 
+def held_of(view: Any, cfg: Any, entry: Timed) -> Held:
+    """What an entry carries of its own, so two are one appointment only by what they share and never by their words:
+    the id its source gave the event (or the entry's own key), a booking's confirmation, the input it was made from and
+    the sides it is on."""
+    from engine import provenance, sides
+
+    item = entry.item
+    ids: set[str] = set()
+    if item.own:
+        record = view.get("event", item.snapshot)
+        data = record.data if record is not None else {}
+        quoted = code_of((data.get("evidence") or {}).get("quote"))
+        ids |= {i for i in (data.get("key"), quoted) if i}
+        found = provenance.sides_of_item(view, cfg, "event", item.snapshot) if record is not None else None
+        return Held(frozenset(ids), data.get("source") or None, found, f"{item.title} {item.where or ''}")
+    snapshot = view.get("snapshot", item.snapshot)
+    uid = ((snapshot.data.get("event") or {}).get("uid") if snapshot is not None else None) or None
+    kept = view.get("event", item.entry) if item.entry else None
+    ids |= {i for i in (uid, kept.data.get("key") if kept is not None else None) if i}
+    found = provenance.sides_of_item(view, cfg, "event", item.entry) if kept is not None else None
+    if not found:
+        served = sides.watch_source_sides(view, cfg, item.source)
+        found = frozenset(served) if served else None
+    return Held(frozenset(ids), None, found, f"{item.title} {item.where or ''}")
+
+
 def entry_link(entry: Timed) -> tuple[str, str] | None:
     """The calendar entry record to open for an entry, or none when nothing is kept for it."""
     item = entry.item
@@ -126,8 +155,13 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
     whatever the range: ended ones are included, and the ones the person said are fine are not left out here (the
     callers choose, through `engine.suggestions.fine_clashes`)."""
     here = zone(cfg)
+    view = store.read()
     settings = cfg.steward.clashes
+    # Only what the person attends can clash: a reservation, a stay or another time window shows on the schedule and is
+    # left out here.
     entries = [t for t in timed(store, cfg, now, through=last_day, start=first_day) if not t.tentative]
+    entries = [t for t in entries if not t.item.window]
+    unanswered = entry_same.asked(entry_same.candidates(view, cfg, entries))
     by_id: dict[str, Timed] = {}
     events = []
     for entry in entries:
@@ -142,8 +176,19 @@ def in_range(store: Any, cfg: Any, now: datetime, first_day: date, last_day: dat
         first, second = by_id[clash.first.id], by_id[clash.second.id]
         if first.start > second.start:
             first, second = second, first
-        if same_entry(first.item.title, first.start, second.item.title, second.start):
-            continue  # one appointment held twice, not a clash
+        if frozenset({entry_same.entry_id(first), entry_same.entry_id(second)}) in unanswered:
+            continue  # looks like one appointment held twice: asked about, and no clash until the person answers
+        if entry_same.linked(view, first, second):
+            continue  # the person said these are one appointment
+        if same_entry(
+            first.item.title,
+            first.start,
+            second.item.title,
+            second.start,
+            a=held_of(view, cfg, first),
+            b=held_of(view, cfg, second),
+        ):
+            continue  # one appointment held twice (it shares an id or its input), not a clash
         later = second.start.astimezone(here)
         overlap = clash.overlap_minutes > 0
         minutes = clash.overlap_minutes if overlap else clash.travel_shortfall_minutes or 0

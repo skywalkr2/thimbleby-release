@@ -1,4 +1,4 @@
-import { LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, packLane, TOUCH } from "./timeline";
+import { BESIDE_MIN, LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, packLane, TOUCH } from "./timeline";
 
 const one = (title: string, start: string) => ({ title, start, end: start });
 
@@ -43,4 +43,55 @@ test("past items, all held at one place, stack by the date they were due, earlie
   const items = titles.map((title, n) => ({ ...one(title, "2026-11-02"), detail: dues[n] }));
   const { placed } = packLane(items, "2026-11-02", 14, 40, (i) => i.title, undefined, (i) => i.detail);
   expect([...placed].sort((a, b) => a.row - b.row).map((p) => p.item.detail)).toEqual([...dues].sort());
+});
+
+const range = (title: string, start: string, end: string) => ({ title, start, end });
+
+test("a range too short for its words keeps its bar and takes room beside it for the dates and title", () => {
+  const { placed } = packLane([range("Trade fair", "2026-11-03", "2026-11-04")], "2026-11-02", 14, 40, (i) => i.title);
+  expect(placed[0].stub).toBe(80);
+  expect(placed[0].w).toBeGreaterThan(80 + labelWidth("Trade fair"));
+  expect(placed[0].point).toBeUndefined();
+});
+
+test("a short range with no room on the right has its words on the left of its bar", () => {
+  const { placed } = packLane([range("Trade fair", "2026-11-14", "2026-11-15")], "2026-11-02", 14, 40, (i) => i.title);
+  expect(placed[0].flip).toBe(true);
+  expect(placed[0].x + placed[0].w).toBeLessThanOrEqual(14 * 40);
+});
+
+test("in a narrow frame a week-long range has its words on the roomier side of its bar or, with no room beside it, under it", () => {
+  // A phone: 14 days at about 15 px is a 214 px track, and a week's bar of 107 px leaves 107 px to share between its two sides.
+  const pitch = 214 / 14;
+  for (const startDay of [0, 1, 2, 3, 4, 5, 6, 7]) {
+    const from = `2026-11-${String(2 + startDay).padStart(2, "0")}`;
+    const to = `2026-11-${String(2 + startDay + 6).padStart(2, "0")}`;
+    const { placed, rows } = packLane([range("Build week for the fair", from, to)], "2026-11-02", 14, pitch, (i) => i.title);
+    const one = placed[0];
+    const bar = one.stub ?? 0;
+    expect(one.x).toBeGreaterThanOrEqual(0);
+    expect(one.x + one.w, `inside the track when the bar starts on day ${startDay}`).toBeLessThanOrEqual(214 + 0.001);
+    // Beside the bar there is never a sliver: either the words have the room they need or they are under the bar, on a row of their own.
+    if (one.below) {
+      expect(one.w).toBeCloseTo(214);
+      expect(one.stubAt! + bar).toBeLessThanOrEqual(214 + 0.001);
+      expect(rows).toBe(2);
+    } else {
+      expect(one.w - bar - LABEL_PAD, `the room for the words when the bar starts on day ${startDay}`).toBeGreaterThanOrEqual(BESIDE_MIN);
+    }
+  }
+});
+
+test("two ranges whose words go under their bars take two rows each and never overlap", () => {
+  const pitch = 214 / 14;
+  const { placed, rows } = packLane([range("Build week", "2026-11-04", "2026-11-10"), range("Fair stand", "2026-11-04", "2026-11-10")], "2026-11-02", 14, pitch, (i) => i.title);
+  expect(placed.every((p) => p.below)).toBe(true);
+  expect(placed.map((p) => p.row).sort()).toEqual([0, 2]);
+  expect(rows).toBe(4);
+});
+
+test("a long range is only its own bar, which holds its words", () => {
+  const { placed } = packLane([range("Build week", "2026-11-03", "2026-11-09")], "2026-11-02", 14, 40, (i) => i.title);
+  expect(placed[0].stub).toBeUndefined();
+  expect(placed[0].w).toBe(7 * 40);
 });

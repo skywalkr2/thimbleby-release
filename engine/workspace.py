@@ -108,9 +108,10 @@ def init_workspace(
     history: bool = False,
     personal: bool = True,
     addons: tuple[str, ...] = (),
+    leave_out_unloaded: bool = False,
 ) -> Workspace:
     """Create a workspace folder and its database. With a template, copy its config and data and load the data (with
-    `history`, and a template that has one, its history instead of its starting records alone, for a demo);
+    `history`, and a template that has one, its history instead of its starting records alone, for made-up data);
     otherwise write default config files. Without a template, `you` (the PM's full name) becomes the first person and
     the workspace's user, `name` and `assistant` set the display names, and the Personal project is made unless
     `personal` is off (a computer joining a synced folder takes the folder's own). The new workspace is committed to its
@@ -129,8 +130,8 @@ def init_workspace(
             if src.is_dir():
                 shutil.copytree(src, root / folder)
     if template is not None and history and (template / HISTORY).is_dir():
-        # The template's own history (a full export made by the app, and the texts of the inputs in it) is what a demo
-        # opens on, in place of the starting records alone.
+        # The template's own history (a full export made by the app, and the texts of the inputs in it) is what made-up
+        # data opens on, in place of the starting records alone.
         shutil.rmtree(root / "data", ignore_errors=True)
         for folder in ("data", "sources"):
             if (template / HISTORY / folder).is_dir():
@@ -150,7 +151,7 @@ def init_workspace(
     try:
         imported = any(ws.data_dir.glob("*.json"))
         if imported:
-            import_data(store, ws.data_dir)
+            import_data(store, ws.data_dir, leave_out_unloaded=leave_out_unloaded)
         if seed_rules(store) or imported:
             export_data(store, ws.data_dir)
         if template is None and (personal or you or name or assistant):

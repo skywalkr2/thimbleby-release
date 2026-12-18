@@ -4,7 +4,7 @@
 // Connections are then read on the same workspace.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { collectProblems, fakeAddress, leaveOut, pickFolder, pressStart, startOnToday, turnOnAndGoOn, type Info } from "./journey-helpers";
+import { collectProblems, fakeAddress, leaveOut, pickFolder, pressStart, startOnToday, turnOnAndGoOn, type Info, answerHowFarBack } from "./journey-helpers";
 import { pickSide } from "./side-pick";
 
 const FAKE = fakeAddress("JOURNEY_RE3_FAKE_PORT", 8713);
@@ -66,7 +66,7 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible(LOADED);
+    await expect(main.getByText("Works. The check passed.")).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
     await turnOnAndGoOn(main);
@@ -118,9 +118,9 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await page.getByRole("dialog", { name: "Leave these accounts not assigned?" }).getByRole("button", { name: "Leave it out" }).click();
     await expect(second.getByText("Not assigned")).toBeVisible();
     await expect(next).toBeEnabled();
+    // The older mail waits for the answer to how far back, so the person answers it (a week) before going on.
+    await answerHowFarBack(main);
     await next.click();
-    // The account's "Read in full from" is unanswered, so Continue asks first (H5-12); going on without choosing goes on.
-    await page.getByRole("button", { name: "Go on without choosing" }).click();
     // The rest of setup, as the other journeys walk it.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible({ timeout: 120_000 });
     await leaveOut(page, main);
@@ -128,7 +128,11 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await pickFolder(page, main, ["offsite"]);
     await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
     await main.getByRole("button", { name: "Continue" }).click();
+    // With no key set the app makes one and shows it; the step goes on once the person says it is saved.
+    const keySaved = main.getByRole("button", { name: "I've saved it" });
     const stale = main.getByRole("alert").filter({ hasText: "The settings changed since you opened them" });
+    await expect(main.getByRole("heading", { level: 2, name: "Where things stand" }).or(stale).or(keySaved)).toBeVisible(LOADED);
+    if (await keySaved.isVisible()) await keySaved.click();
     await expect(main.getByRole("heading", { level: 2, name: "Where things stand" }).or(stale)).toBeVisible(LOADED);
     if (await stale.isVisible()) {
       await page.reload();
@@ -138,6 +142,7 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
         await expect(main.getByText(/That folder works/)).toBeVisible(LOADED);
       }
       await main.getByRole("button", { name: "Continue" }).click();
+      if (await keySaved.isVisible()) await keySaved.click();
     }
     await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible(LOADED);
     await main.getByRole("button", { name: "Go to Today" }).click();
@@ -180,6 +185,8 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     });
     await page.goto(`?token=${info.token}#work/handled`);
     await expect(page.getByRole("heading", { level: 1, name: "Handled for you" })).toBeVisible(LOADED);
+    // A page loaded straight onto Handled stays on Work taken care of when the count arrives (S-1059), so the set-aside mail is chosen.
+    await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^Set aside/ }).click();
     const list = page.locator("[data-handled]");
     await expect(list.getByText("Offer for account 1")).toBeVisible(LOADED);
     await expect(list.getByText("Offer for account 2")).toBeVisible();
@@ -238,6 +245,7 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     expect((await handled(page, "unassigned")).rows).toHaveLength(0);
     expect((await handled(page, "PRJ-no-such-side")).rows).toHaveLength(0);
     await page.goto(`?token=${info.token}#work/handled`);
+    await page.getByRole("group", { name: "Which list" }).getByRole("button", { name: /^Set aside/ }).click();
     const shown = page.locator("[data-handled]");
     await expect(shown.getByText("Offer for account 2")).toBeVisible(LOADED);
     await pickSide(page, JOB);

@@ -2,7 +2,7 @@
 // own edit of the person, with Undo; "Use my default" clears it so the setting for everyone decides.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { ApiError, api } from "../lib/api";
+import { ApiError, api, type S } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
@@ -23,6 +23,9 @@ export function StancePicker(props: {
   stance: unknown;
   /** Marked as only tracked, which counts as watching when no stance was given. */
   trackOnly: boolean;
+  /** The side the stance is on, for a person who is on sides: the choice is that side's alone, and no other side's changes.
+   * Left out, the person is on no side yet and the choice is the person's own. */
+  side?: string;
 }) {
   const { t } = useWords();
   const client = useQueryClient();
@@ -42,13 +45,16 @@ export function StancePicker(props: {
     setSaving(true);
     setError(null);
     try {
+      const stance = value === "" ? null : (value as S["MembershipFields"]["stance"]);
       const done = await write(() =>
-        api.editRecord({
-          kind: "person",
-          id: props.person,
-          fields: { stance: value === "" ? null : value },
-          read_version: props.version,
-        }),
+        props.side
+          ? api.editMembership(props.side, props.person, { stance })
+          : api.editRecord({
+              kind: "person",
+              id: props.person,
+              fields: { stance },
+              read_version: props.version,
+            }),
       );
       push({
         message: t("stance.saved"),

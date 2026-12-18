@@ -370,7 +370,7 @@ class _Play:
     ) -> None:
         self.name, self.stub, self.env, self.on_wait = name, stub, env, on_wait
         self.on_outage, self.pause = on_outage, pause
-        self.ws: Workspace = init_workspace(tmp / "ws", template=template, git=False)
+        self.ws: Workspace = init_workspace(tmp / "ws", template=template, git=False, leave_out_unloaded=True)
         if ai_config is not None:
             shutil.copyfile(ai_config, self.ws.config_dir / "ai.yaml")
         flags: dict[str, Any] = {"ai.budgets.first_go": False}  # a run is unattended, so it never waits for a first go

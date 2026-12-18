@@ -22,6 +22,7 @@ holds what it found. Nothing here is a setting.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -32,9 +33,12 @@ from typing import Any
 from engine.ai import pricing, spending
 from engine.ai.router import LEVELS
 from engine.config import Config, load_config
+from engine.shipped import evaluation_found
 from engine.state_file import changing, write_whole
 from engine.storage import Store, WriteContext
 from engine.usage import spend
+
+log = logging.getLogger(__name__)
 
 STATE_FILE = "ai-measures.json"
 WAITING, MEASURING, FAILED = "waiting", "measuring", "failed"
@@ -62,6 +66,7 @@ class Plan:
     skipped: int  # left out because their material is more private than the account may see
     runs: int  # how many times each runs
     usd: float | None  # about what all of it costs; None when a model's price isn't known
+    found: bool = True  # whether the evaluation corpus is there at all (an app packaged without it has none)
 
 
 def most_private(cfg: Config, account: str) -> str | None:
@@ -107,8 +112,9 @@ def estimate(
     level = most_private(cfg, account)
     total = _everything(ws)
     runs = cfg.ai.evaluation.runs
+    found = evaluation_found(switch_check._template())
     if level is None:
-        return Plan(account, shorts, None, 0, total, runs, 0.0)
+        return Plan(account, shorts, None, 0, total, runs, 0.0, found)
     usd: float | None = 0.0
     count = 0
     for short in shorts:
@@ -117,7 +123,44 @@ def estimate(
         )
         usd = None if price is None or usd is None else usd + price
     # Nothing to run costs nothing, whatever the account's price: an unknown price only matters for work that runs.
-    return Plan(account, shorts, level, count, max(0, total - count), runs, 0.0 if not count else usd)
+    return Plan(account, shorts, level, count, max(0, total - count), runs, 0.0 if not count else usd, found)
+
+
+#: The four states of a skill check, as the screen tells them apart.
+NO_RESOURCES, NONE_ELIGIBLE, ELIGIBLE, MEASURED = "no-resources", "none-eligible", "eligible", "measured"
+
+
+def check_state(plan: Plan, measured: bool = False) -> str:
+    """Which of the four states a skill check is in: the evaluation resources aren't there (`NO_RESOURCES`), they are
+    but the account's permissions let it see no case (`NONE_ELIGIBLE`), cases are eligible and nothing is authorized
+    yet (`ELIGIBLE`), or a measuring finished with its results (`MEASURED`). Reading the state makes no call."""
+    if measured:
+        return MEASURED
+    if not plan.found:
+        return NO_RESOURCES
+    return ELIGIBLE if plan.cases else NONE_ELIGIBLE
+
+
+def state_line(plan: Plan, cfg: Config | None = None, measured: bool = False) -> str:
+    """The wording-sheet line for a check's state, with the case count and the cost estimate filled in."""
+    from engine.sides import word
+
+    state = check_state(plan, measured)
+    if state == NONE_ELIGIBLE:
+        key = "ai_skills.check_none_open" if plan.level == "open" else "ai_skills.check_none_allowed"
+        if not plan.skipped:
+            key = "ai_skills.check_none"
+        return word(cfg, key)
+    key = {
+        NO_RESOURCES: "ai_skills.check_no_resources",
+        ELIGIBLE: "ai_skills.check_eligible",
+        MEASURED: "ai_skills.check_measured",
+    }[state]
+    if state == ELIGIBLE and plan.usd is None:
+        # No price to give: a subscription draws on its plan's allowance; any other account's price isn't known.
+        flat = cfg is not None and pricing.is_flat(cfg, plan.account)
+        return word(cfg, f"{key}_{'plan' if flat else 'unpriced'}").format(cases=plan.cases)
+    return word(cfg, key).format(cases=plan.cases, cost=f"${plan.usd or 0:.2f}")
 
 
 @dataclass(frozen=True)
@@ -251,17 +294,20 @@ class Meter:
                 provider, _, model = ref.partition("/")
                 tx.create(
                     "run",
-                    {
-                        "request": None,
-                        "task": TASK,
-                        "provider": provider,
-                        "model": model,
-                        "tier": TIER,
-                        "cost_usd": share,
-                        "seconds": result.seconds / len(result.accounts),
-                        "outcome": "ok",
-                        "started_at": at,
-                    },
+                    spending.flat_apart(
+                        self.cfg,
+                        {
+                            "request": None,
+                            "task": TASK,
+                            "provider": provider,
+                            "model": model,
+                            "tier": TIER,
+                            "cost_usd": share,
+                            "seconds": result.seconds / len(result.accounts),
+                            "outcome": "ok",
+                            "started_at": at,
+                        },
+                    ),
                     _SYSTEM,
                 )
 
@@ -353,14 +399,30 @@ def state_of(ws: Any, ref: str) -> dict[str, Any] | None:
     return read(ws).get(ref)
 
 
-def _set(ws: Any, ref: str, state: str | None, why: str | None = None) -> None:
+def _set(ws: Any, ref: str, state: str | None, why: str | None = None, detail: str | None = None) -> None:
     with changing(path_of(ws)):
         data = read(ws)
         if state is None:
             data.pop(ref, None)
         elif ref in data:
-            data[ref] = {**data[ref], "state": state, "why": why, "at": _now()}
+            data[ref] = {**data[ref], "state": state, "why": why, "detail": detail, "at": _now()}
         _write(ws, data)
+
+
+def _settings(ws: Any) -> Config | None:
+    try:
+        return load_config(ws.config_dir)
+    except Exception:  # the settings can't be read: what uses them masks with none, which still hides keys and paths
+        return None
+
+
+def _cause(ws: Any, store: Store, cfg: Config | None, err: BaseException) -> str:
+    """A measuring's failure in a few words the person can read and send: the error's kind and its message, with
+    secrets, addresses, paths and names masked (`engine.problems`), and nothing of the work itself."""
+    from engine import problems
+
+    text = problems.masker_for(ws, store, cfg)(f"{type(err).__name__}: {err}")
+    return text if len(text) <= 200 else text[:199].rstrip() + "…"
 
 
 def _per_case(cfg: Config, ws: Any, ref: str, env: Mapping[str, str]) -> float | None:
@@ -406,7 +468,13 @@ def run_waiting(
                 _set(ws, ref, None)
             else:
                 _set(ws, ref, FAILED, NO_ANSWER)
-        except Exception:  # a measuring that can't run is shown as one that didn't finish, never as a result
-            _set(ws, ref, FAILED, UNFINISHED)
+        except Exception as err:  # a measuring that can't run is shown as one that didn't finish, never as a result
+            from engine import problems
+
+            log.exception("measuring %s could not finish", ref)
+            settings = _settings(ws)
+            if settings is not None:  # kept for the problem report the person can send
+                problems.note(ws, store, settings, "measuring an account", err)
+            _set(ws, ref, FAILED, UNFINISHED, _cause(ws, store, settings, err))
         done.append(ref)
     return done

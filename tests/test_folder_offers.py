@@ -237,12 +237,24 @@ def test_a_sent_folder_named_by_its_path_or_read_as_the_persons_own_mail_counts(
 def test_dismissing_the_line_ends_it_for_good_and_undo_brings_it_back(tmp_path):
     ws, client = build(tmp_path, sources=[mailbox("alone", "one@example.com")])
     assert [x.source for x in lines(ws, "sent_folder")] == ["alone"]
-    done = client.post(f"{api(client, ws)}/watch/alone/sent-folder/dismiss")
+    done = client.post(f"{api(client, ws)}/watch/sent-folder/dismiss", json={"sources": ["alone"]})
     assert done.status_code == 200, done.text
     assert lines(ws, "sent_folder") == [] and sent_folders.dismissed(ws.private_dir) == {"alone"}
-    client.post(f"{api(client, ws)}/watch/alone/sent-folder/dismiss/undo")
+    client.post(f"{api(client, ws)}/watch/sent-folder/dismiss/undo", json={"sources": ["alone"]})
     assert [x.source for x in lines(ws, "sent_folder")] == ["alone"]
-    assert client.post(f"{api(client, ws)}/watch/nothing/sent-folder/dismiss").status_code == 404
+
+
+def test_dismissing_several_mailboxes_is_one_call_that_ends_all_of_them_or_none(tmp_path):
+    ws, client = build(tmp_path, sources=[mailbox("a", "a@example.com"), mailbox("b", "b@example.com")])
+    base = f"{api(client, ws)}/watch/sent-folder/dismiss"
+    # One unknown source in the call: nothing is dismissed, not even the ones before it.
+    refused = client.post(base, json={"sources": ["a", "nothing", "b"]})
+    assert refused.status_code == 404
+    assert sent_folders.dismissed(ws.private_dir) == set() and len(lines(ws, "sent_folder")) == 1
+    assert client.post(base, json={"sources": ["a", "b"]}).status_code == 200
+    assert lines(ws, "sent_folder") == [] and sent_folders.dismissed(ws.private_dir) == {"a", "b"}
+    assert client.post(f"{base}/undo", json={"sources": ["a", "b"]}).status_code == 200
+    assert sent_folders.dismissed(ws.private_dir) == set()
 
 
 def test_the_line_goes_once_the_sent_folder_is_added_as_a_source(tmp_path):

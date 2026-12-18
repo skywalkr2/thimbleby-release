@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { Refuse, fakeApi, renderApp, type Routes, snapshotOf, dayValue } from "../test-utils";
+import { Refuse, fakeApi, renderApp, type Routes, snapshotOf, dayValue, taskDisclosure } from "../test-utils";
 import { RecordPage } from "./RecordPage";
 
 const KIND = "demo/chapter";
@@ -63,6 +63,7 @@ function text(extra: Partial<S["TextFieldView"]> = {}): S["TextFieldView"] {
 
 function routes(extra: Routes = {}): Routes {
   return {
+    "GET disclosure": () => taskDisclosure(),
     [`GET record?${on}`]: () => ({
       kind: KIND,
       id: ID,
@@ -204,8 +205,62 @@ test("what the plugins offer: the first is the primary button, the rest are in t
   await user.click(within(group).getByRole("button", { name: /^More actions/ }));
   expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Check it", "Polish it"]);
   await user.click(screen.getByRole("menuitem", { name: "Polish it" }));
+  // Nothing starts before the person has seen where it goes and what it may cost, and pressed Start.
+  const step = await screen.findByRole("dialog", { name: "Polish it" });
+  expect(await within(step).findByText("Priced per use.")).toBeInTheDocument();
+  expect(within(step).queryByRole("textbox")).toBeNull();
+  expect(calls.some((c) => c.route === "POST task-kinds/demo/polish/start")).toBe(false);
+  expect(calls.some((c) => c.route.startsWith("GET disclosure?") && c.route.includes("task=demo%2Fpolish"))).toBe(true);
+  await user.click(within(step).getByRole("button", { name: "Start" }));
   expect(await screen.findByText("Started: Polish it")).toBeInTheDocument();
   expect(calls.find((c) => c.route === "POST task-kinds/demo/polish/start")?.body).toEqual({ about: { kind: KIND, id: ID }, note: "" });
+});
+
+test("a kind of work that needs the person's note asks for it first, with the cursor in the note, and sends it", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi(
+    routes({
+      [`GET task-kinds?${on}`]: () => [
+        { name: "demo/revise", label: "Revise it", on: KIND, needs_note: true },
+        { name: "demo/polish", label: "Polish it", on: KIND, needs_note: false },
+      ],
+      "POST task-kinds/demo/revise/start": () => ({ request: "REQ-3" }),
+    }),
+  );
+  renderApp(<RecordPage kind={KIND} id={ID} onBack={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Things to do here" });
+  await user.click(within(group).getByRole("button", { name: "Revise it" }));
+  const dialog = await screen.findByRole("dialog", { name: "Revise it" });
+  expect(await within(dialog).findByText("Priced per use.")).toBeInTheDocument();
+  const note = within(dialog).getByRole("textbox", { name: "What should it work from?" });
+  // The cursor is placed a frame after the dialog opens.
+  await waitFor(() => expect(note).toHaveFocus());
+  // Nothing is sent, and Start is off, until there is a note; a blank one counts as none.
+  const start = within(dialog).getByRole("button", { name: "Start" });
+  expect(start).toBeDisabled();
+  await user.type(note, "   ");
+  expect(start).toBeDisabled();
+  expect(calls.some((c) => c.route === "POST task-kinds/demo/revise/start")).toBe(false);
+  await user.type(note, "Cut the second sentence.");
+  await user.click(start);
+  expect(await screen.findByText("Started: Revise it")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST task-kinds/demo/revise/start")?.body).toEqual({
+    about: { kind: KIND, id: ID },
+    note: "Cut the second sentence.",
+  });
+});
+
+test("cancelling the note starts nothing", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi(
+    routes({ [`GET task-kinds?${on}`]: () => [{ name: "demo/revise", label: "Revise it", on: KIND, needs_note: true }] }),
+  );
+  renderApp(<RecordPage kind={KIND} id={ID} onBack={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Things to do here" });
+  await user.click(within(group).getByRole("button", { name: "Revise it" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Revise it" })).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.some((c) => c.route.startsWith("POST task-kinds"))).toBe(false);
 });
 
 test("Back goes back", async () => {
@@ -570,4 +625,108 @@ test("a page with no origin shows no link, and an input's id it can't name is ne
   const details = await screen.findByRole("region", { name: "Details" });
   expect(within(details).queryByText("SRC-3")).toBeNull();
   expect(screen.queryByText("Where it came from")).toBeNull();
+});
+
+// A question's Needed by is a day picked from a day box, with a time of day picked beside it when one is given: never typed as text.
+async function editNeededBy(initial: string | null, change: (form: HTMLElement, user: ReturnType<typeof userEvent.setup>) => Promise<void>) {
+  const user = userEvent.setup();
+  const calls = fakeApi(
+    editRoutes({
+      [`GET kinds/${KIND}`]: () => ({ kind: KIND, fields: [{ name: "needed_by", description: "", type: "day_or_time", required: false, editable: true }] }),
+      [`GET record?${on}`]: () => ({ kind: KIND, id: ID, version: 4, fields: { id: ID, needed_by: initial }, long_text: [] }),
+      "POST records/edit": () => ({ changeset: "CS-9" }),
+    }),
+  );
+  const form = await openForm(user);
+  const day = within(form).getByRole("textbox", { name: "Needed by" });
+  expect(day).toHaveAttribute("data-kind", "date");
+  expect(within(form).getAllByRole("textbox").filter((box) => box.getAttribute("data-kind") === null && (box as HTMLInputElement).type === "text")).toHaveLength(0);
+  await change(form, user);
+  await user.click(within(form).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST records/edit")).toBe(true));
+  return (calls.find((c) => c.route === "POST records/edit")?.body as { fields: Record<string, unknown> }).fields;
+}
+
+test("Needed by on a question: picking a day stores the day alone", async () => {
+  const fields = await editNeededBy(null, async (form, user) => {
+    await user.type(within(form).getByRole("textbox", { name: "Needed by" }), "Dec 4, 2026{Tab}");
+  });
+  expect(fields).toEqual({ needed_by: "2026-12-04" });
+});
+
+test("Needed by on a question: adding a time stores the day with the time", async () => {
+  const fields = await editNeededBy("2026-12-04", async (form, user) => {
+    await user.type(within(form).getByLabelText("Time of day (optional)"), "2:30 PM{Tab}");
+  });
+  expect(fields).toEqual({ needed_by: "2026-12-04T14:30" });
+});
+
+test("Needed by on a question: removing the time keeps the day, and clearing the day clears it", async () => {
+  const removed = await editNeededBy("2026-12-04T14:30", async (form, user) => {
+    await user.clear(within(form).getByLabelText("Time of day (optional)"));
+    await user.tab();
+  });
+  expect(removed).toEqual({ needed_by: "2026-12-04" });
+  cleanup();
+  const cleared = await editNeededBy("2026-12-04T14:30", async (form, user) => {
+    await user.clear(within(form).getByRole("textbox", { name: "Needed by" }));
+    await user.tab();
+  });
+  expect(cleared).toEqual({ needed_by: null });
+});
+
+// S-1072: nothing starts until the line saying where it goes and what it may cost is on screen.
+async function openRevise(user: ReturnType<typeof userEvent.setup>, extra: Routes) {
+  const calls = fakeApi(
+    routes({
+      [`GET task-kinds?${on}`]: () => [{ name: "demo/revise", label: "Revise it", on: KIND, needs_note: true }],
+      "POST task-kinds/demo/revise/start": () => ({ request: "REQ-9" }),
+      ...extra,
+    }),
+  );
+  renderApp(<RecordPage kind={KIND} id={ID} onBack={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Things to do here" });
+  await user.click(within(group).getByRole("button", { name: "Revise it" }));
+  const dialog = await screen.findByRole("dialog", { name: "Revise it" });
+  return { calls, dialog };
+}
+const starts = (calls: Array<{ route: string }>) => calls.filter((c) => c.route === "POST task-kinds/demo/revise/start").length;
+
+test("a slow disclosure keeps Start off, with its reason, until the line is shown, and then one Start sends one request", async () => {
+  const user = userEvent.setup();
+  let show: (view: S["DisclosureView"]) => void = () => {};
+  const { calls, dialog } = await openRevise(user, { "GET disclosure": () => new Promise<S["DisclosureView"]>((resolve) => (show = resolve)) });
+  await user.type(within(dialog).getByRole("textbox", { name: "What should it work from?" }), "Tighten the ending.");
+  const start = within(dialog).getByRole("button", { name: "Start" });
+  expect(start).toBeDisabled();
+  expect(within(dialog).getByText("Waiting for the line that says where this goes.")).toBeInTheDocument();
+  // Pressing Start, and submitting the note by any other way, sends nothing while the line is not there.
+  await user.click(start);
+  fireEvent.submit(dialog.querySelector("form")!);
+  expect(starts(calls)).toBe(0);
+  await act(async () => show(taskDisclosure({ task: "demo/revise" })));
+  expect(await within(dialog).findByText("Priced per use.")).toBeInTheDocument();
+  expect(starts(calls)).toBe(0);
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(starts(calls)).toBe(1));
+});
+
+test("a disclosure that fails keeps Start off, says so, and Try again brings the line and Start back", async () => {
+  const user = userEvent.setup();
+  let failing = true;
+  const { calls, dialog } = await openRevise(user, {
+    "GET disclosure": () => (failing ? new Refuse(500, "broke") : taskDisclosure({ task: "demo/revise" })),
+  });
+  await user.type(within(dialog).getByRole("textbox", { name: "What should it work from?" }), "Tighten the ending.");
+  expect(await within(dialog).findByText(/can't be shown right now/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Start" })).toBeDisabled();
+  fireEvent.submit(dialog.querySelector("form")!);
+  expect(starts(calls)).toBe(0);
+  failing = false;
+  await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+  expect(await within(dialog).findByText("Priced per use.")).toBeInTheDocument();
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(starts(calls)).toBe(1));
 });

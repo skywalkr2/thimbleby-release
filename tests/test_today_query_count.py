@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import re
 import threading
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
+import time_machine
 from fastapi.testclient import TestClient
 
 from api.app import create_app
 from engine.storage import Store, WriteContext
+from engine.storage.store import whole_kind_read
+from engine.today import zone
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
 
@@ -38,7 +42,8 @@ class Counter:
         self._lock = threading.Lock()
 
     def trace(self, sql: str) -> None:
-        if self.on:
+        # The snapshot a read scope begins and ends is not a read of the store, so it is not counted as one.
+        if self.on and sql.strip().upper() not in ("BEGIN", "ROLLBACK", "COMMIT"):
             with self._lock:
                 self.by_thread.setdefault(threading.get_ident(), []).append(re.sub(r"\s+", " ", sql))
 
@@ -56,8 +61,8 @@ def counted(tmp_path, monkeypatch):
 
     real = store_module.connect
 
-    def connect(path):
-        conn = real(path)
+    def connect(path, **how):
+        conn = real(path, **how)
         conn.set_trace_callback(counter.trace)
         return conn
 
@@ -99,11 +104,68 @@ def test_a_queue_request_reads_the_store_a_bounded_number_of_times(counted):
     assert made <= QUEUE_CEILING, f"one queue request made {made} queries"
 
 
+def _a_weekday_afternoon(cfg) -> datetime:
+    """Mid-afternoon of the next day in the workspace's zone that is neither the weekly briefing's day nor a weekend, so
+    the brief due is the morning brief, the fullest form, whatever the clock says when the test runs."""
+    day = datetime.now(zone(cfg)).date()
+    while day.weekday() in (0, 5, 6):
+        day += timedelta(days=1)
+    return datetime.combine(day, time(14, 45), zone(cfg))
+
+
 def test_a_brief_request_reads_the_store_a_bounded_number_of_times(counted):
     client, counter, store, cfg = counted
     _add_to_dos(store, cfg, 40)
-    made = _queries(client, counter, "/api/brief")
+    with time_machine.travel(_a_weekday_afternoon(cfg), tick=True):
+        assert client.get("/api/brief").json()["form"] == "morning"  # the form measured, never an empty answer
+        made = _queries(client, counter, "/api/brief")
     assert made <= BRIEF_CEILING, f"one brief request made {made} queries"
+    print(f"brief queries without a matched copy: {made}")
+
+
+def _a_matched_copy(store: Store, cfg) -> None:
+    """A to-do of someone else's copied into a message the person sent from their own mail, never marked sent, with the
+    copy matched to the sent message: the brief reads a row whose sent-message link would have to be looked up."""
+    pm = cfg.workspace.user.person
+    other = next(p.id for p in store.read().list("person") if p.id != pm)
+    with store.transaction() as tx:
+        source = tx.create(
+            "source",
+            {
+                "received_at": datetime.now(UTC).isoformat(),
+                "kind": "watched:mailbox",
+                "title": "Sent",
+                "content_hash": "0" * 64,
+                "trust": "untrusted",
+                "watched": {"source": "sent", "key": "sent-1", "change": "new", "by_you": True},
+            },
+            _TEST,
+        )
+        action = tx.create("action", {"text": "Send the sizes", "owners": [{"person": other}]}, _TEST)
+        tx.create(
+            "copy",
+            {
+                "kind": "follow_up",
+                "person": other,
+                "text": "Which slot? Send the sizes.",
+                "at": datetime.now(UTC).isoformat(),
+                "questions": [],
+                "actions": [action.id],
+                "sent_source": source.id,
+            },
+            _TEST,
+        )
+
+
+def test_a_brief_request_with_a_matched_copy_present_stays_within_the_same_ceiling(counted):
+    client, counter, store, cfg = counted
+    _add_to_dos(store, cfg, 40)
+    _a_matched_copy(store, cfg)
+    with time_machine.travel(_a_weekday_afternoon(cfg), tick=True):
+        assert client.get("/api/brief").json()["form"] == "morning"
+        made = _queries(client, counter, "/api/brief")
+    print(f"brief queries with a matched copy: {made}")
+    assert made <= BRIEF_CEILING, f"one brief request with a matched copy made {made} queries"
 
 
 def test_more_to_dos_do_not_mean_more_queries(counted):
@@ -213,3 +275,26 @@ def test_a_main_screens_reads_do_not_grow_with_the_workspace(counted):
             f"{path}: {few[path]} queries before, {many} with 1,000+ more records"
         )
         assert many <= ceiling, f"{path} made {many} queries"
+
+
+def test_the_status_counts_requests_by_state_in_the_database_and_lists_none_of_them(counted):
+    """The status route says how many requests are queued, running, in review or need the person from one grouped count;
+    it never reads every request to count them."""
+    client, counter, store, cfg = counted
+    _changes_made(store, cfg, 5)
+    answer = client.get("/api/status").json()["requests"]
+    with store.read_scope():
+        by_hand = {
+            s: sum(1 for r in store.read().list("request") if r.data["state"] == s)
+            for s in ("queued", "running", "review", "needs_you")
+        }
+    assert answer == by_hand
+    counter.reset()
+    counter.on = True
+    try:
+        assert client.get("/api/status").status_code == 200
+    finally:
+        counter.on = False
+    statements = [q for v in counter.by_thread.values() for q in v]
+    assert any("COUNT(*)" in q and "kind='request'" in q for q in statements)
+    assert not [q for q in statements if whole_kind_read(q) == "request"], statements

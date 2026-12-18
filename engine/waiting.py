@@ -18,10 +18,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple
 
-from engine import catch_up, change_rows, handled, open_items, review_batches, sides, source_intake
+from engine import change_rows, handled, open_items, review_batches, sides
 from engine.followups import sections
 from engine.names import People
 from engine.storage import Store, WriteContext
+from engine.storage.store import id_number
 from engine.today_queue import request_project
 from engine.views import in_a_project, views_of_project
 from engine.workspace import Workspace
@@ -39,6 +40,8 @@ class Thing(NamedTuple):
     side: str | None
     views: tuple[str, ...] = ()
     loose: bool = False
+    #: For a handled item, the list it is on (the first of those holding new rows is where the screen opens).
+    tab: str | None = None
 
 
 @dataclass
@@ -95,25 +98,37 @@ def _thing(view: Any, cfg: Any, project: str | None) -> Thing:
     )
 
 
-def _unchecked(view: Any, cfg: Any) -> list[Thing]:
-    """The side of each finished change the person has not yet checked, as What changed lists them."""
+def _unchecked(view: Any, cfg: Any, now: datetime) -> list[Thing]:
+    """The side of each finished change the person has not yet checked, as What changed lists them: the rows it leaves
+    out (`change_rows.hidden`, the age window included) are not counted."""
+    since = change_rows.window_start(cfg, now)
     found: list[Thing] = []
-    for req in view.list("request"):
+    # A request waits for a look when it was handed to review, or it is done and its change is not marked reviewed
+    # (`may_wait_for_looks_good`), so those are found by their state and by their change, not by reading every request
+    # that has a change.
+    reviewed = {
+        changeset_id: marked for changeset_id, marked, _status in view.project("changeset", ("reviewed", "status"))
+    }
+    asked = {req.id: req for req in view.find("request", {"state": "review"}) if req.data.get("changeset")}
+    asked.update(
+        (req.id, req) for req in view.requests_of_changesets(c for c, marked in reviewed.items() if not marked)
+    )
+    mine = [
+        req
+        for req in sorted(asked.values(), key=lambda s: (id_number(s.id) or 0, s.id))
+        if not req.data.get("dismissed")
+        and req.data["state"] in ("review", "done")
+        and req.data.get("changeset")
+        and review_batches.may_wait_for_looks_good(req.data, reviewed.get(req.data["changeset"]))
+    ]
+    changes = view.get_many("changeset", {r.data["changeset"] for r in mine})
+    for req in mine:
         d = req.data
-        if d.get("set_aside") or d.get("dismissed") or d["state"] not in ("review", "done") or not d.get("changeset"):
-            continue
-        if catch_up.waits_on_go(d) or source_intake.waits_on_go(d):
-            continue
-        cs = view.get("changeset", d["changeset"])
+        cs = changes.get(d["changeset"])
         if cs is None or not review_batches.waits_for_looks_good(d, cs.data):
             continue
-        if (
-            change_rows.own_job(d)
-            or change_rows.without_subject(d, cs.data, cfg)
-            or change_rows.read_nothing(d, cs.data)
-            or change_rows.nothing_to_show(d, cs.data)
-        ):
-            continue  # the rows What changed leaves out are not counted
+        if change_rows.hidden(d, cs.data, cfg, since):
+            continue
         found.append(_thing(view, cfg, request_project(view, req, cs.data)))
     return found
 
@@ -136,21 +151,15 @@ def _to_send(store: Store, cfg: Any, today: date) -> list[Thing]:
 def _on_the_person(store: Store, cfg: Any, today: date) -> list[Thing]:
     """The side of each to-do that waits on the person (theirs, or with no owner yet, and not on hold) and of each
     question put to them."""
-    view = store.read()
     me = cfg.workspace.user.person
     found: list[Thing] = []
     for a in open_items.open_actions(store, cfg, today, light=True):
         if open_items.waits_on_person(a, me or None):
-            found.append(Thing(sides.side_of_project(view, cfg, a.project), tuple(a.views), not a.project_name))
+            found.append(Thing(a.side, tuple(a.views), not a.project_name))
     for q in open_items.open_questions(store, cfg, today):
         if q.state == "yours":
-            found.append(
-                Thing(
-                    sides.side_of_project(view, cfg, q.projects[0] if q.projects else None),
-                    tuple(q.views),
-                    not q.projects,
-                )
-            )
+            # The side is the one the screen's own row carries, so the count under a side's tab and its rows agree.
+            found.append(Thing(q.side, tuple(q.views), not q.projects))
     return found
 
 
@@ -162,7 +171,7 @@ def _new_handled(ws: Workspace, store: Store, cfg: Any, now: datetime, since: da
         for row in handled.rows(ws, store, cfg, tab, now):
             at = _moment(row.get("handled_at"))
             if since is None or at is None or at > since:
-                found.append(Thing(row.get("side"), (), True))
+                found.append(Thing(row.get("side"), (), True, tab))
     return found
 
 
@@ -171,7 +180,7 @@ def count(ws: Workspace, store: Store, cfg: Any, today: date, now: datetime) -> 
     view = store.read()
     person = People(store, cfg).pm
     return Waiting(
-        changed=_unchecked(view, cfg),
+        changed=_unchecked(view, cfg, now),
         followups=_to_send(store, cfg, today),
         open=_on_the_person(store, cfg, today),
         handled=_new_handled(ws, store, cfg, now, looked_at(view, person, "handled")),

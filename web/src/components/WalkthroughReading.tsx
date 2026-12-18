@@ -5,9 +5,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api } from "../lib/api";
 import { wallWhen } from "../lib/dates";
-import { waitWhen } from "../lib/olderRead";
+import { standingEntries, waitWhen } from "../lib/olderRead";
 import { listOf } from "../lib/packs";
 import { useContinue } from "../lib/walkthrough-continue";
+import { HoldAction } from "./HoldAction";
 import { useWords } from "../lib/wording";
 import { RestartLine } from "../shell/HeldLines";
 import { Icon } from "../ui/Icon";
@@ -47,11 +48,24 @@ export function WalkthroughReading(props: {
       </p>
     );
   }
+  // The older mail never holds this step up, but a hold on it is said as everywhere else: why, and until when.
+  const older = standingEntries(reading.standing, t, (names) => listOf(names, t("walkthrough.mail.reads_join").trim()));
+  // A hold that needs the person offers its action beside it; the step stays finishable either way. The restart is already the
+  // step's own line, so it is not offered twice.
+  const olderLines = older.map(({ words, why, sources }) => (
+    <div key={words} data-reading-older="">
+      <p className="hint">{words}</p>
+      {(reading.restart_waits ?? 0) > 0 && why === "restart" ? null : sources.map((source) => <HoldAction key={source.id} why={why} source={source} />)}
+    </div>
+  ));
   if (reading.state === "done") {
     return (
-      <p className="what" data-reading="done">
-        <Icon name="check" size={16} /> {t("walkthrough.reading.done")}
-      </p>
+      <div data-reading="done">
+        <p className="what">
+          <Icon name="check" size={16} /> {t("walkthrough.reading.done")}
+        </p>
+        {olderLines}
+      </div>
     );
   }
   const stage = reading.stage ?? "fetching";
@@ -84,6 +98,7 @@ export function WalkthroughReading(props: {
         </p>
       )}
       {reading.found > 0 && <p className="hint">{tn("walkthrough.reading.found", reading.found)}</p>}
+      {olderLines}
       <p className="hint">{t("walkthrough.reading.how_long")}</p>
     </div>
   );

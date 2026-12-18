@@ -1,6 +1,6 @@
 /* Items inside a row: divided by dashed hairlines, not boxed. */
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; min-width: 0; }
-.item { border-top: 1px dashed var(--border); padding: var(--space-2) 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); min-width: 0; }
+.item { border-top: 1px dashed var(--border); padding: var(--entry-py) 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); min-width: 0; }
 .item:first-child { border-top: 0; }
 .single { grid-template-columns: minmax(0, 1fr); }
 .item:focus { outline: none; }

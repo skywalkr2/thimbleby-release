@@ -94,3 +94,26 @@ test("where the search field would be under 320px the line leaves the header and
   await expect(header.getByRole("button", { name: /^App status/ })).toBeVisible(LOADED);
   await expect(header.getByRole("button", { name: new RegExp(`^${name}`) })).toHaveCount(0);
 });
+
+// S-1118: the note about learning from older mail follows the reading of older mail. When a request ends (the batch's way of
+// finishing) the note is read again and changes to say the reading is done, with no reload. The note's answer is served by the
+// test, switched when the batch ends; the request is a real one handed in, so the server tells the page by its own live stream.
+// (The hand-in also names other kinds, so this proves the flow in a browser; that a request alone reads the note again is proven by
+// `web/src/lib/live.test.tsx`.)
+test("the note about learning from older mail changes when the batch ends, without a reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let notice: Record<string, unknown> = { active: true, state: "reading", read: 40, of: 100, reason: null, until: null, why: null };
+  await page.route("**/api/today/learning", (route) => route.fulfill({ json: notice }));
+  await openScreen(page);
+  const note = page.locator("[data-learning-notice]");
+  await expect(note).toContainText("is still learning from your older mail", LOADED);
+  await expect(note).toContainText("Reading older mail: 40 of 100 messages.");
+
+  // The batch ends: the server's answer changes, and a request ending is what tells the page.
+  notice = { active: true, state: "done", read: 100, of: 100, reason: null, until: null, why: null };
+  const handed = await page.request.post("api/handin", { data: { note: `A note that ends the batch (${Date.now()}).` } });
+  expect(handed.ok()).toBe(true);
+  await expect(note).toContainText("Your older mail is read for the days you chose.", LOADED);
+  await expect(note).not.toContainText("still learning");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

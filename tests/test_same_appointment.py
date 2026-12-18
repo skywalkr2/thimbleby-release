@@ -11,7 +11,7 @@ import pytest
 
 from engine import booking_entries, day_clashes
 from engine.ops import CHANGESET
-from engine.same_entry import same_entry
+from engine.same_entry import Held, same_entry
 from engine.storage import WriteContext
 from engine.today import agenda, agenda_span
 from engine.watch import refresh
@@ -41,16 +41,41 @@ def test_a_calendar_entry_two_days_ahead_is_on_the_agenda_with_the_defaults(tmp_
         store.close()
 
 
-def test_titles_one_inside_the_other_at_one_moment_are_one_appointment():
-    assert same_entry("Vet visit", "2030-03-06T10:00:00+00:00", "vet visit at Elm Clinic", "2030-03-06T10:00:00Z")
-    assert same_entry("Vet, visit!", "2030-03-06T10:00:00+00:00", "Vet  visit at Elm", "2030-03-06T11:00:00+01:00")
-    assert not same_entry("Vet visit", "2030-03-06T10:00:00+00:00", "Vet visit at Elm", "2030-03-06T10:30:00+00:00")
-    assert not same_entry("Vet visit", "2030-03-06T10:00:00+00:00", "Dentist", "2030-03-06T10:00:00+00:00")
-    assert not same_entry("Vet", "2030-03-06T10:00:00+00:00", "Veterinary board", "2030-03-06T10:00:00+00:00")
+SHARED = Held(frozenset({"id-1"}))
+
+
+def test_titles_one_inside_the_other_at_one_moment_with_an_id_they_share_are_one_appointment():
+    a, b = SHARED, Held(frozenset({"id-1"}))
+    assert same_entry(
+        "Vet visit", "2030-03-06T10:00:00+00:00", "vet visit at Elm Clinic", "2030-03-06T10:00:00Z", a=a, b=b
+    )
+    assert same_entry(
+        "Vet, visit!", "2030-03-06T10:00:00+00:00", "Vet  visit at Elm", "2030-03-06T11:00:00+01:00", a=a, b=b
+    )
+    assert not same_entry(
+        "Vet visit", "2030-03-06T10:00:00+00:00", "Vet visit at Elm", "2030-03-06T10:30:00+00:00", a=a, b=b
+    )
+    assert not same_entry("Vet visit", "2030-03-06T10:00:00+00:00", "Dentist", "2030-03-06T10:00:00+00:00", a=a, b=b)
+    assert not same_entry("Vet", "2030-03-06T10:00:00+00:00", "Veterinary board", "2030-03-06T10:00:00+00:00", a=a, b=b)
+
+
+def test_the_same_words_at_the_same_moment_are_not_one_appointment_without_an_id_or_input_in_common():
+    when = "2030-03-06T10:00:00+00:00"
+    assert not same_entry("Vet visit", when, "Vet visit at Elm Clinic", when)
+    assert not same_entry("Vet visit", when, "Vet visit", when, a=Held(frozenset({"a"})), b=Held(frozenset({"b"})))
+    assert same_entry("Vet visit", when, "Vet visit", when, a=Held(source="SRC-1"), b=Held(source="SRC-1"))
+    # One names the other's confirmation in its title or place.
+    named = Held(words="Vet visit ref R-0042")
+    assert same_entry("Vet visit", when, "Vet visit", when, a=Held(frozenset({"R-0042"})), b=named)
+    # Entries on different known sides are never one, whatever they share.
+    one, two = frozenset({"side-1"}), frozenset({"side-2"})
+    assert not same_entry(
+        "Vet visit", when, "Vet visit", when, a=Held(frozenset({"x"}), sides=one), b=Held(frozenset({"x"}), sides=two)
+    )
 
 
 def test_a_booking_already_on_a_calendar_makes_no_second_entry(tmp_path):
-    ws, cfg, store = make(tmp_path, [calendar("table", DINNER, "Table")])
+    ws, cfg, store = make(tmp_path, [calendar("table", DINNER, "Table", where="ref R-0042")])
     try:
         refresh(ws, store, cfg, "s", NOW)
         empty = CHANGESET.validate_python({"ops": []}, context={"op_models": store.plugins.ops})
@@ -70,15 +95,60 @@ def test_a_booking_not_on_any_calendar_still_makes_its_entry(tmp_path):
         store.close()
 
 
-@pytest.mark.parametrize("own_title", ["Vet visit at Elm Clinic", "Dentist"])
-def test_the_clash_check_pairs_different_entries_but_not_an_entry_with_its_own_copy(tmp_path, own_title):
+@pytest.mark.parametrize(
+    ("own_title", "quote", "clash"),
+    [
+        ("Vet visit at Elm Clinic", "R-0042", False),  # its booking's confirmation is on the calendar's entry
+        ("Dentist", "R-0042", True),
+        ("Vet visit at Elm Clinic", "a line", True),  # similar words at one time are not enough
+    ],
+)
+def test_the_clash_check_pairs_different_entries_but_not_an_entry_with_its_own_copy(tmp_path, own_title, quote, clash):
     start = (NOW + timedelta(days=2)).replace(hour=10).isoformat()
-    ws, cfg, store = make(tmp_path, [calendar("vet", start, "Vet visit", end=None)])
+    ws, cfg, store = make(tmp_path, [calendar("vet", start, "Vet visit", end=None, where="ref R-0042")])
     try:
         refresh(ws, store, cfg, "s", NOW)
         with store.transaction() as tx:
-            tx.create("event", {"trust": "trusted", "title": own_title, "start": start}, _PM)
+            tx.create(
+                "event",
+                {
+                    "trust": "trusted",
+                    "title": own_title,
+                    "start": start,
+                    "evidence": {"source": "note", "quote": quote},
+                },
+                _PM,
+            )
         found = day_clashes.upcoming(store, cfg, NOW.astimezone(UTC))
-        assert (len(found) == 1) == (own_title == "Dentist")
+        assert (len(found) == 1) == clash
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("hour", [4, 20])
+@pytest.mark.parametrize("booking_first", [False, True])
+def test_the_evening_journeys_appointment_and_its_booking_never_clash_at_any_time_of_day(tmp_path, hour, booking_first):
+    from tests import fake_services as fake
+
+    now = NOW.replace(hour=hour)
+    start = fake.appointment(now).isoformat()
+    ws, cfg, store = make(tmp_path, [calendar("hall", start, fake.HALL, where=fake.HALL_WHERE)])
+    try:
+        text = fake.booking_markup(fake.appointment(now))
+        empty = CHANGESET.validate_python({"ops": []}, context={"op_models": store.plugins.ops})
+        made = booking_entries.add_to(empty, cfg, store.read(), text)
+        if booking_first:
+            assert len(made.ops) == 1, "the booking's entry is made when the calendar has not been read yet"
+            with store.transaction() as tx:
+                op = made.ops[0]
+                evidence = {"source": "note", **op.evidence.model_dump()}
+                tx.create(
+                    "event", {"trust": "trusted", "title": op.title, "start": op.start, "evidence": evidence}, _PM
+                )
+            refresh(ws, store, cfg, "s", now)
+        else:
+            refresh(ws, store, cfg, "s", now)
+            assert made.ops == [] or booking_entries.add_to(empty, cfg, store.read(), text).ops == []
+        assert day_clashes.upcoming(store, cfg, now.astimezone(UTC)) == []
     finally:
         store.close()

@@ -365,7 +365,7 @@ def test_the_golden_set_cases_of_these_stories_pass_on_their_scripted_answers():
 
     from engine import evaluate
 
-    demo = Path(__file__).resolve().parent.parent / "workspaces" / "demo-a"
+    demo = Path(__file__).resolve().parent / "workspaces" / "made-up-a"
     report = evaluate.evaluate(demo, stub=True, runs=1, only=CASES)
     assert sorted(r.case for r in report.results) == sorted(CASES)
     assert all(r.passed for r in report.results), [(r.case, r.missing, r.forbidden) for r in report.results]
@@ -376,7 +376,7 @@ def test_the_reviewers_draft_request_case_passes_on_its_scripted_answer():
 
     from engine import evaluate
 
-    demo_b = Path(__file__).resolve().parent.parent / "workspaces" / "demo-b"
+    demo_b = Path(__file__).resolve().parent / "workspaces" / "made-up-b"
     case = "own-note-asking-for-the-acknowledgments-names-is-a-draft"
     report = evaluate.evaluate(demo_b, stub=True, runs=1, only=[case])
     assert [r.case for r in report.results] == [case]
@@ -451,7 +451,7 @@ def _reviewers_note() -> str:
 
     import yaml
 
-    case = Path(__file__).resolve().parent.parent / "workspaces" / "demo-b" / "evals"
+    case = Path(__file__).resolve().parent / "workspaces" / "made-up-b" / "evals"
     return yaml.safe_load((case / "own-note-asking-for-the-acknowledgments-names-is-a-draft.yaml").read_text())["note"]
 
 
@@ -507,7 +507,7 @@ def test_a_note_the_word_lists_miss_answered_with_a_draft_goes_through_with_no_r
     from engine.applier import _asks_for_a_message
 
     ws, cfg, store = env
-    answers = Path(__file__).resolve().parent.parent / "workspaces" / "demo-b" / "evals" / "real-answers"
+    answers = Path(__file__).resolve().parent / "workspaces" / "made-up-b" / "evals" / "real-answers"
     drafted = json.loads((answers / "own-note-asking-for-the-acknowledgments-names-is-a-draft.json").read_text())
     who = store.read().get("person", drafted["ops"][0]["target"]["recipients"][0]["person"]).data["full_name"]
     note = f"Let {who} know we need the last two acknowledgments names by Friday, so the interior can go to the printer"

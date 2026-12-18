@@ -1,5 +1,5 @@
 import type { S } from "./api";
-import { anyReading, failureDetail, failureText, latestRead, readProblem } from "./sources";
+import { anyReading, failedReads, failureDetail, failureText, latestRead, readProblem } from "./sources";
 
 const source = (id: string, extra: Partial<S["WatchSourceView"]> = {}): S["WatchSourceView"] => ({
   id,
@@ -84,4 +84,12 @@ describe("why a source couldn't be read", () => {
   test("a read that didn't fail has no problem", () => {
     expect(failureText(source("a", { last: ran("2026-03-04T10:30:00+00:00") }), t, has)).toBeNull();
   });
+});
+
+test("a source whose last try was told to wait counts as not read, with its own words", () => {
+  const waiting = source("a", { reads: ["mail"], last: { outcome: "throttled", started_at: "2026-03-04T10:30:00+00:00", new: 0, changed: 0, removed: 0 } });
+  expect(failedReads([waiting], "mail")).toEqual([waiting]);
+  const words: Record<string, string> = { "sources.read_throttled": "{label} waits", "sources.read_failed": "{label} failed" };
+  const t = (key: string, vars?: Record<string, string | number>) => (words[key] ?? key).replace("{label}", String(vars?.label));
+  expect(readProblem(waiting, t, () => false)).toBe("a waits");
 });

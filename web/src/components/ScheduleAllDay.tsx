@@ -50,6 +50,8 @@ export function AllDayStrip(props: {
     if (rows.every((row) => fits(row, limit()))) return void setMore(0);
     let shown = 0;
     while (shown < rows.length && fits(rows[shown], limit() - MORE_H)) shown += 1;
+    // A day with entries always shows its first one as itself: "+N more" counts what is left, never the only entry.
+    if (shown === 0) shown = 1;
     rows.forEach((row, n) => (row.hidden = n >= shown));
     if (button) button.hidden = false;
     setMore(rows.length - shown);

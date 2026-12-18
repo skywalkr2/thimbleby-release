@@ -128,14 +128,14 @@ test("Save sends the path and the fingerprint, and says where backups will go", 
 
 test("the step is done when the server has answered, whatever the screens' own reads still take", async () => {
   const user = userEvent.setup();
-  let reads = 0;
+  let saved = false;
   api({
-    "POST setup/backup-folder": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }),
-    // The read after the save (and every one behind it) never answers within the test.
-    "GET settings": () => {
-      reads += 1;
-      return reads > 1 ? new Promise(() => undefined) : { fingerprint: "fp-1", items: [TARGETS] };
+    "POST setup/backup-folder": () => {
+      saved = true;
+      return { changes: [], fingerprint: "fp-2", needs_restart: false };
     },
+    // The read after the save (and every one behind it) never answers within the test.
+    "GET settings": () => (saved ? new Promise(() => undefined) : { fingerprint: "fp-1", items: [TARGETS] }),
   });
   open();
   await chooseFolder(user, "/mnt/new");
@@ -261,6 +261,37 @@ describe("the first backup", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  // S-1130: the key made at setup was never said to be saved and the app was closed: the screen says so and offers both ways on.
+  test("a key still waiting to be saved after a restart is shown again on request, or replaced, before the first copy", async () => {
+    const user = userEvent.setup();
+    const calls = api({
+      ...statusWith({ configured: true, key_pending: true, needs_attention: true, last_error: "waiting" }),
+      "POST setup/backup-key/show": () => ({ made: "waiting-key-for-the-test" }),
+      "POST setup/backup-key/replace": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false, made: "new-key-for-the-test" }),
+      "POST setup/backup-first": () => ({ started: true }),
+    });
+    renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+    expect(await screen.findByText(/hasn't been saved yet, so nothing is copied/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show my key" }));
+    expect(await screen.findByDisplayValue("waiting-key-for-the-test")).toHaveAttribute("readonly");
+    expect(calls.some((c) => c.route === "POST setup/backup-first")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "I've saved it" }));
+    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/backup-first")).toBe(true));
+  });
+
+  test("a waiting key can be replaced, and the new one is what is shown", async () => {
+    const user = userEvent.setup();
+    const calls = api({
+      ...statusWith({ configured: true, key_pending: true, needs_attention: true, last_error: "waiting" }),
+      "POST setup/backup-key/replace": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false, made: "new-key-for-the-test" }),
+    });
+    renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+    await user.click(await screen.findByRole("button", { name: "Make a new key" }));
+    expect(await screen.findByDisplayValue("new-key-for-the-test")).toBeInTheDocument();
+    expect(calls.find((c) => c.route === "POST setup/backup-key/replace")?.body).toEqual({ fingerprint: "fp-1" });
+  });
+
   test("once it is made the screen says: First backup made", async () => {
     api(statusWith({ last_success: "2026-10-12T10:00:00Z", age_hours: 0.1 }));
     open();
@@ -325,6 +356,25 @@ describe("the cloud drives found on this computer", () => {
     expect(screen.queryByRole("button", { name: "Choose a folder" })).toBeNull();
   });
 
+  // S-1140: left out in setup, then Settings: a drive found is a suggestion, never a chosen destination.
+  test("in Settings a drive found is offered but not chosen, and nothing can be saved until the person picks it", async () => {
+    const user = userEvent.setup();
+    const calls = api({
+      ...NONE,
+      ...drives("Drive One", "Drive Two"),
+      "POST setup/backup-folder/cloud": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false }),
+    });
+    renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+    const first = await screen.findByRole("radio", { name: /Drive One/ });
+    expect(first).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Drive Two/ })).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Use this folder for backups" })).toBeNull();
+    expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+    await user.click(first);
+    await user.click(await screen.findByRole("button", { name: "Use this folder for backups" }));
+    await waitFor(() => expect(calls.find((c) => c.route === "POST setup/backup-folder/cloud")?.body).toEqual({ name: "Drive One", account: "", fingerprint: "fp-1" }));
+  });
+
   test("Back up now makes the drive's folder, saves it and says where backups will go", async () => {
     const user = userEvent.setup();
     const calls = api({
@@ -339,6 +389,43 @@ describe("the cloud drives found on this computer", () => {
     expect(calls.find((c) => c.route === "POST setup/backup-folder/cloud")!.body).toEqual({ name: "Drive Two", account: "", fingerprint: "fp-1" });
     expect(calls.some((c) => c.route === "POST setup/backup-folder")).toBe(false);
     expect(await screen.findByText("Backups will go to Drive Two · personal.")).toBeInTheDocument();
+  });
+
+  test("a drive chosen with no key shows the key made once, makes no copy until it is saved, and then asks for the first one", async () => {
+    const user = userEvent.setup();
+    const calls = api({
+      ...NONE,
+      ...drives("Drive One"),
+      "POST setup/backup-folder/cloud": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false, made: "made-key-for-the-test" }),
+      "POST setup/backup-first": () => ({ started: true }),
+    });
+    renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+    await user.click(await screen.findByRole("radio", { name: /Drive One/ }));
+    await user.click(await screen.findByRole("button", { name: "Use this folder for backups" }));
+    const key = await screen.findByDisplayValue("made-key-for-the-test");
+    expect(key).toHaveAttribute("readonly");
+    expect(screen.getByText(/Save this key in a password manager/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy key" })).toBeInTheDocument();
+    // The first copy waits for the person's yes: nothing asked for it yet.
+    expect(calls.some((c) => c.route === "POST setup/backup-first")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "I've saved it" }));
+    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/backup-first")).toBe(true));
+    await waitFor(() => expect(screen.queryByDisplayValue("made-key-for-the-test")).toBeNull());
+  });
+
+  test("a key already set is not shown and asks for nothing more", async () => {
+    const user = userEvent.setup();
+    const calls = api({
+      ...NONE,
+      ...drives("Drive One"),
+      "POST setup/backup-folder/cloud": () => ({ changes: [], fingerprint: "fp-2", needs_restart: false, made: null }),
+    });
+    renderApp(<WelcomeBackup local settings saveLabel="Use this folder for backups" />);
+    await user.click(await screen.findByRole("radio", { name: /Drive One/ }));
+    await user.click(await screen.findByRole("button", { name: "Use this folder for backups" }));
+    await waitFor(() => expect(calls.some((c) => c.route === "POST setup/backup-folder/cloud")).toBe(true));
+    expect(screen.queryByRole("button", { name: "I've saved it" })).toBeNull();
+    expect(calls.some((c) => c.route === "POST setup/backup-first")).toBe(false);
   });
 
   test("another folder shows the box and sends the path, never the drive route", async () => {
@@ -429,4 +516,27 @@ test("each folder backups go to is listed once with Remove, which asks first and
   await user.click(screen.getByRole("button", { name: "Remove Old drive" }));
   await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop backing up here" }));
   await waitFor(() => expect(calls.find((c) => c.route === "DELETE setup/backup-folder")?.body).toEqual({ path: "/mnt/first", fingerprint: "fp-1" }));
+});
+
+test("a save goes out with the settings as the server holds them now, not as this step first read them", async () => {
+  const user = userEvent.setup();
+  let held = "fp-1";
+  const calls = api({
+    // Accounts signed in while the step was open changed the settings: every read after the first sees the newer one.
+    "GET settings": () => {
+      const now = { fingerprint: held, items: [TARGETS] };
+      held = "fp-3";
+      return now;
+    },
+    "POST setup/backup-folder": (sent) =>
+      (sent as { fingerprint: string }).fingerprint === "fp-3"
+        ? { changes: [], fingerprint: "fp-4", needs_restart: false }
+        : new Refuse(409, "The settings changed since you opened them. Look again, then save."),
+  });
+  open();
+  await chooseFolder(user, "/mnt/new");
+  await user.click(screen.getByRole("button", { name: "Back up now" }));
+  expect(await screen.findByText("Backups will go to new.")).toBeInTheDocument();
+  expect(screen.queryByText(/settings changed since/)).toBeNull();
+  expect(calls.find((c) => c.route === "POST setup/backup-folder")!.body).toMatchObject({ fingerprint: "fp-3" });
 });

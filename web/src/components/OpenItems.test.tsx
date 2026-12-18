@@ -9,6 +9,7 @@ import { chooseFilters } from "../lib/open-items";
 import { dateAndTime } from "./ReminderLine";
 import { OpenItems } from "./OpenItems";
 import { setSideChoice } from "../lib/sides";
+import { onPasteIt, type PasteIt } from "../lib/paste-it";
 
 const WEB = "https" + "://";
 
@@ -304,6 +305,36 @@ test("an answer not judged yet keeps its question in the list, being read has no
   expect(second).toHaveTextContent("Waiting for an AI account to run on");
   await user.click(within(second).getByRole("button", { name: "Change your answer" }));
   expect(within(second).getByRole("textbox")).toHaveFocus();
+});
+
+test("a question that came back open because the answer points at something not read names it as written with Paste it, and one with nothing to name says nothing (S-0936)", async () => {
+  const user = userEvent.setup();
+  const heard: PasteIt[] = [];
+  const stop = onPasteIt((request) => heard.push(request));
+  const gone = `${WEB}example.com/pages/never-saved`;
+  const open = question("Q-6", "Which proof day?", {
+    state: "yours",
+    to: "P-1",
+    to_name: "Quinn Sample",
+    yours: true,
+    waiting_days: null,
+    pointed: { read: [], unread: [{ words: gone, reason: "unreadable", limit: null, choices: [] }, { words: "See my comment on the ticket", reason: "unreadable", limit: null, choices: [] }], side: null, project: "PRJ-1" },
+  });
+  const plain = question("Q-7", "Matte or soft-touch?", { state: "yours", to: "P-1", to_name: "Quinn Sample", yours: true, waiting_days: null });
+  api({}, { questions: [open, plain] });
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /Questions/ }));
+  const rows = within(await screen.findByRole("list", { name: "Open questions" })).getAllByRole("listitem");
+  const first = rows.find((r) => r.textContent?.includes("Which proof day?"))!;
+  const second = rows.find((r) => r.textContent?.includes("Matte or soft-touch?"))!;
+  expect(first).toHaveTextContent("Your answer points at something that couldn't be read here, so this question stays open.");
+  expect(within(first).getByText(`“${gone}”`)).toBeInTheDocument();
+  expect(within(first).getByText("“See my comment on the ticket”")).toBeInTheDocument();
+  expect(within(first).getAllByText("couldn't be read here")).toHaveLength(2);
+  await user.click(within(first).getByRole("button", { name: `Paste it: See my comment on the ticket` }));
+  expect(heard).toEqual([{ project: "PRJ-1", words: "See my comment on the ticket" }]);
+  expect(second).not.toHaveTextContent("couldn't be read here");
+  stop();
 });
 
 test("a question waiting on you says Answer on Today, and takes you there; it has no answer form on this screen", async () => {
@@ -752,7 +783,7 @@ test("Drop on a to-do asks why with the cursor in the field, acts at once and Un
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
 });
 
-test("Drop on a to-do that reached people reads Drop it and tell them, says a note waits for the yes, and one Undo takes the note and the drop back", async () => {
+test("Drop on a to-do that reached people reads Drop it and draft a note to them, says a note waits for the yes, and one Undo takes the note and the drop back", async () => {
   const user = userEvent.setup();
   const calls = api(
     {
@@ -769,7 +800,7 @@ test("Drop on a to-do that reached people reads Drop it and tell them, says a no
   const plain = await screen.findByRole("textbox", { name: "Why isn't it needed?" });
   await user.type(plain, "x");
   expect(within(plain.closest("form") as HTMLElement).getByRole("button", { name: "Drop it" })).toBeInTheDocument();
-  expect(within(plain.closest("form") as HTMLElement).queryByRole("button", { name: "Drop it and tell them" })).toBeNull();
+  expect(within(plain.closest("form") as HTMLElement).queryByRole("button", { name: "Drop it and draft a note to them" })).toBeNull();
   await user.keyboard("{Escape}");
   await user.click(within(first).getByRole("button", { name: /More actions for Send the proof/ }));
   await user.click(await screen.findByRole("menuitem", { name: "Drop" }));
@@ -777,9 +808,11 @@ test("Drop on a to-do that reached people reads Drop it and tell them, says a no
   const form = field.closest("form") as HTMLElement;
   expect(within(form).queryByRole("button", { name: "Drop it" })).toBeNull();
   await user.type(field, "The index moved to the printer");
-  await user.click(within(form).getByRole("button", { name: "Drop it and tell them" }));
+  // The button says what it does, and the form says the note goes only after its own approval.
+  expect(within(form).getByText("This drops it now. A note to Robin Sample is drafted, and goes only after you approve it separately.")).toBeInTheDocument();
+  await user.click(within(form).getByRole("button", { name: "Drop it and draft a note to them" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/A-1/drop")?.body).toEqual({ reason: "The index moved to the printer" }));
-  expect(await screen.findByText("Dropped. A note to Robin Sample is waiting for your yes.")).toBeInTheDocument();
+  expect(await screen.findByText("Dropped. A note to Robin Sample is drafted, and goes only after you approve it.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-9/undo"]));
 });
@@ -1276,8 +1309,9 @@ test("every row has its check, a row waiting for an owner too, and one rule says
   expect(all).toHaveLength(4);
   for (const r of all) expect(within(r).getByRole("button", { name: /^Mark done: / })).toBeInTheDocument();
   const by = (title: string) => all.find((r) => r.textContent?.includes(title))!;
-  // The person's own to-dos never name their owner, dated or not; another person's always does.
-  expect(by("Own dated")).not.toHaveTextContent("Quinn Sample");
+  // The person's own to-dos never name their owner, dated or not; another person's always does. Who the person is comes from the
+  // people read, which a row asks for once it is drawn, so the check waits for that read rather than for the rows alone.
+  await waitFor(() => expect(by("Own dated")).not.toHaveTextContent("Quinn Sample"));
   expect(by("Own undated")).not.toHaveTextContent("Quinn Sample");
   expect(by("Robin's undated")).toHaveTextContent("Robin Sample");
   // The row waiting for an owner keeps Pick an owner as its one primary.

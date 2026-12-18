@@ -1,0 +1,15 @@
+/* The review sheet: the whole window, the pane's heading fixed at the top, its body the one scroll area, the batch's footer fixed at
+   the bottom. The pane inside keeps its own markup (heading, count, Close); only its frame changes here. */
+.sheet {
+  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; height: 100dvh; min-width: 0;
+  background: var(--surface-raised); color: var(--text); overflow: hidden;
+}
+.sheet > aside { position: static; flex: 1 1 auto; min-height: 0; max-height: none; overflow: hidden; display: flex; flex-direction: column; outline: none; }
+.sheet > aside > section { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border: 0; border-radius: 0; box-shadow: none; }
+/* The pane's body is the scroll area; nothing in it scrolls sideways. */
+.sheet > aside > section > :last-child { overflow-anchor: none; scroll-padding-block: 3.5rem 6.5rem; flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-bottom: 0; overscroll-behavior: contain; }
+/* The heading's Close is a 44px target. */
+.sheet > aside > section > :first-child { flex: none; padding-inline-end: var(--space-1); }
+.sheet > aside > section > :first-child button { min-width: 44px; min-height: 44px; }
+/* Every control in the sheet is a 44px target. */
+.sheet button, .sheet [role="button"] { min-height: 44px; min-width: 44px; }

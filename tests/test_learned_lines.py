@@ -112,7 +112,8 @@ def test_the_changes_view_carries_what_a_run_applied_and_the_account_it_first_ra
             _TEST,
             read_version=found.version,
         )
-    item = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    listed = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    item = client.get(f"/api/changes/{listed['id']}").json()
     shown = item["changeset"]
     assert shown["first_on_account"] == "second"
     (applied,) = shown["applied"]
@@ -136,7 +137,8 @@ def test_an_applied_rule_or_fact_is_listed_with_its_kind(app):
         fact = tx.create("fact", {"text": "The interior is due on the 16th."}, _TEST).id
         found = tx.get("changeset", cs_id)
         tx.update("changeset", cs_id, {"applied": [rule, fact]}, _TEST, read_version=found.version)
-    item = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    listed = next(c for c in client.get("/api/changes").json() if c["changeset"] and c["changeset"]["id"] == cs_id)
+    item = client.get(f"/api/changes/{listed['id']}").json()
     kinds = {a["id"]: a["kind"] for a in item["changeset"]["applied"]}
     assert kinds == {rule: "rule", fact: "fact"}
     (the_fact,) = [a for a in item["changeset"]["applied"] if a["kind"] == "fact"]

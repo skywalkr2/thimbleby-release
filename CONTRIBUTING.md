@@ -27,6 +27,9 @@ not accepted. If you have a change in mind, describe it in an issue instead: wha
 Plugins are the way to add what one kind of work needs. They are separate packages, not changes to this repository. The
 contract they build against is [`docs/plugin-guide.md`](docs/plugin-guide.md), generated from the code.
 
+You may write a plugin against that contract and share or sell it under your own license, and call it "for Thimbleby",
+under the [additional permission for independent plugins](PLUGIN-PERMISSION.md) that sits beside the license.
+
 ## Running the checks
 
 To see the checks the snapshots pass, run them from a checkout; [`README.md`](README.md) lists the commands. How the parts

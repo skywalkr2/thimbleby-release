@@ -138,12 +138,13 @@ def test_the_real_app_swaps_in_place_and_the_new_one_takes_the_workspace_lease(t
     from engine.workspace import init_workspace
 
     ws = init_workspace(tmp_path / "ws", git=False)
-    cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
+    flags = {"server.base_path": "/", "server.port": free_port(), "storage.backups.automatic": False}
+    cfg = ws.config(env={}, flags=flags)
     port = cfg.server.port
     instances: list[str] = []
 
     def build():
-        fresh = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
+        fresh = ws.config(env={}, flags=flags)
         app, _ = cli.make_app(
             ws, fresh, ws.new_install_token(), open_or_hold(ws, fresh), on_restart=lambda: None, on_erased=lambda: None
         )

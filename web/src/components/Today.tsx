@@ -2,15 +2,17 @@
 // (from 1680px; from 1280px up to it a line's items open in the rail's column, below that under the line), and the rail:
 // the week and its goals, the schedule, what came in and how far setup is.
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { holdOthersForFirstScreen, stopHoldingOthers } from "../lib/read-order";
 import { longDay, onTheClock } from "../lib/dates";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
-import { showRow, useReveal } from "../lib/reveal";
-import { onSide, setSideChoice, useSideFilter } from "../lib/sides";
+import { ShownLine, preferControl, useReveal } from "../lib/reveal";
+import { onSide, useSideFilter } from "../lib/sides";
 import { useQueue, useSideBare, useTodayCount } from "../lib/today";
 import { settingsView, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
+import { useReadiness } from "../lib/ai-ready";
 import { useNoneText } from "./Coverage";
 import { useNextSetupStep } from "../lib/setup-next";
 import { AreaFilter } from "./AreaFilter";
@@ -18,6 +20,7 @@ import { SideFilter } from "./SideFilter";
 import { opensItems } from "./TodayDetail";
 import { LearningNotice } from "./LearningNotice";
 import { TodayQueue, type QueueHandlers, type Selection } from "./TodayQueue";
+import { REVIEW_KINDS, ReviewSheet, useFocusRailPanel, useReviewBack } from "./ReviewSheet";
 import { TodayNext } from "./TodayNext";
 import { TodayRail } from "./TodayRail";
 import { ThisWeekLine } from "./ThisWeekCard";
@@ -46,6 +49,12 @@ export function Today(props: {
   shortcuts?: Record<string, string>;
 }) {
   const { t, tn } = useWords();
+  // The first screen's reads go before every other read of the page (read-order.ts); begun once per opening, while the screen draws.
+  useState(holdOthersForFirstScreen);
+  useEffect(() => {
+    holdOthersForFirstScreen();
+    return stopHoldingOthers;
+  }, []);
   const beside = useMediaQuery(INSPECTOR_FROM);
   const wideWindow = useMediaQuery(RAIL_BESIDE);
   const roomForDetail = useMediaQuery(RAIL_DETAIL);
@@ -55,6 +64,8 @@ export function Today(props: {
   // Where the rail takes a line's items and the setup card, once drawn (null until then).
   const [detailSlot, setDetailSlot] = useState<HTMLElement | null>(null);
   const [setupSlot, setSetupSlot] = useState<HTMLElement | null>(null);
+  const [sheetSlot, setSheetSlot] = useState<HTMLElement | null>(null);
+  const [newSlot, setNewSlot] = useState<HTMLElement | null>(null);
   const filter = useSideFilter();
   const queue = useQueue();
   const count = useTodayCount(filter.picked);
@@ -62,7 +73,32 @@ export function Today(props: {
   const none = useNoneText();
   // With setup unfinished, "nothing needs you" would be untrue: setup is what is next, and the heading says which step.
   const setupNext = useNextSetupStep();
-  const [selected, setSelected] = useState<Selection | null>(null);
+  // With no AI account, "nothing needs you" would be untrue whether or not setup's own step was left out.
+  const readiness = useReadiness();
+  const [chosen, setSelected] = useState<Selection | null>(null);
+  // A review that was open when its correction settled stays open on the line that replaces it, in the same place, with no moment
+  // when its own line is gone (which would close the panel and send the cursor to the page).
+  const replacedBy = chosen && queue.data && !queue.data.some((l) => l.key === chosen.key) ? queue.data.find((l) => l.replaces?.includes(chosen.key)) : undefined;
+  const selected = useMemo<Selection | null>(() => (replacedBy ? { key: replacedBy.key, sendBack: false } : chosen), [replacedBy?.key, chosen]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (replacedBy) setSelected({ key: replacedBy.key, sendBack: false });
+  }, [replacedBy?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  // An open review has room beside the queue only from 1280px (it takes the rail's place); below that, and on a phone, it is a sheet.
+  const reviewOpen = !!selected && !!queue.data?.some((l) => l.key === selected.key && REVIEW_KINDS.has(l.kind));
+  const sheet = reviewOpen && !inRail && !beside;
+  useFocusRailPanel(detailSlot, reviewOpen && inRail ? selected!.key : null);
+  // Back closes a review open in the rail, as it closes the sheet.
+  useReviewBack(reviewOpen && inRail, () => {
+    const key = selected?.key;
+    setSelected(null);
+    if (key) window.setTimeout(() => document.querySelector<HTMLElement>(`[data-line-key="${CSS.escape(key)}"] [data-key="primary"], [data-line-key="${CSS.escape(key)}"]`)?.focus(), 0);
+  });
+  // A review shown in the inspector's column starts lower than the page's top (under the heading and filters): once it is open the
+  // page moves just far enough that all of the pane, with its footer, is in the window.
+  const reviewKey = reviewOpen && beside ? selected!.key : null;
+  useEffect(() => {
+    if (reviewKey) window.requestAnimationFrame(() => document.querySelector("[data-queue-inspector]")?.scrollIntoView?.({ block: "nearest" }));
+  }, [reviewKey]);
   // The heading is a greeting for the time of day, with the person's first name once it is known.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const first = (me.data?.full_name ?? "").trim().split(/\s+/)[0] ?? "";
@@ -72,35 +108,49 @@ export function Today(props: {
 
   // Another part of the screen asks for an answer or a question to be looked at: its line opens, with the cursor on it.
   const [shown, setShown] = useState<string | null>(null);
-  // A line the side filter hides is still the one asked for, so the filter goes back to All to show it.
-  const reveal = (side: Parameters<typeof onSide>[0]) => {
-    if (!onSide(side, filter.choice)) setSideChoice("all");
-  };
+  // A line the side filter hides is still the one asked for: the person is offered the side that holds it (never All), and the
+  // line opens once they take it.
   const open = (find: (l: NonNullable<typeof queue.data>[number]) => boolean) => {
     const found = queue.data?.find((l) => opensItems(l) && find(l));
     if (!found) return false;
-    reveal(found.side);
+    const hidden = hiddenBy(found.side);
+    if (hidden) return hidden;
     setSelected({ key: found.key, sendBack: false });
     setShown(found.key);
     return true;
   };
+  const hiddenBy = (side: Parameters<typeof onSide>[0]) =>
+    side && !onSide(side, filter.choice) ? { hidden: side, name: filter.options.find((o) => o.id === side)?.name } : null;
   useReveal("changeset", (id) => open((l) => l.changeset === id));
   useReveal("question", (id) => open((l) => l.question === id));
   // A line named by its key (the briefing links to the queue line of what it lists): it opens, with the cursor on it.
   useReveal("line", (key) => {
-    const found = queue.data?.find((l) => l.key === key);
+    // A side's briefing names a clash by its own key, which the line for its run holds.
+    const found = queue.data?.find((l) => l.key === key) ?? queue.data?.find((l) => l.holds?.includes(key));
     if (!found) return false;
-    reveal(found.side);
+    const hidden = hiddenBy(found.side);
+    if (hidden) return hidden;
     setSelected({ key: found.key, sendBack: false });
     setShown(found.key);
     return true;
   });
-  const shownRow = useRef<string | null>(null);
+  // The line is shown until the person does something else (a key or a click): its row takes the cursor whenever it is drawn.
+  const taken = useRef<string | null>(null);
+  const shownLine = useMemo(() => ({ key: shown, taken }), [shown]);
   useEffect(() => {
-    if (!shown || shownRow.current === shown) return;
-    shownRow.current = shown;
-    showRow(document.querySelector<HTMLElement>(`[data-line-key="${CSS.escape(shown)}"]`));
-  }, [shown, selected]);
+    if (!shown) return;
+    const done = () => {
+      taken.current = null;
+      preferControl(null);
+      setShown(null);
+    };
+    document.addEventListener("keydown", done, true);
+    document.addEventListener("pointerdown", done, true);
+    return () => {
+      document.removeEventListener("keydown", done, true);
+      document.removeEventListener("pointerdown", done, true);
+    };
+  }, [shown]);
 
   const handlers: QueueHandlers = {
     onOpenAiAccounts: () => props.onView(settingsView("ai")),
@@ -116,7 +166,7 @@ export function Today(props: {
     onOpenView: props.onView,
   };
   return (
-    <div className={styles.today}>
+    <div className={styles.today} data-review-open={reviewOpen && (inRail || beside) ? "" : undefined}>
       <div className={styles.head}>
         <PageHeader
           title={greeting}
@@ -126,7 +176,7 @@ export function Today(props: {
               {count === null ? null : count === 0 ? (
                 <>
                   {" · "}
-                  {setupNext ? t("today.needs.setup_next", { step: setupNext.label }) : filter.choice === "all" ? none : t("sides.today.none", { side: filter.named })}
+                  {setupNext ? t("today.needs.setup_next", { step: setupNext.label }) : readiness === "none" ? t("today.needs.connect") : filter.choice === "all" ? none : t("sides.today.none", { side: filter.named })}
                 </>
               ) : (
                 <>
@@ -135,6 +185,7 @@ export function Today(props: {
                   {filter.choice === "all" ? <strong>{tn("today.needs.count", count)}</strong> : bare ? t("sides.today.none", { side: filter.named }) : <strong>{tn("today.needs.count_side", count, { side: filter.named })}</strong>}
                 </>
               )}
+              <span ref={setNewSlot} data-new-slot="" />
               <TodayNext />
               {!wideWindow && <ThisWeekLine />}
             </>
@@ -147,17 +198,23 @@ export function Today(props: {
           }
         />
       </div>
+      <div className={styles.center} data-today-center="">
       <LearningNotice />
+      <ShownLine.Provider value={shownLine}>
       <TodayQueue
+        newSlot={newSlot}
         selected={selected}
         onSelect={setSelected}
         beside={beside}
         handlers={handlers}
         shortcuts={props.shortcuts}
         workspace={props.workspace}
-        detailSlot={inRail ? detailSlot : undefined}
+        detailSlot={inRail ? detailSlot : sheet ? sheetSlot : undefined}
         setupSlot={railBeside ? setupSlot : undefined}
       />
+      </ShownLine.Provider>
+      </div>
+      {sheet && selected && <ReviewSheet rowKey={selected.key} setSlot={setSheetSlot} onClose={() => setSelected(null)} />}
       <TodayRail
         onView={props.onView}
         onAddSource={props.onAddSource}

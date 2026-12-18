@@ -259,6 +259,7 @@ def test_the_worker_looks_once_when_due_and_never_when_the_check_is_off_or_no_fe
     monkeypatch.setattr(worker_module, "shipped_product", lambda *a, **k: {"release_feed": ADDRESS})
     worker.look_for_update_if_due().join()
     assert len(seen) == 1 and seen[0][0][1] == ADDRESS
+    assert seen[0][1]["retry_minutes"] == worker.cfg.updates.retry_minutes  # a failed look waits the configured retry
 
 
 def test_the_installed_app_starts_the_update_from_the_click_and_its_row_offers_the_install(tmp_path, monkeypatch):
@@ -412,3 +413,24 @@ def test_the_trusted_keys_are_the_builds_own_and_the_ones_the_settings_add(runni
 
     with pytest.raises(ConfigError):
         load_config(ws.config_dir, env={})
+
+
+def test_a_look_that_found_no_network_or_failed_is_due_after_the_retry_wait_not_the_check_interval(tmp_path):
+    every_hours = 24
+    look(tmp_path, Feed(error=ConnectorError("offline", "no network")), retry_minutes=30)
+    assert not update_offer.due(tmp_path, NOW + timedelta(minutes=29), every_hours)
+    assert update_offer.due(tmp_path, NOW + timedelta(minutes=30), every_hours)
+    # A good look goes back to the full interval.
+    look(tmp_path, Feed([release("v0.1.0")]), retry_minutes=30)
+    assert not update_offer.due(tmp_path, NOW + timedelta(hours=23), every_hours)
+    assert update_offer.due(tmp_path, NOW + timedelta(hours=24), every_hours)
+
+
+def test_a_look_that_raises_unexpectedly_saves_its_retry_instead_of_raising(tmp_path):
+    class Odd(Feed):
+        def get(self, url, **kwargs):
+            raise RuntimeError("something nothing expected")
+
+    assert look(tmp_path, Odd(), retry_minutes=15) is None
+    assert not update_offer.due(tmp_path, NOW + timedelta(minutes=14), 24)
+    assert update_offer.due(tmp_path, NOW + timedelta(minutes=15), 24)

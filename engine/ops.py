@@ -18,6 +18,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     TypeAdapter,
     ValidationInfo,
     field_validator,
@@ -44,6 +45,9 @@ class OpModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     group: str | None = Field(None, description="Ops that must be undone together share a group name.")
+    #: Set by the engine, never read from an answer: the project of this op is the engine's own filing (its rules or the
+    #: settled project of the hand-in), not something the assistant named.
+    _engine_filed: bool = PrivateAttr(default=False)
 
     def describe(self) -> str | None:
         """A one-line plain label for this op in review lists; plugin ops may override it. A plugin op may instead
@@ -103,6 +107,12 @@ class NoteOp(OpModel):
     question: Annotated[str | None, RefTo("question")] = Field(
         None, description="The id of the open question it adds to, when the input says more about one."
     )
+
+    def describe(self, view: Any = None) -> str | None:
+        """With an open question named, the label says the note adds to it, so the receipt names that question."""
+        if not self.question:
+            return None
+        return f"Add to {named(view, 'question', self.question)}: {self.text}"
 
 
 class FactOp(OpModel):
@@ -258,6 +268,13 @@ class EventAddOp(OpModel):
         None,
         description="Leave out: only the person says whether they run, attend or only want an entry in the brief, from "
         "the Schedule; one from an input is refused.",
+    )
+    window: bool = Field(
+        False,
+        description="True when the entry is a stretch of time the person does not attend at a moment: a parking "
+        "reservation, a hotel stay, a rental car, a delivery window. Such an entry shows on the schedule and never "
+        "makes a clash. Leave false for anything the person goes to (a meeting, a tour, a flight, a table, an "
+        "appointment).",
     )
     evidence: EvidenceIn = Field(description="The exact words from the input that give the date.")
 
@@ -434,9 +451,10 @@ class RecordSetOp(OpModel):
     action text, due, notes, effort_minutes (about how long it takes, in whole minutes; it waits for the person's
     yes) and remind_at (when to remind the person of a to-do or a dated fact, an ISO 8601 date-time with its offset;
     it waits for the person's yes); the entry (event) or series an action, question or fact belongs to (an id, or null);
-    question title and text; person role, org, why_they_matter, side (personal, business or both) and relation
+    question title, text and needed_by (when it is needed: YYYY-MM-DD, or YYYY-MM-DDTHH:MM only when the words give a
+    time; a vague time is left unset); person role, org, why_they_matter, side (personal, business or both) and relation
     (how they relate to the person, such as "my sister"). The new value must be valid for the field. Evidence is
-    required for due, status, owners, target, owner, effort_minutes and remind_at."""
+    required for due, status, owners, target, owner, effort_minutes, remind_at and needed_by."""
 
     op: Literal["record.set"]
     kind: Literal["project", "action", "question", "person", "fact"] = Field(
@@ -456,6 +474,20 @@ class RecordLogOp(OpModel):
     op: Literal["record.log"]
     project: str = Field(description="The id of the project whose log gets the line.")
     text: str = Field(min_length=1, description="The line to add.")
+
+
+class DraftOfferIn(BaseModel):
+    """An offer to draft a message for a to-do: whom it would be to, what it is about and the words that ask for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: str = Field(
+        min_length=1,
+        description="The person the message would be to, a person the workspace knows, by name or id. Someone named "
+        "only in the input, or an address found only there, is not a person it can be to: leave the offer out.",
+    )
+    about: str = Field(min_length=1, max_length=80, description="What the message is about, in a few plain words.")
+    quote: str = Field(min_length=1, description="The exact words from the input that ask for the message.")
 
 
 class ActionAddOp(OpModel):
@@ -527,6 +559,13 @@ class ActionAddOp(OpModel):
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The series of a repeating meeting it is for; it sits on the next instance."
     )
+    offer_draft: DraftOfferIn | None = Field(
+        None,
+        description="Only when the input asks the person for a message to someone the workspace knows (or plainly "
+        "needs one) and this to-do is the writing of it: offer to draft it. Nothing is drafted by this; the person "
+        "says yes first. Leave it out for a to-do that is not a message, for a newsletter or automatic mail, and for "
+        "anyone not on file.",
+    )
     evidence: EvidenceIn = Field(description="The exact words from the input that justify this op.")
 
 
@@ -568,6 +607,12 @@ class ActionHoldOp(OpModel):
         None,
         description="When the input names what blocks it, the id of that person, action or question (one the context "
         "lists); the action is then blocked on it. Leave it out when the wait is only words.",
+    )
+    until: date | None = Field(
+        None,
+        description="The day it comes back on its own, when the input gives one ('on hold until Jan 5'): a full date "
+        "after today, YYYY-MM-DD. From that day, in the person's time zone, it is due and chased again by its own "
+        "dates. Leave it out when no day is given.",
     )
     evidence: EvidenceIn | None = Field(
         None, description="The exact words from the input that justify this op; required unless the person makes it."
@@ -949,6 +994,32 @@ class QuestionUpdateOp(OpModel):
         return f"Reword {named(view, 'question', self.id)}"
 
 
+class QuestionKeepOpenOp(OpModel):
+    """Say why the question whose answer you are judging stays open: the answer depends on material you weren't given
+    and names no link or file ("See my comment on the ticket"). Give each place in the answer that points at the missing
+    material, copied exactly as written in the answer. It only records that; it never closes the question, changes its
+    words, or reads anything. The question is open again with no answer, and the person sees what couldn't be read. Only
+    for the question whose answer you are judging."""
+
+    op: Literal["question.keep_open"] = "question.keep_open"
+    id: str = Field(description="The id of the question whose answer you are judging.")
+    unread: list[str] = Field(
+        min_length=1,
+        max_length=10,
+        description="The words of the answer that point at material you weren't given, each copied exactly from it.",
+    )
+
+    @field_validator("unread")
+    @classmethod
+    def _each_has_words(cls, value: list[str]) -> list[str]:
+        if any(not words.strip() or len(words) > 300 for words in value):
+            raise ValueError("give each place in the answer as a few words, copied exactly")
+        return value
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Keep open: {named(view, 'question', self.id)}"
+
+
 class QuestionMoveOp(OpModel):
     """Ask someone else instead: the question goes to another person, by name or id, and keeps its kind: a decision
     stays a decision for the new person. Only the person uses it; Undo sends it back to the one it was for."""
@@ -1050,9 +1121,12 @@ class PersonContactOp(OpModel):
 
 class PersonAwayOp(OpModel):
     """A period a person is away that the input states ("I'm out Nov 20-24", "Sam is on leave until the 3rd"): its first
-    day, its last day (leave it out for one day) and a label such as vacation. Days away change who a to-do is given
-    to and on which day, so give every day as a full date, and only for words that say the person is away. Evidence is
-    required unless the person makes it. It adds to the days the person is already away and never removes one."""
+    day, its last day (leave it out for one day) and a label such as vacation. When the input says they are out with no
+    return date ("out until further notice", "back date unknown"), set `open` and leave the last day out: they count as
+    away from the first day on until a return date comes. When a return date comes for such a period, give the same
+    first day and the last day: it replaces the open one. Days away change who a to-do is given to and on which day, so
+    give every day as a full date, and only for words that say the person is away. Evidence is required unless the
+    person makes it. It adds to the days the person is already away and never removes one."""
 
     op: Literal["person.away"] = "person.away"
     person: str = Field(description="The id of the person who is away.")
@@ -1066,6 +1140,10 @@ class PersonAwayOp(OpModel):
         "such day before the input came.",
     )
     label: str | None = Field(None, max_length=80, description="What it is, in plain words (vacation, leave).")
+    open: bool = Field(
+        False,
+        description="True only when the input says the person is out with no return date; then leave `end` out.",
+    )
     evidence: EvidenceIn | None = Field(
         None, description="The exact words from the input that give it; required unless the person makes it."
     )
@@ -1075,6 +1153,8 @@ class PersonAwayOp(OpModel):
         # A day with no year is placed by the applier, which checks the order once both have their year.
         if isinstance(self.start, date) and isinstance(self.end, date) and self.end < self.start:
             raise ValueError("the last day away can't come before the first")
+        if self.open and self.end is not None:
+            raise ValueError("away with no return date has no last day")
         return self
 
     def describe(self, view: Any = None) -> str | None:
@@ -1165,6 +1245,140 @@ class WeekGoalsOp(OpModel):
 
     def describe(self, view: Any = None) -> str | None:
         return "Offer goals for the week"
+
+
+class RequestNeedsSideOp(OpModel):
+    """Say that the person asked for work that would reach someone else (a message, a question, a report) and that the
+    note is on no side: the run read the whole workspace for the person alone, so it makes none of that work here. Give
+    `wants`, one short plain sentence of the work asked for. The engine records it, asks the person which side it is
+    for and, once they pick, a drafting run limited to that side writes it; never name a side. Everything else the run
+    proposes (filing, to-dos, notes) is unaffected. Offered only to a run on no side."""
+
+    op: Literal["request.needs_side"] = "request.needs_side"
+    wants: str = Field(
+        min_length=1, max_length=200, description="One short plain sentence of the outward work the person asked for."
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return "Ask which side the work is for"
+
+
+class RequestPickSideOp(OpModel):
+    """The person's pick of the side the outward work a run on no side asked for is for: it sets the side and queues a
+    drafting run limited to that side, with the person's own words and what was asked. With no side it leaves the work,
+    and nothing is drafted. Only the person makes it. Undo takes it back while the drafting run has not started."""
+
+    op: Literal["request.pick_side"] = "request.pick_side"
+    id: str = Field(description="The id of the request that asked which side.")
+    side: str | None = Field(
+        None, description="The side picked (the id of its top project); leave out to leave it with no side."
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return "Pick the side for work that was asked" if self.side else "Leave work that was asked for no side"
+
+
+class ActionCreateDraftOp(OpModel):
+    """The person's own go to write the message the assistant offered for a to-do: it queues one drafting run,
+    limited to the to-do's side and offered only `act.draft`, whose request is this go. It carries the offer as the
+    person saw it (`seen`); if the recipient or the to-do's side changed since, it is refused and nothing is queued. A
+    second one for the same offer queues nothing more. Only the person makes it. Undo takes it back while the run has
+    not started."""
+
+    op: Literal["action.create_draft"] = "action.create_draft"
+    id: str = Field(description="The id of the to-do that carries the offer.")
+    seen: str = Field(min_length=1, description="The version of the offer the person saw, as the screen gave it.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Create the draft offered for {named(view, 'action', self.id)}"
+
+
+class ActionDeclineDraftOp(OpModel):
+    """The person's "Not now" to the message the assistant offered for a to-do: the offer is taken away, the to-do stays
+    open and nothing is drafted. It records that the person put the offer off. Only the person makes it. Undo puts the
+    offer back."""
+
+    op: Literal["action.decline_draft"] = "action.decline_draft"
+    id: str = Field(description="The id of the to-do that carries the offer.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Put off the draft offered for {named(view, 'action', self.id)}"
+
+
+class PersonFactsSideOp(OpModel):
+    """The person's own answer to which side a person's role, organization, team, stance and reason they matter hold
+    for, when that person is on two or more sides: one of the sides they are on, or `all`. Until it is said, those
+    values apply to no side's work. Only the person's own choice makes it. Undo takes it back."""
+
+    op: Literal["person.facts_side"] = "person.facts_side"
+    id: str = Field(description="The id of the person.")
+    side: str = Field(description="The side they hold for (the id of its top project), or `all` for every side.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Say which side the details of {named(view, 'person', self.id)} are for"
+
+
+class PersonJoinOp(OpModel):
+    """The person's own choice to put someone already saved on one of their sides, with what they are there (design
+    6.34): their roles, organization, team, stance and why they matter on that side. Only the person makes it. Undo
+    takes them off again."""
+
+    op: Literal["person.join"] = "person.join"
+    id: str = Field(description="The id of the person.")
+    side: str = Field(description="The side (the id of its top project).")
+    fields: dict[str, Any] = Field(
+        default_factory=dict,
+        description="What they are on that side: roles (a list of {name, note}), org, team, stance, why_they_matter, "
+        "track_only, since.",
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Add {named(view, 'person', self.id)} to {named(view, 'project', self.side)}"
+
+
+class PersonMembershipOp(OpModel):
+    """The person's own change to what someone is on one side (design 6.34): the fields named are replaced on that
+    side's membership, and no other side's changes. Only the person makes it. Undo takes it back."""
+
+    op: Literal["person.membership"] = "person.membership"
+    id: str = Field(description="The id of the person.")
+    side: str = Field(description="The side (the id of its top project).")
+    fields: dict[str, Any] = Field(
+        description="The fields to set: roles (a list of {name, note}), org, team, stance, why_they_matter, "
+        "track_only, since."
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Change what {named(view, 'person', self.id)} is on {named(view, 'project', self.side)}"
+
+
+class PersonLeaveOp(OpModel):
+    """The person's own choice to take someone off one of their sides: that side's membership goes, the person record
+    stays, and what that side holds that names them keeps naming them. Only the person makes it. Undo puts them back."""
+
+    op: Literal["person.leave"] = "person.leave"
+    id: str = Field(description="The id of the person.")
+    side: str = Field(description="The side (the id of its top project).")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Take {named(view, 'person', self.id)} off {named(view, 'project', self.side)}"
+
+
+class QuestionAllowSidesOp(OpModel):
+    """The person's explicit allowance of the information a question uses from sides other than its own: exactly the
+    added sides it names (and `unknown` when it may use a side that could not be told), so that a message with it can be
+    copied and marked sent. With none named it takes an allowance back. It covers the question only as it is now: a
+    change to its words voids it. Only the person's own choice makes it. Undo takes it back."""
+
+    op: Literal["question.allow_sides"] = "question.allow_sides"
+    id: str = Field(description="The id of the question.")
+    sides: list[str] = Field(
+        default_factory=list, description="The added sides allowed, by side id: exactly the ones the question has."
+    )
+    unknown: bool = Field(False, description="Whether a side that could not be told is allowed as well.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Allow information from other sides in {named(view, 'question', self.id)}"
 
 
 class AreaItemIn(BaseModel):
@@ -1277,6 +1491,11 @@ class PersonStanceOp(OpModel):
     stance: Literal["manage", "alongside", "report_to", "watch"] = Field(
         description="Who they are to the person: manage, alongside, report_to or watch."
     )
+    side: str | None = Field(
+        None,
+        description="The side this stance holds on (the id of its top project): the side of the work it comes from. "
+        "Needed for someone on several sides; empty for someone on one.",
+    )
     evidence: EvidenceIn | None = Field(
         None, description="The exact words from the request that give it; required unless the person makes it."
     )
@@ -1379,7 +1598,8 @@ class ProjectRoleIn(BaseModel):
 
 class ProjectAddOp(OpModel):
     """Start a new project, optionally inside another (a book in its series). A system op: from the assistant it waits
-    for the person. The name must not be another live project's."""
+    for the person. The name must not be another live project's on the same side: the same name may exist on two
+    sides."""
 
     op: Literal["project.add"] = "project.add"
     name: str = Field(min_length=1, description="The project's name.")
@@ -1501,6 +1721,28 @@ class TextProposeOp(OpModel):
         return f"Propose new text for {named(view, self.record.kind, self.record.id)}"
 
 
+class TextCopyOp(OpModel):
+    """The person's own copy of a long text, or of some of its passages, into another record's long text field: each
+    passage keeps who wrote it (the person, the assistant, or the person's text the assistant changed). It becomes the
+    target's text at once, after the text there or in its place. Only the person (their own action) uses it."""
+
+    op: Literal["text.copy"] = "text.copy"
+    source: RecordRef = Field(description="The record the text is copied from.")
+    source_field: str = Field(description="The long text field it is copied from.")
+    source_version: int = Field(ge=1, description="The version of the source record that was read.")
+    passages: list[str] = Field(
+        default_factory=list, description="The passages to copy, by id (p1, p2, ...); empty copies the whole text."
+    )
+    record: RecordRef = Field(description="The record the text is copied to.")
+    field: str = Field(description="The long text field it is copied to.")
+    place: Literal["append", "replace"] = Field(
+        "append", description="append: after the text already there. replace: instead of it."
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Copy text to {named(view, self.record.kind, self.record.id)}"
+
+
 class TextAcceptOp(OpModel):
     """Accept a pending version, change by change: the result becomes the field's text, with authorship following the
     choices. Changes not listed are accepted; rejecting every change discards it. Only the person uses it."""
@@ -1560,6 +1802,12 @@ class AnswerOp(OpModel):
     text: str = Field(min_length=1, max_length=4000, description="The answer, in plain words, for the user.")
     cites: list[EvidenceIn] = Field(
         min_length=1, max_length=10, description="The exact words from the material that the answer rests on."
+    )
+    asks: str | None = Field(
+        None,
+        max_length=500,
+        description="The one question this answer puts to the person, in their words, only when it cannot be answered "
+        "without their reply. Leave it out when the answer stands by itself.",
     )
 
     def describe(self) -> str | None:
@@ -1686,6 +1934,19 @@ class SourceWidenOp(OpModel):
     def describe(self, view: Any = None) -> str | None:
         what = named(view, "source", self.id)
         return f"Remove the limit on {what}" if self.open else f"Widen the limit on {what}"
+
+
+class WatchAcceptCopyOp(OpModel):
+    """Use the copy a watched source serves now from now on, when it is older than the newest copy it served: the
+    source's newest-copy mark becomes that copy's time (the old mark is kept on the read, so Undo and the read-back can
+    show it), and the next read compares with that copy and hands in only what differs from it. History and records
+    stay. Only the person chooses it; Undo puts the old mark back, and the next read is again an older copy."""
+
+    op: Literal["watch.accept_copy"] = "watch.accept_copy"
+    source: str = Field(description="The id of the watched source that is serving an older copy.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return "Use the copy this source serves now from now on"
 
 
 class ViewAddOp(OpModel):
@@ -2258,6 +2519,28 @@ class ActApproveOp(OpModel):
         return f"Approve {named(view, 'act', self.id)}"
 
 
+class ActAllowSidesOp(OpModel):
+    """The person's explicit allowance of the information an act uses from sides other than its own: exactly the added
+    sides it names (and, when the act may use a side that could not be told, `unknown`), so that a yes can follow. With
+    none named it takes an allowance back. It covers the act only as it is now: a change to its content, recipients or
+    channel voids it. Only the person's own choice makes it; nothing else may. Undo takes it back."""
+
+    op: Literal["act.allow_sides"] = "act.allow_sides"
+    id: str = Field(description="The id of the act.")
+    sides: list[str] = Field(
+        default_factory=list, description="The added sides allowed, by side id: exactly the ones the act has."
+    )
+    unknown: bool = Field(False, description="Whether a side that could not be told is allowed as well.")
+    fingerprint: str | None = Field(
+        None,
+        description="The fingerprint the person's screen showed when they ticked. When given, an act that is different "
+        "now (its content, recipients, addresses or channel) is refused and nothing is recorded.",
+    )
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Allow information from other sides in {named(view, 'act', self.id)}"
+
+
 class ActWithdrawOp(OpModel):
     """The person takes an act back: it will not go. Only the person uses it; Undo brings it back as it was."""
 
@@ -2481,6 +2764,7 @@ Op = Annotated[
     | QuestionAddOp
     | QuestionDoneOp
     | QuestionUpdateOp
+    | QuestionKeepOpenOp
     | QuestionMoveOp
     | QuestionDropOp
     | QuestionAskAgainOp
@@ -2492,9 +2776,17 @@ Op = Annotated[
     | WeekReadOp
     | WeekGoalsOp
     | AreaOfferOp
+    | RequestNeedsSideOp
+    | RequestPickSideOp
+    | ActionCreateDraftOp
+    | ActionDeclineDraftOp
+    | QuestionAllowSidesOp
     | PersonOfferOp
     | PersonKeepOfferOp
     | PersonStanceOp
+    | PersonJoinOp
+    | PersonMembershipOp
+    | PersonLeaveOp
     | StageMoveOp
     | RecordDeleteOp
     | FileForgetOp
@@ -2505,6 +2797,7 @@ Op = Annotated[
     | RecordEditOp
     | TextEditOp
     | TextProposeOp
+    | TextCopyOp
     | TextAcceptOp
     | TextDiscardOp
     | TextDraftOp
@@ -2518,6 +2811,7 @@ Op = Annotated[
     | WorkDraftOp
     | SourceLimitOp
     | SourceWidenOp
+    | WatchAcceptCopyOp
     | ViewAddOp
     | ViewSetOp
     | ViewRemoveOp
@@ -2534,6 +2828,7 @@ Op = Annotated[
     | ActDraftOp
     | ActEditOp
     | ActApproveOp
+    | ActAllowSidesOp
     | ActWithdrawOp
     | ActConfirmSentOp
     | ActResendOp
@@ -2580,6 +2875,7 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "question.add": QuestionAddOp,
     "question.done": QuestionDoneOp,
     "question.update": QuestionUpdateOp,
+    "question.keep_open": QuestionKeepOpenOp,
     "question.move": QuestionMoveOp,
     "question.drop": QuestionDropOp,
     "question.ask_again": QuestionAskAgainOp,
@@ -2591,9 +2887,18 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "week.read": WeekReadOp,
     "week.goals": WeekGoalsOp,
     "area.offer": AreaOfferOp,
+    "request.needs_side": RequestNeedsSideOp,
+    "request.pick_side": RequestPickSideOp,
+    "action.create_draft": ActionCreateDraftOp,
+    "action.decline_draft": ActionDeclineDraftOp,
+    "question.allow_sides": QuestionAllowSidesOp,
     "person.offer": PersonOfferOp,
     "person.keep_offer": PersonKeepOfferOp,
     "person.stance": PersonStanceOp,
+    "person.facts_side": PersonFactsSideOp,
+    "person.join": PersonJoinOp,
+    "person.membership": PersonMembershipOp,
+    "person.leave": PersonLeaveOp,
     "stage.move": StageMoveOp,
     "record.delete": RecordDeleteOp,
     "file.forget": FileForgetOp,
@@ -2604,6 +2909,7 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "record.edit": RecordEditOp,
     "text.edit": TextEditOp,
     "text.propose": TextProposeOp,
+    "text.copy": TextCopyOp,
     "text.accept": TextAcceptOp,
     "text.discard": TextDiscardOp,
     "text.draft": TextDraftOp,
@@ -2617,6 +2923,7 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "work.draft": WorkDraftOp,
     "source.limit": SourceLimitOp,
     "source.widen": SourceWidenOp,
+    "watch.accept_copy": WatchAcceptCopyOp,
     "view.add": ViewAddOp,
     "view.set": ViewSetOp,
     "view.remove": ViewRemoveOp,
@@ -2633,6 +2940,7 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "act.draft": ActDraftOp,
     "act.edit": ActEditOp,
     "act.approve": ActApproveOp,
+    "act.allow_sides": ActAllowSidesOp,
     "act.withdraw": ActWithdrawOp,
     "act.confirm_sent": ActConfirmSentOp,
     "act.resend": ActResendOp,
@@ -2669,11 +2977,15 @@ OVERWRITING_OPS: frozenset[str] = frozenset(
         "action.tie",
         "action.repeat",
         "person.stance",
+        "person.facts_side",
+        "person.membership",
         "series.add",
     }
 )
 NON_OVERWRITING_OPS: frozenset[str] = frozenset(
     {
+        "person.join",
+        "person.leave",
         "note",
         "fact",
         "event.add",
@@ -2689,6 +3001,7 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "question.add",
         "question.done",
         "question.update",
+        "question.keep_open",
         "question.move",
         "question.drop",
         "question.ask_again",
@@ -2700,6 +3013,11 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "week.read",
         "week.goals",
         "area.offer",
+        "request.needs_side",
+        "request.pick_side",
+        "action.create_draft",
+        "action.decline_draft",
+        "question.allow_sides",
         "person.offer",
         "person.keep_offer",
         "stage.move",
@@ -2712,6 +3030,7 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "record.edit",
         "text.edit",
         "text.propose",
+        "text.copy",
         "text.accept",
         "text.discard",
         "text.draft",
@@ -2725,6 +3044,7 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "work.draft",
         "source.limit",
         "source.widen",
+        "watch.accept_copy",
         "view.add",
         "view.set",
         "view.remove",
@@ -2741,6 +3061,7 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "act.draft",
         "act.edit",
         "act.approve",
+        "act.allow_sides",
         "act.withdraw",
         "act.confirm_sent",
         "act.resend",
@@ -2794,7 +3115,16 @@ ACT_PUBLISHER_OPS = frozenset(
 #: The outward act's ops only the person makes: their yes, a change, a take-back and their answers about what went out.
 #: Approving has its own invariant (`act-approval`); the rest are in `PERSON_ONLY_OPS`.
 ACT_PERSON_OPS = frozenset(
-    {"act.edit", "act.withdraw", "act.confirm_sent", "act.resend", "act.undo", "standing_yes.give", "standing_yes.end"}
+    {
+        "act.edit",
+        "act.allow_sides",
+        "act.withdraw",
+        "act.confirm_sent",
+        "act.resend",
+        "act.undo",
+        "standing_yes.give",
+        "standing_yes.end",
+    }
 )
 #: The person's standing yes for reminders: given and ended only by the person's own choice (design 6.12).
 STANDING_YES_OPS = frozenset({"standing_yes.give", "standing_yes.end"})
@@ -2818,18 +3148,29 @@ KNOWLEDGE_ADD_OPS = {"lesson.add", "glossary.add", "routing.add", "style.add", "
 #: Ops only the person makes: from anyone else they are refused, never held.
 PERSON_ONLY_OPS = {
     "person.keep_offer",
+    "person.facts_side",
+    "person.join",
+    "person.membership",
+    "person.leave",
+    "request.pick_side",
+    "action.create_draft",
+    "action.decline_draft",
+    "question.allow_sides",
     "file.forget",
     "person.forget",
     "text.edit",
+    "text.copy",
     "text.accept",
     "text.discard",
     "record.edit",
     "action.reply",
     "question.update",
+    "question.keep_open",
     "question.move",
     "question.ask_again",
     "question.mark_sent",
     "source.widen",
+    "watch.accept_copy",
     "view.add",
     "view.set",
     "view.remove",
@@ -2910,13 +3251,14 @@ EVIDENCE_FIELDS = {
     "effort_minutes",
     "remind_at",
     "relation",
+    "needed_by",
 }
 
 #: Fields record.set may change, per kind.
 SETTABLE: dict[str, set[str]] = {
     "project": {"status", "phase", "target", "priority", "summary", "parent", "language", "owner"},
     "action": {"text", "due", "notes", "event", "series", "effort_minutes", "remind_at"},
-    "question": {"title", "text", "event", "series"},
+    "question": {"title", "text", "event", "series", "needed_by"},
     "fact": {"event", "series", "remind_at"},
     "person": {"role", "org", "why_they_matter", "side", "relation"},
 }

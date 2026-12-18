@@ -172,6 +172,7 @@ def env(tmp_path, agent):
     raw = yaml.safe_load(path.read_text())
     raw["providers"][ACCOUNT] = {
         "adapter": CliAgentAdapter.name,
+        "flat_rate": True,
         "label": "Writing agent",
         "models": {"default": "agent-model"},
         "allowed_data": ["open", "internal", "restricted"],

@@ -386,7 +386,8 @@ def test_once_the_account_is_out_of_quota_the_rest_are_not_run_and_never_called(
     finally:
         set_responder(None)
     assert [r.not_run for r in report.results] == [True, True, True, True]
-    assert "out of credit" in (report.results[0].error or "")
+    # The stand-in account is flat-rate (`pricing.FLAT_ADAPTERS`), so its used-up limit is its plan's allowance.
+    assert "plan's allowance is used up" in (report.results[0].error or "")
     assert all("plan was used up" in (r.error or "") for r in report.results[1:])
     assert after_first and len(calls) == after_first[0], "nothing is called after the plan is spent"
 
@@ -502,3 +503,27 @@ def test_a_day_recorded_after_the_workspaces_today_never_counts_below_zero(env):
     sec = next(s for s in sections(store, cfg, before) if s.person == editor["id"])
     assert all(q["waiting_days"] == 0 for q in sec.questions)
     assert all(a["told_days"] == 0 for a in sec.actions)
+
+
+def test_an_unexpected_error_on_one_target_is_a_failed_try_and_the_others_are_still_made(env, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from engine import backup
+
+    ws, _, _ = env
+    bad, good = tmp_path / "bad", tmp_path / "good"
+    bad.mkdir()
+    good.mkdir()
+    cfg = ws.config(env={}, flags={"storage.backups.targets": [{"path": str(bad)}, {"path": str(good)}]})
+    real = backup._write_copy
+
+    def write(ws_, base, stamp, secret, keep):
+        if base == bad:
+            raise RuntimeError("an unexpected error")
+        return real(ws_, base, stamp, secret, keep)
+
+    monkeypatch.setattr(backup, "_write_copy", write)
+    now = datetime.now(UTC)
+    status = backup.run_backup(ws, cfg, now)
+    assert status[str(bad)]["last_attempt"] == now.isoformat() and "unexpected" in status[str(bad)]["last_error"]
+    assert status[str(good)]["last_error"] is None and list(good.iterdir())

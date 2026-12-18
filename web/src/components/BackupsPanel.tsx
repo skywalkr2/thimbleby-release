@@ -202,6 +202,7 @@ export function BackupsPanel(props: { local: boolean }) {
         {view.pending && (
           <div data-restore-pending="">
             <p>{t(view.pending.kind === "put_back" ? "backups.restore.pending_put_back" : "backups.restore.pending", { when: whenOf(view.pending.made_at) })}</p>
+            {view.pending.note && <p className="hint">{view.pending.note}</p>}
             <Actions align="start">
               {status.data?.can_restart && (
                 <Button size="sm" variant="primary" disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>

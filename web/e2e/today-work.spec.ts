@@ -57,13 +57,27 @@ test.describe("Today and the work screens", () => {
 
   test("a name to place is asked on one line, and the lists to look over don't ask it again (X88)", async ({ page }) => {
     await open(page);
-    const queue = (await (await page.request.get("api/today/queue")).json()) as Array<{ kind: string; text?: string; changeset?: string; op?: number; items?: Array<{ kind: string; changeset?: string; op?: number }> }>;
+    const lines = [...(await (await page.request.get("api/today/queue")).json()), ...(await (await page.request.get("api/handled/batches")).json())];
+    const queue = lines as Array<{ kind: string; text?: string; changeset?: string; op?: number; items?: Array<{ kind: string; changeset?: string; op?: number }> }>;
     const names = queue.filter((line) => line.kind === "who_is").map((line) => (line.text ?? "").trim().toLowerCase());
     expect(new Set(names).size).toBe(names.length);
     const asked = new Set(queue.filter((line) => line.kind === "who_is").map((line) => `${line.changeset}:${line.op}`));
     for (const line of queue.filter((l) => l.kind === "intake_review" || l.kind === "review")) {
       for (const item of line.items ?? []) expect(asked.has(`${item.changeset}:${item.op}`) && item.kind === "held").toBe(false);
     }
+  });
+
+  test("an inbox review's title number is the number of rows it opens (S-1114)", async ({ page }) => {
+    const base = { group: "review", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };
+    const todo = (n: number) => ({ ...base, key: `item:CS-1:${n}`, kind: "batch_item", what: "action", text: `Send list ${n}`, request: "REQ-1", changeset: "CS-1", op: n });
+    const held = (n: number) => ({ ...base, group: "decide", key: `held:CS-1:${n}`, kind: "held", text: `Place project ${n}`, request: "REQ-1", changeset: "CS-1", op: n, waiting: "Add it, or say where this belongs?" });
+    const found = { ...base, key: "intake_review:m", kind: "intake_review", count: 2, source: "m", subject: "Inbox", outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0), todo(1), held(2), held(3), held(4)] };
+    await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [found] }));
+    await open(page);
+    await expect(page.getByText("Look over what was found in Inbox: 5 items")).toBeVisible(LOADED);
+    await page.getByRole("button", { name: "Look over" }).click();
+    await expect(page.locator("[data-batch-item]")).toHaveCount(2);
+    await expect(page.locator("ul:has([data-batch-item]) > li")).toHaveCount(5);
   });
 
   test("the Follow-ups band lists only to-dos that still wait on the person (X89)", async ({ page }) => {
@@ -92,6 +106,8 @@ test.describe("Today and the work screens", () => {
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [] }));
     // The demo's own connections need a sign-in, and an account that is not being read is a thing that needs the person: with none, nothing does.
     await page.route(/\/api\/watch(\?.*)?$/, (route) => route.fulfill({ json: [] }));
+    // The accounts Today names as not being read come from their own read, which says the same: none.
+    await page.route(/\/api\/watch\/account-health(\?.*)?$/, (route) => route.fulfill({ json: [] }));
     await open(page);
     await expect(page.locator('[data-queue-empty="setup"]')).toContainText(/Next in setup: /, LOADED);
     await expect(page.getByText(/Nothing needs you/)).toHaveCount(0);
@@ -99,6 +115,32 @@ test.describe("Today and the work screens", () => {
     await expect.poll(() => page.getByText(/Next in setup/).count(), LOADED).toBeGreaterThanOrEqual(2);
     await page.locator('[data-queue-empty="setup"]').getByRole("button", { name: "Continue setup" }).click();
     await expect(page.getByText(/^Step \d of 6$/)).toBeVisible(LOADED);
+  });
+
+  test("a built-in mailbox and a calendar link that need a sign-in are each named plainly and without a number (X91, S-1192)", async ({ page }) => {
+    await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [] }));
+    const health = (id: string, connector: string, label: string, reads: string[], account: string) => ({
+      id, label, connector, connector_label: label, reads, enabled: true, account, account_state: "expired", sides: [], last: null, read_at: null,
+    });
+    await page.route(/\/api\/watch\/account-health(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: [
+          health("src-mail", "mailbox", "Your mailbox (address and app password)", ["mail"], "first@example.com"),
+          health("src-cal", "calendar", "A calendar (its private link)", ["calendar"], "second@example.com"),
+        ],
+      }),
+    );
+    await open(page);
+    const lines = page.locator("[data-account-line]");
+    await expect(lines).toHaveCount(2, LOADED);
+    const mail = lines.filter({ hasText: "mail" }).first();
+    const calendar = lines.filter({ hasText: "calendar" }).first();
+    await expect(mail).toContainText("Your mailbox account's mail isn't being read");
+    await expect(calendar).toContainText("Your calendar link account's calendar isn't being read");
+    const text = await lines.allInnerTexts();
+    for (const line of text) {
+      expect(line).not.toMatch(/Your Your|\(address|\(its private|\(\d\)/);
+    }
   });
 
   test("on a phone every line shows its whole title with its mark after the words, and the opened review has nothing over anything (X92)", async ({ page }) => {
@@ -136,7 +178,10 @@ test.describe("Today and the work screens", () => {
       return found;
     });
     expect(faults).toEqual([]);
-    const review = page.locator('[data-queue-line="review"], [data-queue-line="intake_review"]').first();
+    // A batch that needs no decision is Handled's (design 7.7): its items are laid out under its row there.
+    await open(page, "work/handled");
+    const review = page.locator("[data-handled-batches] li[data-row]").first();
+    await expect(review).toBeVisible(LOADED);
     await review.getByRole("button", { name: "Look over", exact: true }).click();
     const overlaps = await page.evaluate(() => {
       const found: string[] = [];
@@ -221,7 +266,7 @@ test.describe("Today and the work screens", () => {
     };
     const sent: string[] = [];
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [said] }));
-    await page.route("**/api/changes", (route) => route.fulfill({ json: [{ id: "REQ-9", version: 4 }] }));
+    await page.route("**/api/changes/REQ-9", (route) => route.fulfill({ json: { id: "REQ-9", version: 4 } }));
     await page.route("**/api/requests/REQ-9/dismiss", (route) => {
       sent.push("dismiss");
       return route.fulfill({ json: { ok: "REQ-9", version: 5 } });

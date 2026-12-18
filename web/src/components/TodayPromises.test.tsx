@@ -271,7 +271,7 @@ test("No longer needed answers the choice as called off, from the menu, with Und
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/unrelease")).toBe(true));
 });
 
-test("No longer needed for something that reached people reads No longer needed, tell them, names them in the toast, and Undo takes the note and the answer back", async () => {
+test("No longer needed for something that reached people reads No longer needed, and draft a note to them, names them in the toast, and Undo takes the note and the answer back", async () => {
   const user = userEvent.setup();
   const { calls } = show([ending({ ask: "ending", quote: "mark it closed", told: ["Casey Moor"], told_on: "2026-10-10" })], {
     "POST changesets/CS-1/ops/0/ending": () => ({ changeset: "CS-1", drafts: ["CS-30"], acts: ["XACT-1"] }),
@@ -281,7 +281,7 @@ test("No longer needed for something that reached people reads No longer needed,
   const row = await rowOf("Done by Robin Sample, or no longer needed? 'Send the floor plan'");
   await menuOf(user, row);
   expect(screen.queryByRole("menuitem", { name: "No longer needed" })).toBeNull();
-  await user.click(screen.getByRole("menuitem", { name: "No longer needed, tell them" }));
+  await user.click(screen.getByRole("menuitem", { name: "No longer needed, and draft a note to them" }));
   expect(await screen.findByText("No longer needed: 'Send the floor plan'. A note to Casey Moor is waiting for your yes.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/unrelease")).map((c) => c.route)).toEqual(["POST changesets/CS-1/ops/0/unrelease"]));

@@ -27,6 +27,10 @@ def world(client, base, worker, store, cfg):
     long_ago = datetime.now(UTC) - timedelta(days=cfg.ui.today.stale_after_days + 5)
     for text in ("Tidy the style sheet", "Sort the old proofs"):
         stamp(store, "action", add_action(store, text), long_ago)
+    return client.get(f"{base}/today/queue").json() + client.get(f"{base}/handled/batches").json()
+
+
+def on_today(client, base):
     return client.get(f"{base}/today/queue").json()
 
 
@@ -83,7 +87,7 @@ def test_no_action_on_today_adds_a_line_to_today(api, name):  # noqa: F811
     client, base, worker = api
     store = client.app_store
     lines = world(client, base, worker, store, store.plugins.cfg)
-    before = len(lines)
+    before = len(on_today(client, base))
     done = acts(client, base, lines)[name]()
     assert done.status_code == 200, (name, done.status_code, done.text)
     after = client.get(f"{base}/today/queue").json()
@@ -98,9 +102,13 @@ def test_every_action_above_is_tried_on_the_world_that_has_its_line(api):  # noq
     store = client.app_store
     lines = world(client, base, worker, store, store.plugins.cfg)
     assert {"review", "decision", "who_is", "held", "stale"} <= {line["kind"] for line in lines}
+    # The batch that needs no decision is Handled's, not Today's: confirming it leaves Handled one batch shorter.
+    assert "review" not in {line["kind"] for line in on_today(client, base)}
+    today_before = len(on_today(client, base))
+    batches_before = len(client.get(f"{base}/handled/batches").json())
     assert acts(client, base, lines)["all looks good"]().status_code == 200
-    after = client.get(f"{base}/today/queue").json()
-    assert len(after) == len(lines) - 1
+    assert len(on_today(client, base)) == today_before
+    assert len(client.get(f"{base}/handled/batches").json()) == batches_before - 1
 
 
 def test_keep_it_open_with_a_note_hands_the_note_in_and_a_refused_note_changes_nothing(api):  # noqa: F811

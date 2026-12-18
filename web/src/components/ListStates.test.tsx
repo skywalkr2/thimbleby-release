@@ -65,7 +65,7 @@ const SCREENS: Entry[] = [
   { name: "To-dos", view: () => <OpenItems />, route: "GET open-items", failed: "To-dos and questions didn't load.", loaded: { actions: [todo], questions: [], stale_days: 21 }, row: "Send the proof to the printer" },
   { name: "Follow-ups", view: () => <FollowUps />, route: "GET followups", failed: "Follow-ups didn't load.", loaded: [] },
   { name: "What changed", view: () => <WhatChanged />, route: "GET changes", failed: "The list didn't load.", loaded: [] },
-  { name: "Handled for you", view: () => <Handled />, route: "GET handled", failed: "The list couldn't be loaded.", loaded: handled },
+  { name: "Handled for you", view: () => <Handled start="set_aside" />, route: "GET handled", failed: "The list couldn't be loaded.", loaded: handled },
   { name: "People", view: () => <People />, route: "GET people", failed: "The people couldn't be loaded.", loaded: [{ id: "P-1", name: "Quinn Sample", status: "active", aliases: [], how_to_reach: {}, open_items: 0, is_pm: false }], row: "Quinn Sample" },
   { name: "Projects", view: () => <Projects />, route: "GET projects", failed: "The projects couldn't be loaded.", loaded: [project("PRJ-1", "Harbor")], row: "Harbor" },
   { name: "Files", view: () => <Files />, route: "GET files", failed: "The files didn't load.", loaded: [] },

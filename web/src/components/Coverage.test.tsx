@@ -83,3 +83,19 @@ test("with no sources known, the empty Today keeps its plain sentence", async ()
   open(null, <NothingNeedsYou />);
   expect(await screen.findByText("Nothing needs you right now.")).toBeInTheDocument();
 });
+
+test("a folder with no new file is named with its date and never counted as read or as a clean nothing", async () => {
+  const quiet = source("q", { label: "Cloud drive", last: outcome("ok", LATEST), read_at: iso(LATEST), quiet_since: "2026-09-01T09:00:00Z" });
+  open([readAt("a", LATEST), quiet], <NothingNeedsYou />);
+  expect(await screen.findByText(/Cloud drive has had no new files since/)).toBeInTheDocument();
+  expect(screen.getByText(/still syncing can't be seen from here/)).toBeInTheDocument();
+  expect(screen.getByText(`Checked 1 connection, last at ${time(LATEST)}`)).toBeInTheDocument();
+  expect(screen.queryByText("Nothing needs you")).toBeNull();
+});
+
+test("a source serving an older copy is not counted as read", async () => {
+  const older = source("o", { label: "Board", last: { ...outcome("ok", LATEST)!, older_copy: true }, read_at: iso(LATEST), serving_older_copy: { made_at: "2026-10-12T09:00:00Z", newer_seen_at: iso(LATEST) } });
+  open([readAt("a", LATEST), older]);
+  expect(await screen.findByText("Board is serving an older copy, so nothing was compared")).toBeInTheDocument();
+  expect(screen.getByText(`Checked 1 connection, last at ${time(LATEST)}`)).toBeInTheDocument();
+});

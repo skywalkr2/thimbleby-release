@@ -1,0 +1,22 @@
+name: proof-pub
+version: 0.1.0
+plugin_api: '>=0.3,<0.4'
+description: A fictional add-on like a publishing pack, for the add-on proofs; it holds chapters of a made-up book.
+depends_on: []
+interfaces:
+  defines: [proof-pub/manuscript]
+  provides: ['proof-pub/manuscript@1']
+  uses: []
+subscribes: []
+provides:
+  record_types: [proof-pub/chapter]
+  ops: [proof-pub/add-chapter, proof-pub/approve-chapter, proof-pub/copy-chapter]
+  ai_task_kinds: [proof-pub/draft-chapter]
+  panels: [proof-pub/chapters]
+config_schema: proof_pub:Config
+requires:
+  network: []
+  secrets: []
+  data_levels: [open, internal, restricted]
+  tools: []
+entry: proof_pub:register

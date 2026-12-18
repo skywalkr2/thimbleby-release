@@ -174,11 +174,22 @@ describe("the Timeline", () => {
 
   test("Enter on a to-do goes to its page", async () => {
     const user = userEvent.setup();
-    await open();
-    screen.getByRole("button", { name: /^To-do: Send the quote\./ }).focus();
+    const { calls, view } = await open();
+    // The page's other reads (the calendars and the open items) answer after the Timeline is drawn and redraw the page; the key is
+    // pressed once every read has been asked for and the page's query client reports none still on the way, so each answer has
+    // been applied and no late one replaces the button under the key.
+    await waitFor(() => expect(calls.map((c) => c.route)).toEqual(expect.arrayContaining(["GET watch", "GET open-items"])));
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
+    const send = screen.getByRole("button", { name: /^To-do: Send the quote\./ });
+    // Focus draws the item's details, which can redraw the Timeline; the key is pressed once the cursor is on this to-do's own button
+    // and the redraw has settled, so it never reaches another item (an entry's Enter opens a dialog instead of a page).
+    act(() => send.focus());
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName(/^To-do: Send the quote\./));
     await user.keyboard("{Enter}");
-    // The page change lands after the key's handler; on a busy machine that is later than the key returns.
-    await waitFor(() => expect(window.location.hash).toBe("#records/action/ACT-Send%20the%20quote"));
+    // The page change lands after the key's handler; on a busy machine that is later than the key returns. When it does not come,
+    // the failure says where the cursor was and whether a dialog took the key.
+    const where = () => `the cursor was on "${document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName}", dialog open: ${document.querySelector("[role=dialog]") !== null}`;
+    await waitFor(() => expect(window.location.hash, where()).toBe("#records/action/ACT-Send%20the%20quote"));
   });
 
   test("Enter on a to-do still opens its page when the Timeline redraws between focus and the key", async () => {
@@ -228,6 +239,27 @@ describe("the Timeline", () => {
     expect(screen.getByText(/Days off on this lane: .*closed for the move/)).toBeInTheDocument();
     screen.getByRole("button", { name: /^To-do: Send the quote\./ }).focus();
     expect(await screen.findByText(/closed for the move/, { selector: "dd" })).toBeInTheDocument();
+  });
+
+  test("S-1011: a holiday a lane's side works is not drawn on that lane, is said as worked, and stays on the lane of a side that takes it off", async () => {
+    const day = addDays(TODAY, 2);
+    await open(
+      [
+        lane("PRJ-1", "Harbor", [todo("Send the quote", day)], { works_on: [day] }),
+        lane("PRJ-2", "Home", [todo("Order paper", day)]),
+      ],
+      { off_days: [{ day, kind: "holiday", reason: "Veterans Day" }] },
+    );
+    const harbor = document.querySelector("[data-lane='PRJ-1']")!;
+    const home = document.querySelector("[data-lane='PRJ-2']")!;
+    expect(harbor.querySelectorAll("[data-off='holiday']")).toHaveLength(0);
+    expect(home.querySelectorAll("[data-off='holiday']")).toHaveLength(1);
+    expect(within(harbor as HTMLElement).getByText(/Works on Veterans Day/)).toBeInTheDocument();
+    expect(within(home as HTMLElement).queryByText(/Works on/)).toBeNull();
+    // The item's details do not list the holiday on the lane that works it.
+    screen.getByRole("button", { name: /^To-do: Send the quote\./ }).focus();
+    await screen.findByRole("heading", { name: "Send the quote" });
+    expect(screen.queryByText(/Veterans Day/, { selector: "dd" })).toBeNull();
   });
 
   test("with several sides the lanes are grouped under a heading for each side", async () => {
@@ -339,7 +371,7 @@ describe("the Timeline's clashes", () => {
 
   test("the subtitle counts the clashes the range holds, with the first one's day, beside the items", async () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: [pair(addDays(TODAY, 3)), pair(addDays(TODAY, 9))] });
-    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent(`2 clashes: 4 meetings overlap · the first on ${weekday(addDays(TODAY, 3))}`);
+    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent(`2 clashes: 4 things overlap · the first on ${weekday(addDays(TODAY, 3))}`);
     expect(document.querySelector("[data-timeline-clashes]")).toHaveAttribute("title", `The first clash is on ${monthDayLong(addDays(TODAY, 3))}`);
     expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 item");
   });
@@ -348,12 +380,12 @@ describe("the Timeline's clashes", () => {
     const day = addDays(TODAY, 3);
     const chain = [pair(day), { ...pair(day), first: { snapshot: "snap-2", start: `${day}T09:15:00+00:00` }, second: { snapshot: "snap-3", start: `${day}T09:20:00+00:00` } }];
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: chain });
-    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent("1 clash: 3 meetings overlap");
+    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent("1 clash: 3 things overlap");
   });
 
   test("one clash is said in the singular, and a range with none says nothing about clashes", async () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: [pair(addDays(TODAY, 3))] });
-    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent("1 clash: 2 meetings overlap");
+    expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent("1 clash: 2 things overlap");
   });
 
   test("a range with no clashes has no clash line", async () => {

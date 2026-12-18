@@ -8,7 +8,7 @@ import { api, ApiError, type S } from "../lib/api";
 import { NO_RECORD_ACTS, useAct } from "../lib/act";
 import { useConnection } from "../lib/connection";
 import { isShortWait, waitWhen } from "../lib/olderRead";
-import { whenText as when } from "../lib/dates";
+import { day, whenText as when } from "../lib/dates";
 import { problemText } from "../lib/problem";
 import { ProblemDetails } from "./ProblemDetails";
 import { startCursor } from "../lib/cursor";
@@ -34,6 +34,7 @@ import { MissingAddon, addonOfConnector } from "./MissingAddon";
 import { RefreshedLines } from "./RefreshedLines";
 import { ItemFields } from "./SettingRow";
 import { SignIns, addonOfSignIn } from "./SignIns";
+import { useSignInGuard, type RemovalResult } from "./ConfirmRemove";
 import { ConnectionCardView } from "./ConnectionCard";
 import { connectionCards, type ConnectionCard } from "../lib/connection-cards";
 import { partStatus } from "../lib/connection-words";
@@ -77,8 +78,12 @@ export function lastReadText(source: Source, t: T, tn?: (key: string, n: number,
   switch (last.outcome) {
     case "ok":
       // Only what there is: "2 new, 1 removed", never "0 changed".
+      // A folder with no new file for a while says only that: whether it is still syncing can't be seen from here, so it is never
+      // "Nothing new".
       return last.new + last.changed + last.removed === 0
-        ? t("sources.last.nothing")
+        ? source.quiet_since
+          ? t("sources.last.quiet", { date: day(source.quiet_since) })
+          : t("sources.last.nothing")
         : [
             last.new > 0 ? t("sources.last.new", { n: last.new }) : "",
             last.changed > 0 ? t("sources.last.changed", { n: last.changed }) : "",
@@ -141,7 +146,11 @@ export function useSourceSave() {
   const afterSave = useAfterSave();
   const fingerprint = useFreshFingerprint();
   return useCallback(
-    async (run: (fingerprint: string) => Promise<S["SettingsSaved"]>, message: string): Promise<boolean> => {
+    async (
+      run: (fingerprint: string) => Promise<S["SettingsSaved"]>,
+      message: string,
+      onRefused?: () => void,
+    ): Promise<boolean> => {
       try {
         // One at a time, each on the fingerprint the one before answered with.
         await inOrder(async () => {
@@ -150,6 +159,10 @@ export function useSourceSave() {
         });
         return true;
       } catch (err) {
+        if (onRefused && err instanceof ApiError && err.status === 428) {
+          onRefused();
+          return false;
+        }
         const detail = err instanceof ApiError ? err.detail : "";
         push({ message: err instanceof ApiError && err.status === 401 ? t("error.signed_out") : t("error.failed", { detail }), tone: "warn" });
         return false;
@@ -157,6 +170,34 @@ export function useSourceSave() {
     },
     [fingerprint, afterSave, push, t],
   );
+}
+
+/** Removing a connection: at once with Undo, or, when removing it deletes its saved sign-in at once, after a
+ * question that says what will be lost (the cursor on Cancel). */
+type Removable = { id: string; label: string; removal_deletes_sign_in?: boolean | null };
+
+export function useRemoveSource(): { remove: (source: Removable) => void; dialog: ReactNode } {
+  const { t } = useWords();
+  const save = useSourceSave();
+  const guard = useSignInGuard();
+  const remove = (source: Removable) =>
+    guard.remove(
+      (yes) =>
+        new Promise<RemovalResult>((done) => {
+          void save(
+            (fingerprint) => api.removeSource(source.id, fingerprint, yes),
+            t("sources.removed_toast", { label: source.label }),
+            () => done("refused"),
+          ).then(done);
+        }),
+      {
+        title: t("sources.remove_title", { label: source.label }),
+        text: t("sources.remove_text", { label: source.label }),
+        go: t("sources.remove_go"),
+      },
+      !!source.removal_deletes_sign_in,
+    );
+  return { remove, dialog: guard.dialog };
 }
 
 /** What a page of connections is while it loads: account cards at the cards' height, and the block of accounts under them,
@@ -471,21 +512,38 @@ function SourcePart(props: {
   const status = partStatus(source, t, tn);
   const kind = props.inAccount ? partKind(source) : null;
 
+  // Set when the press found another read of this source under way: when the last run was then, so the list showing a later run
+  // (a read that failed is one too) says what that read found.
+  const [waitingOn, setWaitingOn] = useState<{ ranAt: string | null } | null>(null);
+  const { push } = useToasts();
   const readNow = async () => {
     setBusy(true);
     await act(
       async () => {
         const fresh = await api.readSource(source.id);
+        // A read under way answered nothing new, so the list is left as it is.
+        if (fresh.reading_now) return fresh;
         // Show what the read found at once, without waiting for the list to be fetched again.
         client.setQueryData<Source[]>(["watch"], (all) => all?.map((s) => (s.id === fresh.id ? fresh : s)));
         return fresh;
       },
-      (fresh) => ({ message: t("sources.read_toast", { label: fresh.label, result: problemOf(fresh, t, has) ?? lastReadText(fresh, t, tn) }) }),
+      (fresh) =>
+        fresh.reading_now
+          ? { message: t("sources.read_under_way", { label: fresh.label }) }
+          : { message: t("sources.read_toast", { label: fresh.label, result: problemOf(fresh, t, has) ?? lastReadText(fresh, t, tn) }) },
       undefined,
       NO_RECORD_ACTS.readSource,
-    );
+    ).then((fresh) => {
+      if (fresh?.reading_now) setWaitingOn({ ranAt: fresh.last?.started_at ?? null });
+    });
     setBusy(false);
   };
+  // The read that was under way ended: the list shows a later read than the one the press found, and the result is said.
+  useEffect(() => {
+    if (!waitingOn || (source.last?.started_at ?? null) === waitingOn.ranAt) return;
+    setWaitingOn(null);
+    push({ message: t("sources.read_toast", { label: source.label, result: problemOf(source, t, has) ?? lastReadText(source, t, tn) }) });
+  }, [waitingOn, source, push, t, tn, has]);
   // After a first read that only noted what was there: hand the assistant the recent past and near future now.
   const recent = () =>
     void act(
@@ -497,8 +555,8 @@ function SourcePart(props: {
       (fingerprint) => api.changeSource(source.id, { enabled, fingerprint }),
       t(enabled ? "sources.turned_on_toast" : "sources.turned_off_toast", { label: source.label }),
     );
-  const remove = () =>
-    void save((fingerprint) => api.removeSource(source.id, fingerprint), t("sources.removed_toast", { label: source.label }));
+  const removal = useRemoveSource();
+  const remove = () => removal.remove(source);
 
   const actions: MenuAction[] = [
     { id: "read", label: t("sources.read_now"), run: () => void readNow(), disabled: !source.enabled || busy || offline },
@@ -569,6 +627,7 @@ function SourcePart(props: {
       </div>
       <div className={cardStyles.menu}>
         <RowMenu label={source.label} actions={actions} buttonId={menuId} />
+        {removal.dialog}
       </div>
       {extra && (
         <div className={cardStyles.extra} data-source-row-details="">

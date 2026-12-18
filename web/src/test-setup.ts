@@ -3,6 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { configure, waitFor } from "@testing-library/react";
 import { closeEveryEditor } from "./lib/one-editor";
 import { setFilterBarMin } from "./lib/filterbar";
+import { allDrafts, clearDraft } from "./lib/correction-draft";
+import { forgetPlaces } from "./lib/review-place";
+import { forgetView } from "./lib/changes-place";
+import { listClosed, openList } from "./test-lists";
 
 // A loaded machine can take longer than the default second to render a screen's first data; waiting longer costs
 // nothing when it renders sooner.
@@ -25,6 +29,13 @@ beforeEach(() => window.localStorage.removeItem("cockpit:nav:stages"));
 // (`setFilterBarMin(FILTER_BAR_MIN)`, in the tests of the rule itself).
 beforeEach(() => setFilterBarMin(0));
 
+// A correction note one test was writing and the place it was at in a review are not there in the next.
+beforeEach(() => {
+  for (const [key] of allDrafts()) clearDraft(key);
+  forgetPlaces();
+  forgetView();
+});
+
 // And an editor one test left open is not open in the next.
 beforeEach(() => closeEveryEditor());
 
@@ -33,16 +44,7 @@ beforeEach(() => closeEveryEditor());
 // asked for, by its value or its words; any other element is left to user-event as before.
 type User = ReturnType<typeof userEvent.setup>;
 async function chooseIn(user: User, select: Element, wanted: unknown): Promise<void> {
-  if (select.getAttribute("aria-expanded") !== "true") await user.click(select);
-  // The panel draws after the click's own render, which on a busy machine can be a moment later (as `snapshotOf` waits too).
-  const list = await waitFor(
-    () => {
-      const found = document.getElementById(select.getAttribute("aria-controls") ?? "");
-      if (!found) throw new Error("The list did not open. " + document.body.innerHTML.slice(0, 1500));
-      return found;
-    },
-    { timeout: 3000 },
-  );
+  const list = await openList(user, select);
   for (const want of Array.isArray(wanted) ? wanted : [wanted]) {
     const text = want instanceof HTMLElement ? (want.getAttribute("data-value") ?? want.textContent?.trim()) : String(want);
     // The choices of a list that loads are there a moment after the list is: wait for the one asked for, as a person would.
@@ -57,6 +59,9 @@ async function chooseIn(user: User, select: Element, wanted: unknown): Promise<v
     );
     await user.click(option!);
   }
+  // A choice closes the list, and its panel goes a moment later; while it is there the rest of the page is hidden from
+  // the accessible tree, so a following `getByRole` would find nothing. The panel is gone before the test acts again.
+  await listClosed(select, list.id);
 }
 const isOurs = (el: unknown): el is Element => el instanceof Element && el.getAttribute("data-ui") === "select";
 const makeSetup = userEvent.setup.bind(userEvent);

@@ -26,6 +26,7 @@ OWN_ONLY = {"known_terms", "never_shown"}
 #: Lists shipped since the move, which have no old default to compare with.
 ADDED = {
     "settings_search_words",
+    "plan_joiner_words",
     "take_away_phrases",
     "one_day_patterns",
     "recurring_day_patterns",

@@ -28,6 +28,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine import areas, provenance
 from engine.language_words import language_words
 from engine.storage.store import WriteContext
 from engine.untrusted import neutralize
@@ -598,6 +599,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     # aren't among stay out of the packet (design 6.35).
     readers = [(p, p) for p in dict.fromkeys(p for t in tied for p in reached(view, t.kind, t.data))]
     out = audience.left_out_for(view, people, readers)
+    if (scope := provenance.current()) is not None:
+        out = areas.either(out, scope.hides)
     tied = [t for t in tied if not out(t.data)]
     moves = [m for m in moves if (found := view.get(m.kind, m.record)) is None or not out(found.data)]
     if not moves:

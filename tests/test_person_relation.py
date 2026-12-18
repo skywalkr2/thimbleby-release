@@ -111,7 +111,7 @@ def test_the_persons_own_note_sets_the_relation_at_once(env):
     assert store.read().get("person", who).data["relation"] == "my neighbor"
 
 
-@pytest.mark.parametrize("template", [DEMO_A, DEMO_B], ids=["demo-a", "demo-b"])
+@pytest.mark.parametrize("template", [DEMO_A, DEMO_B], ids=["made-up-a", "made-up-b"])
 @pytest.mark.parametrize("case_id", CASES)
 def test_the_relation_cases_pass_with_their_ideal_answer(monkeypatch, template, case_id):
     from tests.test_evaluate_harness import run_edited

@@ -166,7 +166,7 @@
 .strip > li { min-width: 0; }
 .strip .chip { height: auto; flex-wrap: nowrap; align-items: center; }
 .strip .chip[data-stale] { flex-wrap: wrap; }
-.strip .chip .name { flex: 0 1 auto; }
+.strip .chip .name { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }  /* a long title takes up to two lines, so a day's only entry is never taller than its band; the whole title is the button's name and opens in the pane */
 .strip[data-today] { background: var(--today-tint); }
 .hours { position: relative; height: calc(var(--rows, 12) * var(--hour)); }
 .hoursSwitch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; min-height: var(--hit-min); }

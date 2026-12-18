@@ -1,5 +1,7 @@
 import "@testing-library/jest-dom/vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
 import { renderApp } from "../test-utils";
 import { RecordsTable } from "./RecordsTable";
 
@@ -90,4 +92,32 @@ test("a table of names alone has no picker, no band, and a head that stays for a
   expect(container.querySelector("[class*='tools']")).toBeNull();
   expect(container.querySelector("thead")!.className).toMatch(/headHidden/);
   expect(screen.getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
+});
+
+test("a plain click on the name follows its link and does not select the row, and Preview selects it", async () => {
+  const user = userEvent.setup();
+  const chosen = vi.fn();
+  renderApp(
+    <RecordsTable<Row>
+      label="Things"
+      name={{ header: "Name", title: (r) => r.name, cell: (r) => <a href={`#thing/${r.id}`}>{r.name}</a> }}
+      columns={[{ id: "status", header: "Status", cell: (r) => r.status }]}
+      groups={[{ id: "all", title: "All", rows }]}
+      rowKey={(r) => r.id}
+      onSelect={(r) => chosen(r.id)}
+    />,
+  );
+  const link = screen.getByRole("link", { name: "Harbor" });
+  // The click is the browser's: it is not cancelled (so the link is followed, in this tab or a new one) and no row is chosen.
+  expect(fireEvent.click(link)).toBe(true);
+  expect(chosen).not.toHaveBeenCalled();
+  // Preview is a labeled button on every row, reachable from the keyboard, and it chooses that row alone.
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(chosen).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Preview Lantern" }));
+  expect(chosen).toHaveBeenCalledWith("2");
+  screen.getByRole("button", { name: "Preview Harbor" }).focus();
+  await user.keyboard("{Enter}");
+  expect(chosen).toHaveBeenLastCalledWith("1");
 });

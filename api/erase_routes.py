@@ -9,8 +9,10 @@ from collections.abc import Callable
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from api.schemas import EraseDone, EraseFailedView, EraseIn, EraseItemView, ErasePlanView
+from api.scoped import read_scoped
 from engine import erase
 from engine.config import Config
+from engine.route_words import said
 from engine.storage import Store
 from engine.worker import Worker
 from engine.workspace import Workspace
@@ -25,11 +27,11 @@ def _view(item: erase.Item) -> EraseItemView:
 def build_erase_router(
     ws: Workspace, cfg: Config, store: Store, worker: Worker, on_erased: Callable[[], None] | None = None
 ) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def local_only() -> None:
         if cfg.server.mode != "local":
-            raise HTTPException(status_code=403, detail="A workspace is deleted on the computer it runs on.")
+            raise HTTPException(status_code=403, detail=said("routes.a_workspace_is_deleted_on_the_computer"))
 
     @r.get("/erase")
     def erase_plan() -> ErasePlanView:

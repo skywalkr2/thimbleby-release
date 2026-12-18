@@ -130,7 +130,7 @@ def test_a_workspace_made_with_no_template_has_a_personal_project_and_no_busines
     finally:
         store.close()
     # The wording sheet carries the same default the engine writes, and the workspace's own wording wins.
-    sheet = json.loads((DEMO_B.parents[1] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
+    sheet = json.loads((DEMO_B.parents[2] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
     assert sheet[sides.PERSONAL_NAME_KEY] == sides.word(None, sides.PERSONAL_NAME_KEY)
     named = ws.config(env={"COCKPIT__UI__WORDING": json.dumps({sides.PERSONAL_NAME_KEY: BUSINESS_NAME})})
     assert sides.word(named, sides.PERSONAL_NAME_KEY) == BUSINESS_NAME
@@ -591,7 +591,7 @@ def test_a_week_of_mail_for_a_person_with_a_business_is_filed_by_people_and_asks
     assert asked.subject is None
     only = [q for q in filing.questions(store.read(), cfg, NOW) if q.kept_under is None]
     assert [q.name for q in only] == [fixture_records(DEMO_B, "project")[0]["name"]]
-    sheet = json.loads((DEMO_B.parents[1] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
+    sheet = json.loads((DEMO_B.parents[2] / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8"))
     assert "{business}" in sheet["queue.sides.one"] and "{business}" in sheet["queue.sides.other"]
     assert "{n}" in sheet["queue.sides.other"]  # the line reads "These 5 items might be <business>'s. Move them there?"
 
@@ -650,7 +650,16 @@ def seed_both_sides(client, store, cfg):
 def test_each_line_and_follow_up_row_says_which_side_it_is_on_and_a_business_is_reported(anytime):
     client, ws, store = anytime
     personal_id = ws.config(env={}).workspace.project.personal
-    empty = {"business": False, "name": None, "personal": personal_id, "sides": [], "unassigned": False, "chosen": None}
+    empty = {
+        "business": False,
+        "name": None,
+        "personal": personal_id,
+        "personal_name": "Personal",
+        "personal_hours": "any",
+        "sides": [],
+        "unassigned": False,
+        "chosen": None,
+    }
     assert client.get("/api/setup/business").json() == empty
     ids, other = seed_both_sides(client, store, ws.config(env={}))
     business = ids["business"]["home"]
@@ -661,11 +670,14 @@ def test_each_line_and_follow_up_row_says_which_side_it_is_on_and_a_business_is_
         "business": True,
         "name": BUSINESS_NAME,
         "personal": personal_id,
+        "personal_name": "Personal",
+        "personal_hours": "any",
         "sides": [
             {
                 "project": business,
                 "kind": "business",
                 "name": BUSINESS_NAME,
+                "hours": "working",
                 "summary": None,
                 "organization": next(
                     o["id"] for o in client.get("/api/organizations").json() if o["name"] == BUSINESS_NAME
@@ -694,7 +706,16 @@ def test_with_no_business_nothing_is_on_the_business_side_and_the_route_says_so(
     with store.transaction() as tx:
         home = tx.create("question", {"to": me, "title": "Which one?", "projects": [personal_id]}, _PM).id
         loose = tx.create("question", {"to": me, "title": "Which other?"}, _PM).id
-    empty = {"business": False, "name": None, "personal": personal_id, "sides": [], "unassigned": False, "chosen": None}
+    empty = {
+        "business": False,
+        "name": None,
+        "personal": personal_id,
+        "personal_name": "Personal",
+        "personal_hours": "any",
+        "sides": [],
+        "unassigned": False,
+        "chosen": None,
+    }
     assert client.get("/api/setup/business").json() == empty
     lines = {line["key"]: line["side"] for line in client.get("/api/today/queue").json()}
     assert lines[f"question:{home}"] == personal_id and lines[f"question:{loose}"] is None
@@ -715,3 +736,66 @@ def test_a_line_about_records_on_both_sides_is_on_neither_and_one_side_gives_it_
     )
     assert of(actions=[]) is None and of(actions=["ACT-999"]) is None
     assert sides.side_of_line(view, cfg, SimpleNamespace(project=BUSINESS_ID, actions=[mine])) == BUSINESS_ID
+
+
+def test_adding_a_side_later_leaves_a_source_on_personal_and_its_records_where_they_were(tmp_path):
+    """S-0901: a source added while the person is alone serves Personal; a business added afterwards moves nothing."""
+    import yaml
+
+    from engine.config import load_config
+    from engine.watch import refresh
+
+    ws = init_workspace(tmp_path / "fresh", git=False, you="Pat Example")
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "first.md").write_text("First note\n")
+    personal = ws.config(env={}).workspace.project.personal
+    (ws.config_dir / "watch.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "sources": [
+                    {
+                        "id": "notes",
+                        "connector": "folder",
+                        "label": "Notes",
+                        "first_run": "baseline",
+                        "sides": [personal],
+                        "settings": {"path": str(folder)},
+                    }
+                ],
+            }
+        )
+    )
+    cfg = load_config(ws.config_dir, env={})
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        refresh(ws, store, cfg, "notes", NOW)
+        (folder / "second.md").write_text("Second note\n")
+        refresh(ws, store, cfg, "notes", NOW.replace(hour=15))
+        before = {r.id: r.data.get("project") for r in store.read().list("request") if r.data.get("source")}
+        assert before, "the second note was handed in"
+        made = sides.set_business(ws, store, cfg, BUSINESS_NAME, env={})
+        fresh = load_config(ws.config_dir, env={})
+        (source,) = fresh.watch.sources
+        assert source.sides == [personal]
+        assert [s.project for s in sides.side_list(store.read(), fresh)] == [made.project]
+        assert {r.id: r.data.get("project") for r in store.read().list("request") if r.data.get("source")} == before
+        assert sides.source_unassigned(store.read(), fresh, source) is False
+    finally:
+        store.close()
+
+
+def test_the_shipped_words_are_read_once_and_a_caller_that_changes_them_changes_nothing(monkeypatch):
+    """Every follow-up row asks for several words; reading and parsing the shipped sheet for each made the list screens'
+    reads several times slower (the browser gate's screens did not settle in time)."""
+    sides._shipped_words.cache_clear()
+    reads: list[int] = []
+    real = sides.load_yaml
+    monkeypatch.setattr(sides, "load_yaml", lambda text: reads.append(1) or real(text))
+    key = next(iter(sides.words_sheet()))
+    for _ in range(5):
+        assert sides.word(None, key) == str(sides.words_sheet()[key])
+    assert len(reads) == 1
+    sides.words_sheet()[key] = "changed by a caller"
+    assert sides.words_sheet()[key] != "changed by a caller"

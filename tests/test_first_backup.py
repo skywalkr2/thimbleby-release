@@ -40,6 +40,9 @@ def test_choosing_a_backup_folder_makes_the_first_backup(tmp_path):
     folder.mkdir()
     second.mkdir()
     assert c.get(f"{api}/status").json()["backup"]["configured"] is False
+    # A key is set first (with none, choosing makes one: tests/test_backup_key_at_setup.py).
+    fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
+    assert c.post(f"{api}/backup-key", json={"make": True, "fingerprint": fingerprint}).status_code == 200
     assert _choose(c, api, folder).status_code == 200
     # The backup is made without any further request, and the app no longer asks for one.
     [thread] = started

@@ -172,10 +172,14 @@ def test_a_meeting_prep_note_marks_an_outside_guest_and_not_the_persons_own(env,
 
 
 def test_the_weeks_message_marks_an_outside_person_it_is_for(env, names):
+    from tests.test_many_sides import add_side
+
     _, cfg, store = env
+    job = add_side(env, "Day Job")  # the week's message goes only to whom the person reports to on a job side
     with store.transaction() as tx:
-        tx.update("person", names["person"], {"stance": "report_to"}, _TEST, read_version=1)
-        tx.update("person", names["confirmed"], {"stance": "report_to"}, _TEST, read_version=1)
+        for who in (names["person"], names["confirmed"]):
+            reports = {"sides": [job], "memberships": [{"side": job, "stance": "report_to"}]}
+            tx.update("person", who, reports, _TEST, read_version=tx.get("person", who).version)
     shown = week_plan.facts(store, cfg, NOW)
     assert marked(TRAP_PERSON).search(shown) and OWN_PERSON in shown
     assert not marked(OWN_PERSON).search(shown)

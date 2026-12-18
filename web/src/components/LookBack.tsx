@@ -7,6 +7,7 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
 import { useEstimate, useMoney } from "../lib/money";
+import { useFlatPlan } from "../lib/flat-plan";
 import { skippedWords } from "../lib/skipped";
 import { stopWords } from "../lib/olderRead";
 import { useWords } from "../lib/wording";
@@ -22,6 +23,7 @@ export function LookBack(props: { source: Source; onClose: () => void }) {
   const act = useAct();
   const estimate = useEstimate();
   const money = useMoney();
+  const flat = useFlatPlan();
   const { source } = props;
   const base = useId();
   const field = useRef<HTMLButtonElement>(null);
@@ -35,7 +37,7 @@ export function LookBack(props: { source: Source; onClose: () => void }) {
     enabled: days > 0,
   });
   const found = preview.data;
-  const cost = found ? costWords(found, estimate, t, money) : "";
+  const cost = found ? costWords(found, estimate, t, money, undefined, flat) : "";
   const confirm = async () => {
     setBusy(true);
     const done = await act(
@@ -94,17 +96,21 @@ export function atMost(
 }
 
 /** What the items would cost, in words: the estimate and, when it is more, the most it could be ("About $1.40 in all, at
- * most $5.20."), the plan's allowance, or both. `money` writes the ceiling; without it only the estimate shows. */
+ * most $5.20."). Work with no price is told by the kind of account that would do it: on a flat plan (`flat`) it uses the plan's
+ * allowance; otherwise the price isn't known, which is never worded as free, zero or covered, and a total with an unknown part is the
+ * known part and that some work has no known price. The daily limit (`dayStop`) is the app's own limit on what it starts, never one
+ * on a bill. `money` writes the ceiling; without it only the estimate shows. */
 export function costWords(
   found: Pick<S["LookBackView"], "estimate_usd" | "unpriced"> & { estimate_max_usd?: number | null; capped?: boolean },
   estimate: (usd: number | null | undefined) => string | null,
   t: T,
   money?: (usd: number) => string,
   dayStop?: number,
+  flat = false,
 ): string {
   const amount = estimate(found.estimate_usd);
-  if (amount === null) return t("coverage.look_back.cost.unpriced");
-  const kind = found.unpriced > 0 ? "mixed" : "priced";
+  if (amount === null) return t(flat ? "coverage.look_back.cost.unpriced" : "coverage.look_back.cost.unknown");
+  const kind = found.unpriced > 0 ? (flat ? "mixed" : "partly") : "priced";
   const most = atMost(found, money);
   if (most !== null && money && dayStop && dayStop > 0 && found.estimate_max_usd != null && found.estimate_max_usd > dayStop) {
     return t(`coverage.look_back.cost.${kind}_max_day`, { cost: amount, most, stop: money(dayStop) });

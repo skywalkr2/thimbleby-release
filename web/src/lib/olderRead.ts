@@ -1,6 +1,6 @@
 // What a read of older mail says when the service slowed it down or failed partway: what was kept and when the rest
 // continues, in the person's own time and plain words (never the service's text).
-import { clockTime, shortWaitMinutes } from "./dates";
+import { clockTime, shortWaitMinutes, wallWhen } from "./dates";
 
 type Say = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -45,6 +45,108 @@ export function stopWords(stop: Stop, t: Say): string {
     return t(key, { when: waitWhen(stop.continues_at, t) });
   }
   return t(["auth", "no_access"].includes(stop.stopped) ? `read.stopped.${stop.stopped}` : "read.stopped.other");
+}
+
+/** Why reading is held, as the snapshot states it: a hold's reason, or for a wait on the service the kind of stop. */
+const SERVICE_STOPS = ["throttled", "outage", "offline", "check_throttled", "check_offline"];
+
+/** The one sentence for a hold, said the same by the account card, Today's notice, setup and the header: why, and when
+ * it carries on when that is known. `carry_on` without its kind of stop (an older answer) says it waits for the service. */
+export function holdWords(why: string, until: string | null | undefined, t: Say): string {
+  if (why === "gave_up") return t("read.stopped.gave_up");
+  const when = until ? waitWhen(until, t) : "";
+  if (SERVICE_STOPS.includes(why)) return when ? t(`read.hold.${why}`, { when }) : t(`read.hold.${why}.untimed`);
+  const known = ["choice", "go", "limit", "pause", "retry", "restart", "blocked", "carry_on"].includes(why) ? why : "blocked";
+  return [t(`read.hold.${known}`), when ? t("read.hold.until", { when }) : ""].filter(Boolean).join(" ");
+}
+
+/** The waits the app resumes by itself: a wait on the service, a retry, and a read that carries on by itself. These say "It tries
+ * again by itself" and never offer an action. */
+const AUTOMATIC_HOLDS = [...SERVICE_STOPS, "retry", "carry_on"];
+
+/** What the person can do about a hold. */
+export type HoldActionKind = "go" | "limit" | "pause" | "restart" | "blocked";
+
+/** The one action a hold offers, or null when nothing is asked of the person: a wait the app resumes by itself, and a read that
+ * gave up (Today's own line for it carries the read on). A reason nobody knows says it needs a look, as `holdWords` does. */
+export function holdActionKind(why: string | null | undefined): HoldActionKind | null {
+  if (!why || why === "gave_up" || why === "choice" || AUTOMATIC_HOLDS.includes(why)) return null;
+  return (["go", "limit", "pause", "restart"].includes(why) ? why : "blocked") as HoldActionKind;
+}
+
+/** One source's reading, as the account card, the Mail step and the snapshot give it. */
+export type SourceReading = {
+  phase: string;
+  why?: string | null;
+  until?: string | null;
+  item?: string | null;
+  taken?: number;
+  about?: number | null;
+  window?: string;
+};
+
+/** The words for one source's phase: the one place a phase becomes a sentence. `besideHeld` is whether another source of
+ * the same account is held, so a source waiting its turn says it follows. Empty when there is nothing to say (complete,
+ * or authorized and not read yet, which the first-read lines say). */
+export function phaseWords(label: string, r: SourceReading, t: Say, tn: (key: string, n: number, vars?: Record<string, string | number>) => string, besideHeld = false): string {
+  const taken = r.taken ?? 0;
+  switch (r.phase) {
+    case "held": {
+      const head = taken > 0 ? tn("coverage.look_back.done", taken, { source: label }) : "";
+      return [head, holdWords(r.why ?? "blocked", r.until, t)].filter(Boolean).join(" ");
+    }
+    case "queued":
+      return besideHeld ? t("read.queued.beside", { source: label }) : t("read.stopped.queued");
+    case "discovering":
+    case "reading":
+      if (r.about && taken) return t("read.stopped.of", { taken, about: r.about });
+      return t("read.stopped.reading");
+    case "partial":
+      return t("read.partial", { source: label });
+    default:
+      return "";
+  }
+}
+
+/** Every source's reading in one, as the snapshot gives it to the header and setup. */
+export type Standing = {
+  phase: string;
+  held?: { source: string; label: string; why: string; until?: string | null; item?: string | null }[];
+  queued?: string[];
+  partial?: string[];
+  last_read_at?: string | null;
+};
+
+/** One line of the standing reading, with, for a hold that needs the person, the sources it holds (each with its label and the
+ * request that blocks it) so the line can offer the one action for each. */
+export type StandingEntry = { words: string; why?: string; sources: { id: string; label: string; item?: string | null }[] };
+
+/** The lines the header and setup say about all the reading, with what holds each: each hold with why and until when (said once
+ * each, the sources it holds gathered under it), what waits its turn beside it, what is partly read, and the last successful
+ * check. Empty while nothing is held or partial. */
+export function standingEntries(s: Standing | null | undefined, t: Say, join: (names: string[]) => string): StandingEntry[] {
+  const held = s?.held ?? [];
+  const queued = s?.queued ?? [];
+  const partial = s?.partial ?? [];
+  if (!s || (held.length === 0 && partial.length === 0)) return [];
+  const entries: StandingEntry[] = [];
+  for (const h of held) {
+    const words = holdWords(h.why, h.until, t);
+    const source = { id: h.source, label: h.label, item: h.item };
+    const same = entries.find((e) => e.words === words);
+    if (same) same.sources.push(source);
+    else entries.push({ words, why: h.why, sources: [source] });
+  }
+  const plain = (words: string): StandingEntry => ({ words, sources: [] });
+  if (held.length > 0 && queued.length > 0) entries.push(plain(t("read.standing.queued", { list: join(queued) })));
+  if (partial.length > 0) entries.push(plain(t("read.standing.partial", { list: join(partial) })));
+  if (s.last_read_at) entries.push(plain(t("read.standing.last", { time: wallWhen(s.last_read_at) })));
+  return onceEach(entries, (e) => e.words);
+}
+
+/** The lines alone, for a place that has no room for an action. */
+export function standingLines(s: Standing | null | undefined, t: Say, join: (names: string[]) => string): string[] {
+  return standingEntries(s, t, join).map((e) => e.words);
 }
 
 /** The parts of a source that say whether it was read once and what its latest try was. */

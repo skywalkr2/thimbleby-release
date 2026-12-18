@@ -292,3 +292,85 @@ def test_the_notes_prompt_says_every_to_do_gets_a_date_and_one_question_asks_for
     assert '"person.away"' in said
     stable = packets.build(ws, store, cfg, handed.request, TODAY).task.stable
     assert "person.away" in stable  # the op reference offers it
+
+
+# ---- an absence with no return date (S-1058) -------------------------------------------------------------------------
+
+MONDAY, WEDNESDAY, FRIDAY = date(2026, 12, 7), date(2026, 12, 9), date(2026, 12, 11)
+
+
+def open_away(person: str, quote: str) -> dict:
+    return {
+        "op": "person.away",
+        "person": person,
+        "start": MONDAY.isoformat(),
+        "open": True,
+        "evidence": {"quote": quote},
+    }
+
+
+def test_someone_out_with_no_return_date_is_away_until_one_comes_and_asked_nothing_meanwhile(env):
+    """S-1058: "out from Monday, back date unknown" counts from Monday on, not for one day: on Wednesday the person is
+    still away, so nothing falls due for them (the chase asks `back_on`), and the words say there is no return date."""
+    ws, cfg, store = env
+    who = member(teams()[0])
+    said = f"{who['full_name']} is out from Monday, back date unknown."
+    answer(open_away(who["id"], said))
+    (outcome,), cs_id = run(env, pasted=f"From: someone\n\n{said}")
+    assert outcome["status"] == "applied"
+    view = store.read()
+    assert view.get("person", who["id"]).data["away"] == [
+        {"start": MONDAY.isoformat(), "end": None, "label": None, "open": True}
+    ]
+    assert days_off.back_on(view, cfg, who["id"], WEDNESDAY) is not None, "still away on Wednesday: nothing is asked"
+    words = days_off.off_on(view, cfg, who["id"], WEDNESDAY, who["full_name"])
+    assert words is not None and "since 12/7, no return date given" in words
+    undo_changeset(store, cs_id)
+    assert store.read().get("person", who["id"]).data["away"] == []
+
+
+def test_a_one_day_absence_still_ends_the_same_day(env):
+    ws, cfg, store = env
+    who = member(teams()[0])
+    said = f"{who['full_name']} is out on Monday."
+    answer({"op": "person.away", "person": who["id"], "start": MONDAY.isoformat(), "evidence": {"quote": said}})
+    run(env, pasted=f"From: someone\n\n{said}")
+    view = store.read()
+    assert days_off.back_on(view, cfg, who["id"], MONDAY) is not None
+    assert days_off.back_on(view, cfg, who["id"], WEDNESDAY) is None, "a period with no last day is one day"
+
+
+def test_a_return_date_that_comes_later_ends_the_open_period_and_undo_brings_it_back(env):
+    ws, cfg, store = env
+    who = member(teams()[0])
+    said = f"{who['full_name']} is out from Monday, back date unknown."
+    answer({**open_away(who["id"], said), "label": "leave"})
+    run(env, pasted=f"From: someone\n\n{said}")
+    back = f"{who['full_name']} is back on Friday."
+    answer(
+        {
+            "op": "person.away",
+            "person": who["id"],
+            "start": MONDAY.isoformat(),
+            "end": "2026-12-10",
+            "evidence": {"quote": back},
+        }
+    )
+    (outcome,), cs_id = run(env, pasted=f"From: someone\n\n{back}")
+    assert outcome["status"] == "applied"
+    view = store.read()
+    assert view.get("person", who["id"]).data["away"] == [
+        {"start": MONDAY.isoformat(), "end": "2026-12-10", "label": "leave"}
+    ], "the return date replaces the open period and keeps its label"
+    assert days_off.back_on(view, cfg, who["id"], FRIDAY) is None, "available again from Friday"
+    words = days_off.off_on(view, cfg, who["id"], WEDNESDAY, who["full_name"])
+    assert words is not None and "no return date" not in words
+    undo_changeset(store, cs_id)
+    assert store.read().get("person", who["id"]).data["away"][0].get("open") is True
+
+
+def test_away_with_no_return_date_and_a_last_day_is_refused():
+    from engine.ops import PersonAwayOp
+
+    with pytest.raises(ValueError):
+        PersonAwayOp(person="p", start=MONDAY, end=FRIDAY, open=True, evidence={"quote": "x"})

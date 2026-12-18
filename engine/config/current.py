@@ -2,12 +2,15 @@
 
 Reading them parses every settings file and finds the installed add-ons, which is most of what a screen's answer
 costs on a slow computer, and one answer asks several times. A read is kept while the files' contents, the
-environment variables that override a setting and the workspace's own add-on manifests are as they were, and for a
-short time at most, so an add-on installed meanwhile is found. A settings problem is never kept."""
+environment variables that override a setting and the workspace's own add-on manifests are as they were. Every
+`KEEP_SECONDS` the installed add-ons are looked at again, so one installed meanwhile is found; the files are parsed
+again only if the add-ons are not the same. A settings problem is never kept."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import threading
 import time
 from collections.abc import Mapping
@@ -20,7 +23,10 @@ from engine.legacy_names import ENV_PREFIX, OLD_ENV_PREFIX
 KEEP_SECONDS = 5.0
 
 _lock = threading.Lock()
-_kept: dict[str, tuple[str, float, Config]] = {}
+_kept: dict[str, tuple[str, float, Config, tuple[str, ...]]] = {}
+#: One lock per folder, held while its settings are read, so reads that arrive together after a read has expired wait
+#: for the one that is building them and share it, instead of each reading every file again at once.
+_building: dict[str, threading.Lock] = {}
 
 
 def _signature(config_dir: Path, env: Mapping[str, str]) -> str:
@@ -42,16 +48,47 @@ def _signature(config_dir: Path, env: Mapping[str, str]) -> str:
     return digest.hexdigest()
 
 
+def _installed() -> tuple[str, ...]:
+    """The installed add-ons as they are named and versioned now (what the check of declared plugins reads)."""
+    from engine.legacy_names import addon_entry_points
+
+    return tuple(
+        sorted(
+            f"{ep.name}={ep.value}@{getattr(getattr(ep, 'dist', None), 'version', '')}"
+            for ep in addon_entry_points(log_old=False)
+        )
+    )
+
+
 def load_config_now(config_dir: Path, *, env: Mapping[str, str]) -> Config:
-    """The effective settings, as `load_config` builds them, without building them again for an unchanged folder."""
+    """The effective settings, as `load_config` builds them, without building them again for an unchanged folder.
+    Callers that find nothing kept at the same moment build them once between them."""
     key = str(config_dir)
-    signature = _signature(config_dir, env)
-    now = time.monotonic()
     with _lock:
-        held = _kept.get(key)
-        if held and held[0] == signature and now - held[1] < KEEP_SECONDS:
-            return held[2]
-    cfg = load_config(config_dir, env=dict(env))
-    with _lock:
-        _kept[key] = (signature, now, cfg)
-    return cfg
+        building = _building.setdefault(key, threading.Lock())
+    with building:
+        signature = _signature(config_dir, env)
+        now = time.monotonic()
+        with _lock:
+            held = _kept.get(key)
+        if held and held[0] == signature:
+            if now - held[1] < KEEP_SECONDS:
+                return held[2]
+            installed = _installed()
+            if installed == held[3]:  # the files and the add-ons are as they were: the same settings, looked at again
+                with _lock:
+                    _kept[key] = (signature, time.monotonic(), held[2], installed)
+                return held[2]
+        installed = _installed()
+        cfg = load_config(config_dir, env=dict(env))
+        with _lock:
+            _kept[key] = (signature, time.monotonic(), cfg, installed)
+        return cfg
+
+
+def warm(config_dir: Path) -> None:
+    """Read the settings once as a start finishes, so the first screen a person opens is not the one that pays for it. A
+    settings problem is left for the first read to report."""
+    # Whatever is wrong with them is reported by the read that needs them.
+    with contextlib.suppress(Exception):
+        load_config_now(config_dir, env=os.environ)

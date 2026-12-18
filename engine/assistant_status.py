@@ -7,9 +7,11 @@ found no network says nothing about the assistant and is left out of every count
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from engine.ai.account_state import NOT_THE_WORK as _NOT_THE_WORK
+from engine.ai.pricing import is_flat
 from engine.ai.task import NO_WORK_KINDS
 from engine.config import Config
 from engine.storage import Store
@@ -30,12 +32,16 @@ WORK_WORDS = {
     "action-work": "drafting",
     "monday-message": "drafting",
     "meeting-prep": "drafting",
+    "side-draft": "drafting",
+    "offer-draft": "drafting",
     "ask": "answering",
     "learn-correction": "learning",
     "follow-on": "updating",
     "guess-fit": "updating",
 }
 OTHER_WORK = "working"
+#: Reading a source's older mail (its first window, a reach or a look further back), never called new mail.
+OLDER_WORK = "older"
 
 
 @dataclass(frozen=True)
@@ -55,6 +61,7 @@ class Chain:
 class Paused:
     account: str
     until: datetime
+    subscription: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,13 @@ class AssistantState:
     #: that same work run; none while nothing runs.
     working_on: str | None = None
     working_count: int = 0
+    #: Older mail (history) and mail that arrived from now on, apart, from the acquisition snapshot.
+    older_waiting: int = 0
+    older_held: int = 0
+    new_waiting: int = 0
+    #: Where the reading of the person's sources stands (`acquisition.Standing` as a dict), told from the same snapshot
+    #: as Today, setup and the account card: a hold is not a request, so it is not in the counts above.
+    reading: dict | None = None
 
 
 def _at(text: str) -> datetime:
@@ -86,7 +100,15 @@ def _reached(run: dict) -> bool:
 
 
 #: Runs that only check or measure an account. They are not the assistant failing at its work.
-_NOT_THE_WORK = frozenset({"account_check", "measurement"})
+
+
+def _failing(store: Store, cfg: Config, account: str, now: datetime) -> bool:
+    """Whether the account's readiness says its work is failing (`engine.ai.account_state`)."""
+    from engine.ai.account_state import FAILING, account_states
+    from engine.workspace import Workspace
+
+    found = account_states(Workspace(store.path.parent), store, cfg, now).get(account)
+    return found is not None and found.readiness.state == FAILING
 
 
 def _taking_work(cfg: Config) -> set[str]:
@@ -126,7 +148,9 @@ def assistant_state(
 
     # A run written as a UTC time can fall on the day before the person's local date, so the lookup starts a day early.
     today: dict[str, list[int]] = {}
-    for stored in view.since("run", "started_at", (day_start.astimezone(UTC) - timedelta(days=1)).date().isoformat()):
+    for stored in view.shared_since(
+        "run", "started_at", (day_start.astimezone(UTC) - timedelta(days=1)).date().isoformat()
+    ):
         run = stored.data
         if not _reached(run) or _at(run["started_at"]) < day_start:
             continue
@@ -146,31 +170,50 @@ def assistant_state(
 
     # Waiting for the assistant: queued, not set aside, and not held for the person's go (that wait is theirs).
     queued = [
-        r.data
-        for r in view.find("request", {"state": "queued"})
-        if not r.data.get("dismissed") and not r.data.get("set_aside") and r.data.get("approval") != "required"
+        created
+        for _id, dismissed, set_aside, approval, created in view.project(
+            "request", ("dismissed", "set_aside", "approval", "created_at"), {"state": "queued"}
+        )
+        if not dismissed and not set_aside and approval != "required"
     ]
-    oldest = min((_at(str(r["created_at"])) for r in queued), default=None)
+    oldest = min((_at(str(created)) for created in queued), default=None)
 
     running = sorted(
-        (r.data for r in view.find("request", {"state": "running"}) if not r.data.get("dismissed")),
+        (
+            {"created_at": created, "intake": intake, "task": task}
+            for _id, dismissed, created, intake, task in view.project(
+                "request", ("dismissed", "created_at", "intake", "task"), {"state": "running"}
+            )
+            if not dismissed
+        ),
         key=lambda d: str(d.get("created_at") or ""),
     )
-    working_on = WORK_WORDS.get(running[0]["task"], OTHER_WORK) if running else None
-    working_count = sum(WORK_WORDS.get(d["task"], OTHER_WORK) == working_on for d in running)
+    from engine import acquisition
+
+    found = acquisition.snapshot(store, cfg, now)
+
+    def word(d: dict) -> str:
+        # Work read from a source's older mail is told apart from mail that arrived from now on.
+        return OLDER_WORK if d.get("intake") else WORK_WORDS.get(d["task"], OTHER_WORK)
+
+    working_on = word(running[0]) if running else None
+    working_count = sum(word(d) == working_on for d in running)
 
     paused = sorted(Pauses(pauses_path(store), lambda: now).active().items(), key=lambda x: (x[1], x[0]))
     return AssistantState(
         last_run_at=_at(newest["started_at"]).astimezone(here) if newest else None,
-        # A run that ended because its account is paused is not a failure: the pause says why it waits.
+        # The account that took the latest work is failing by the accounts' one readiness (its own runs under its
+        # present settings), the value the Settings row shows. A paused account isn't failing: the pause says why.
         last_run_failed=bool(
-            status_run and status_run["outcome"] == "error" and status_run["provider"] not in dict(paused)
+            status_run
+            and status_run["provider"] not in dict(paused)
+            and _failing(store, cfg, status_run["provider"], now)
         ),
         runs_today=runs_today,
         queued=len(queued),
         oldest_queued_since=oldest.astimezone(here) if oldest else None,
         chains=chains(cfg),
-        paused=[Paused(account, until.astimezone(here)) for account, until in paused],
+        paused=[Paused(account, until.astimezone(here), is_flat(cfg, account)) for account, until in paused],
         loop_restarted_at=(
             loop_restarted_at.astimezone(here)
             if loop_restarted_at and now - loop_restarted_at <= RESTARTED_WINDOW
@@ -179,4 +222,8 @@ def assistant_state(
         loop_stuck_since=loop_stuck_since.astimezone(here) if loop_stuck_since else None,
         working_on=working_on,
         working_count=working_count,
+        older_waiting=found.first_window.waiting + found.history.counts.waiting,
+        older_held=found.first_window.held + found.history.counts.held,
+        new_waiting=found.new_mail.waiting,
+        reading=asdict(found.standing),
     )

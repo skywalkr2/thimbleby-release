@@ -141,7 +141,8 @@ def test_todays_line_stays_while_only_the_local_copy_exists_and_leaves_with_a_fo
     cfg.storage.backups.targets = [BackupTarget(path=str(tmp_path / "drive"))]
     (tmp_path / "drive").mkdir()
     backup.run_backup(ws, cfg, TODAY_NOW)
-    assert [x for x in lines(env) if x.kind == "backup"] == []
+    # The nudge to pick a folder is gone; the one ask to lock the copies in it is what is left (S-1120).
+    assert [x.state for x in lines(env) if x.kind == "backup"] == ["unlocked"]
 
 
 def test_the_nudge_can_be_put_off_and_a_failed_copy_still_shows(env):  # noqa: F811
@@ -273,7 +274,7 @@ def test_only_the_folder_missing_is_one_state_with_one_set_of_words_and_no_full_
     assert "Account" not in (kept.last_error or "") and "Account" not in kept.message
     from engine.today_queue import queue
 
-    (line,) = [x for x in queue(ws, store, cfg, at) if x.kind == "backup"]
+    (line,) = [x for x in queue(ws, store, cfg, at) if x.kind == "backup" and x.state != "unlocked"]
     assert (line.state, line.subject, line.group) == ("folder_missing", "cloud folder", "risk")
     assert line.since == kept.newest_at and line.age_hours == 2.0
 
@@ -312,11 +313,11 @@ def test_not_now_on_the_folder_nudge_answers_with_the_day_it_comes_back(tmp_path
     assert abs(days - cfg.storage.backups.nudge_again_days) < 0.1
 
 
-def test_one_demo_has_the_weeks_goals_and_no_backup_folder_so_all_good_and_the_nudge_show(tmp_path):
-    """S-0801: one demo is seeded with the week's goals and an unset backup."""
-    from engine.shipped import demo
+def test_one_test_workspace_has_the_weeks_goals_and_no_backup_folder_so_all_good_and_the_nudge_show(tmp_path):
+    """S-0801: one test workspace is seeded with the week's goals and an unset backup."""
+    from engine.shipped import made_up_workspace
 
-    ws = init_workspace(tmp_path / "demo", template=demo("demo-a"), history=True)
+    ws = init_workspace(tmp_path / "demo", template=made_up_workspace("made-up-a"), history=True)
     cfg = ws.config()
     assert cfg.storage.backups.targets == []
     store = Store(ws.db_path, cfg=cfg)

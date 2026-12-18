@@ -13,7 +13,7 @@ function renderApp(ui: Parameters<typeof render>[0], overrides: Parameters<typeo
   shown.client.setQueryData(["runtime-config"], rcFixture({ rail_rows: rows }));
   return shown;
 }
-import { BriefCard } from "./BriefCard";
+import { BriefCard, hasBrief } from "./BriefCard";
 
 // The brief (design 6.32): the form that is due, as a card at the top of Today. Each section in order with its heading, a
 // line worded from its kind, a line that waits for the person's yes titled as Today's own line is and opening it, an empty
@@ -23,7 +23,7 @@ type Brief = S["BriefView"];
 type Line = S["BriefLineView"];
 type Queue = S["QueueLineView"];
 
-const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, on_today_line: false, ...over });
+const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, on_today_line: false, statement: "confirmed", ...over });
 const queued = (over: Partial<Queue> & Pick<Queue, "key" | "kind" | "group">): Queue => ({ count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {}, ...over });
 
 // The morning form is named by the hour, so the tests run at nine in the morning unless one says otherwise.
@@ -43,6 +43,7 @@ const MORNING: Brief = {
   quiet: false,
   afternoon_from_hour: 12,
   on_today: 0,
+  revision: "r1",
   sections: [
     { key: "changed", more: 0, lines: [line({ key: "since:1", kind: "moved", text: "Send the draft", person_name: SENDER, change: "said", day: "2026-10-22" }), line({ key: "invitation:EVT-1:moved", kind: "invitation", change: "moved", text: "Print call", person_name: SENDER, day: "2026-10-23", at: "10:00", from_day: "2026-10-20", from_at: "14:00", link: { kind: "event", id: "EVT-1" } })] },
     {
@@ -58,7 +59,7 @@ const MORNING: Brief = {
   ],
 };
 const NUDGE = queued({ key: "nudge:PER-2", group: "send", kind: "nudge", person: "PER-2", person_name: "Dev Example" });
-const QUIET: Brief = { form: "morning", day: "2026-10-20", forms: ["morning"], quiet: true, afternoon_from_hour: 12, on_today: 0, sections: [] };
+const QUIET: Brief = { form: "morning", day: "2026-10-20", forms: ["morning"], quiet: true, afternoon_from_hour: 12, on_today: 0, revision: "r1", sections: [] };
 const EVENING: Brief = {
   form: "evening",
   day: "2026-10-20",
@@ -66,6 +67,7 @@ const EVENING: Brief = {
   quiet: false,
   afternoon_from_hour: 12,
   on_today: 0,
+  revision: "r1",
   sections: [
     { key: "done", more: 0, lines: [line({ key: "done:ACT-1", kind: "done", text: "the proposal", you: true }), line({ key: "done:ACT-2", kind: "done", text: "two illustrations", person_name: "Dev Example", person: "PER-2" })] },
     { key: "moved", more: 0, lines: [line({ key: "moved:ACT-3", kind: "moved_ahead", text: "Edit the website", day: "2026-10-21" })] },
@@ -73,7 +75,7 @@ const EVENING: Brief = {
     { key: "waiting", more: 0, lines: [line({ key: "waiting:ACT-5", kind: "waiting", text: "the measurements", person_name: "Dev Example", day: "2026-10-22" })] },
   ],
 };
-const GOALS_PROPOSED: S["BriefGoalsView"] = { first: "2026-10-19", last: "2026-10-23", confirmed: false, goals: [], proposed: ["Ship the proof", "Close the print order", "Plan the launch"], proposed_sides: [], fewest: 3, most: 5, offer: "offered", can_offer: false };
+const GOALS_PROPOSED: S["BriefGoalsView"] = { first: "2026-10-19", last: "2026-10-23", confirmed: false, goals: [], proposed: ["Ship the proof", "Close the print order", "Plan the launch"], proposed_sides: [], fewest: 3, most: 5, offer: "offered", can_offer: false, editable: true };
 const WEEK: S["WeekAheadView"] = {
   first: "2026-10-19",
   last: "2026-10-25",
@@ -86,6 +88,7 @@ const WEEK: S["WeekAheadView"] = {
 };
 const MONDAY: Brief = {
   form: "monday",
+  revision: "r1",
   day: "2026-10-19",
   forms: ["monday", "morning"],
   quiet: false,
@@ -160,7 +163,9 @@ test("changed facts keep their evidence", async () => {
       },
     ],
   });
-  expect(await screen.findByText(/The studio renewal letter says Friday is the last day to cancel.*Friday 30 October is the last day to cancel/)).toBeInTheDocument();
+  // The day's sentence says it once at the top of the card; the line in the changed section says it as a line.
+  await waitFor(() => expect(sectionsOf()).toHaveLength(1));
+  expect(await within(sectionsOf()[0]).findByText(/The studio renewal letter says Friday is the last day to cancel.*Friday 30 October is the last day to cancel/)).toBeInTheDocument();
 });
 
 test("a requested action names who asked and opens the linked calendar entry", async () => {
@@ -627,7 +632,7 @@ test("where an account can act, Send sits beside Copy, drafts the message as an 
     { ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text } },
     { "GET acts/send-options": () => SEND_OPTIONS, "POST acts": () => actFixture({ id: "XACT-7" }) },
   )).calls;
-  const send = await screen.findByRole("button", { name: "Send message" });
+  const send = await screen.findByRole("button", { name: "Review before sending" });
   expect(send).toHaveAttribute("data-variant", "tonal");
   expect(screen.getByRole("button", { name: "Copy message" })).not.toHaveAttribute("data-variant", "tonal");
   await user.click(send);
@@ -650,7 +655,7 @@ test("where no account can act, Copy stays the one button and there is no Send",
   );
   const copy = await screen.findByRole("button", { name: "Copy message" });
   expect(copy).toHaveAttribute("data-variant", "tonal");
-  expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review before sending" })).toBeNull();
   expect(screen.getByText("A draft for you to read, change and send yourself. Nothing is sent from here.")).toBeInTheDocument();
 });
 
@@ -873,4 +878,92 @@ test("a day off that is near is one line: tomorrow and a later day together, or 
   });
   expect(await screen.findByRole("heading", { name: "Tomorrow" })).toBeInTheDocument();
   expect(screen.getByText("Tomorrow is a holiday: Thanksgiving")).toBeInTheDocument();
+});
+
+test("a draft says how many of the week's goals it left out because nothing places them on a side", async () => {
+  await show({ ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text: "Hello.", left_out_goals: 2 } });
+  expect(await screen.findByText(/2 of your goals this week are left out because nothing says which side they are on/)).toBeInTheDocument();
+  cleanup();
+  await show({ ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text: "Hello.", left_out_goals: 1 } });
+  expect(await screen.findByText(/1 of your goals this week is left out/)).toBeInTheDocument();
+  cleanup();
+  await show({ ...MONDAY, message: { state: "draft", to: [{ person: "PER-9", name: "Lena Example" }], text: "Hello." } });
+  await screen.findByText("Draft, not yet reviewed");
+  expect(screen.queryByText(/left out because/)).toBeNull();
+});
+
+// ---- the day in one sentence, and the way into the briefing (S-0932) -----------------------------------------------------
+
+const READY: S["BriefCoverageView"] = {
+  state: "ready",
+  sources: [{ source: "SRC-1", label: "Mail", status: "current", last_checked_at: "2026-10-20T08:42:00-04:00", unprocessed: 0, tied_older: 0 }],
+  gaps: [],
+  checked_by: "2026-10-20T08:42:00-04:00",
+  unprocessed: 0,
+  new_unprocessed: 0,
+};
+const BEHIND: S["BriefCoverageView"] = {
+  state: "preparing",
+  sources: [
+    READY.sources![0],
+    { source: "SRC-2", label: "Studio calendar", status: "waiting", last_checked_at: "2026-10-19T16:40:00-04:00", why: "check_offline", unprocessed: 0, tied_older: 0 },
+  ],
+  gaps: ["SRC-2"],
+  checked_by: "2026-10-19T16:40:00-04:00",
+  unprocessed: 0,
+  new_unprocessed: 0,
+};
+const MOVED = line({ key: "invitation:EVT-9:moved", kind: "invitation", change: "moved", text: "Proof review", day: "2026-10-22", at: "15:00", from_day: "2026-10-21", from_at: "10:00" });
+const CLASH = line({ key: "consequence:EVT-9:EVT-4:clash_made", kind: "consequence", statement: "consequence", change: "clash_made", text: "Proof review", other: "Dentist", at: "15:00", day: "2026-10-22", link: { kind: "event", id: "EVT-4" } });
+const PREPARE = line({ key: "prepare:EVT-5:2026-10-20", kind: "prepare", statement: "consequence", text: "Planning call", at: "10:00", day: "2026-10-20", count: 2, link: { kind: "event", id: "EVT-5" } });
+
+test("the card says the day in one sentence: the first changed line with the consequence that follows from it", async () => {
+  await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "changed", more: 0, lines: [{ ...MOVED, related: [CLASH] }] }] });
+  const sentence = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-brief-sentence]");
+    if (!found) throw new Error("no sentence");
+    return found;
+  });
+  expect(sentence).toHaveTextContent(/Possible consequence: Proof review now overlaps Dentist at/);
+  expect(sentence).not.toHaveTextContent("Limited coverage");
+});
+
+test("a day with nothing changed names the next meeting to prepare for", async () => {
+  await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "prepare", more: 0, lines: [{ ...PREPARE, related: [] }] }] });
+  expect(await screen.findByText(/Next to prepare: Planning call at .*2 open commitments/)).toBeInTheDocument();
+  // The section has its own heading, not another section's.
+  expect(headings()).toEqual(["Coming up"]);
+});
+
+test("while a source is behind the card is drawn, says the gap and is never quiet, with no lines of its own to show", async () => {
+  await show({ ...QUIET, quiet: false, coverage: BEHIND });
+  expect(await screen.findByText("Limited coverage: still waiting on Studio calendar.")).toBeInTheDocument();
+  expect(screen.queryByText(/Nothing needs you/)).toBeNull();
+  expect(screen.queryByText(/No decisions need you/)).toBeNull();
+});
+
+test("a verified quiet morning says so on what it rests on, and is drawn; a day with nothing relevant and nothing to say is not", async () => {
+  await show({ ...QUIET, coverage: READY });
+  expect(await screen.findByText(/^No decisions need you right now\. Based on Mail, checked by/)).toBeInTheDocument();
+  const none: S["BriefCoverageView"] = { state: "none", sources: [], gaps: [], unprocessed: 0, new_unprocessed: 0 };
+  expect(hasBrief({ ...QUIET, coverage: READY }, "ws")).toBe(true);
+  expect(hasBrief({ ...QUIET, quiet: false, coverage: BEHIND }, "ws")).toBe(true);
+  expect(hasBrief({ ...QUIET, coverage: none }, "ws")).toBe(false);
+  expect(hasBrief(QUIET, "ws")).toBe(false);
+});
+
+test("Read the briefing opens the briefing page", async () => {
+  const user = userEvent.setup();
+  const onOpenView = vi.fn();
+  fakeApi({ "GET brief": () => ({ ...QUIET, quiet: false, coverage: BEHIND }), "GET today/queue": () => [] });
+  renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={onOpenView} />, {}, {}, 50);
+  const card = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-brief]");
+    if (!found) throw new Error("no card");
+    return found;
+  });
+  const toggle = card.querySelector<HTMLButtonElement>("h2 button[aria-controls]");
+  if (toggle?.getAttribute("aria-expanded") === "false") await user.click(toggle);
+  await user.click(await screen.findByRole("button", { name: "Read the briefing" }));
+  expect(onOpenView).toHaveBeenCalledWith("briefing");
 });

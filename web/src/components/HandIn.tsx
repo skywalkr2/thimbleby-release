@@ -9,6 +9,7 @@ import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { placeOptions } from "./PlaceOptions";
 import { useSideFilter, useSides } from "../lib/sides";
+import { SubmitDisclosure, useDisclosureGate } from "../ui/SubmitDisclosure";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
@@ -17,6 +18,11 @@ import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
+import type { PasteIt } from "../lib/paste-it";
+import { speakerOf, type PastedThing } from "../lib/paste";
+import { useStagedFiles, type StagedRow } from "../lib/staged-files";
+import { StagedFileList } from "../ui/StagedFileList";
+import { PointedParts } from "./PointedParts";
 
 const OwnContext = createContext<{ ids: Set<string>; add: (id: string) => void }>({
   ids: new Set(),
@@ -39,28 +45,32 @@ export function useAddOwnRequest(): (id: string) => void {
   return useContext(OwnContext).add;
 }
 
-/** A voice note: a sound file, kept and turned into text by an account that takes speech once it runs. */
-const SOUND_FILE = /^audio\/|\.(m4a|mp3|wav|ogg|oga|opus|webm|flac|aac)$/i;
-const IMAGE_FILE = /^image\/|\.(png|jpe?g|gif|webp)$/i;
-
 type Whose = "others" | "mine";
 /** How sensitive the person says it is: the usual sends nothing, so the workspace's own rules decide. */
 type Sensitivity = "" | "internal" | "restricted";
-type FileRow = { id: number; name: string; status: "read" | "kept" | "refused" | "voice" | "picture"; reason?: string };
+/** What became of a file that was handed in. */
+type HandedStatus = "read" | "kept" | "voice" | "picture";
+type FileRow = StagedRow<HandedStatus>;
 
-export function HandIn(props: { onClose: () => void }) {
+export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; paste?: PastedThing | null }) {
   const { t } = useWords();
   const act = useAct();
   const own = useContext(OwnContext);
-  const [text, setText] = useState("");
+  // A paste taken from the page arrives as a source: shown as it is, never editable here, apart from the person's own line.
+  const pastedWords = props.paste?.text ?? "";
+  const [text, setText] = useState(pastedWords);
   const [whose, setWhose] = useState<Whose>("others");
   const [todo, setTodo] = useState("");
   const [sensitivity, setSensitivity] = useState<Sensitivity>("");
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState(props.preset?.project ?? "");
+  // Parts the note pointed at that couldn't be read: told after the hand-in, each with Paste it. `explain` says which part the
+  // paste is for, when the person came here from one.
+  const [receipt, setReceipt] = useState<S["PointedView"] | null>(null);
+  const [explain, setExplain] = useState<string | null>(props.preset ? props.preset.words : null);
   const { justMe } = useSides();
   // With several sides the place starts on the side the screen is narrowed to, once that is known, until the person picks one.
   const filter = useSideFilter();
-  const placed = useRef(false);
+  const placed = useRef(!!props.preset?.project);
   const pickProject = (next: string) => {
     placed.current = true;
     setProject(next);
@@ -72,100 +82,70 @@ export function HandIn(props: { onClose: () => void }) {
   }, [filter.ready, filter.offered, filter.choice]);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const [busy, setBusy] = useState(false);
-  const [fileBusy, setFileBusy] = useState(false);
-  const [fileRows, setFileRows] = useState<FileRow[]>([]);
+  const { rows: fileRows, stage, setRow, remove: removeFile } = useStagedFiles<HandedStatus>();
+  const todoBox = useRef<HTMLInputElement>(null);
   const waitsForStart = useWaitsForStart();
   const toast = useHandedToast();
   const first = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const nextFileRow = useRef(0);
-  useEffect(() => first.current?.focus(), []);
+  // The cursor goes to the first field the person can type in: their own line when the source is already filled.
+  useEffect(() => (pastedWords ? todoBox.current : first.current)?.focus(), [pastedWords]);
 
-  const addFileRow = (row: Omit<FileRow, "id">) => {
-    const id = ++nextFileRow.current;
-    setFileRows((previous) => [...previous, { id, ...row }]);
-  };
+  useEffect(() => {
+    if (props.paste?.files.length) stage(props.paste.files);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const processFiles = async (files: File[]) => {
-    const sounds = files.filter((f) => SOUND_FILE.test(f.type) || SOUND_FILE.test(f.name));
-    const pictures = files.filter((f) => IMAGE_FILE.test(f.type) || IMAGE_FILE.test(f.name));
-    const documents = files.filter((f) => !sounds.includes(f) && !pictures.includes(f));
-    setFileBusy(true);
-    for (const picture of pictures) {
-      let refusal: ApiError | undefined;
-      const handed = await act(async () => {
+  // Posts one staged file with the call for its kind, and returns the row's outcome. A refusal names the file; the others still go.
+  const postFile = async (row: FileRow): Promise<Partial<FileRow>> => {
+    let refusal: ApiError | undefined;
+    const keep = async <T,>(call: () => Promise<T>, toast?: () => { message: string }) =>
+      act(async () => {
         try {
-          return await api.handInImage(picture, {
-            note: whose === "others" ? todo : undefined,
-            project: project || undefined,
-            data_level: sensitivity || undefined,
-          });
+          return await call();
         } catch (error) {
           if (error instanceof ApiError) refusal = error;
           throw error;
         }
-      });
+      }, toast);
+    const options = { note: whose === "others" ? todo : undefined, project: project || undefined, data_level: sensitivity || undefined };
+    if (row.kind === "picture") {
+      const handed = await keep(() => api.handInImage(row.file, options));
       if (handed) {
         if (handed.request) own.add(handed.request);
-        addFileRow({
-          name: picture.name,
-          status: handed.status === "queued" ? "picture" : "kept",
-          reason: handed.reason ?? undefined,
-        });
-      } else if (refusal) {
-        addFileRow({ name: picture.name, status: "refused", reason: refusal.detail });
+        return { status: handed.status === "queued" ? "picture" : "kept", reason: handed.reason ?? undefined };
       }
-    }
-    for (const file of documents) {
-      let refusal: ApiError | undefined;
-      const result = await act(async () => {
-        try {
-          return await api.handInFile(file, {
-            note: whose === "others" ? todo : undefined,
-            project: project || undefined,
-            data_level: sensitivity || undefined,
-          });
-        } catch (error) {
-          if (error instanceof ApiError) refusal = error;
-          throw error;
-        }
-      });
+    } else if (row.kind === "document") {
+      const result = await keep(() => api.handInFile(row.file, options));
       if (result) {
         if (result.request) own.add(result.request);
-        addFileRow({
-          name: result.name,
-          status: result.status,
-          reason: result.reason ?? undefined,
-        });
-      } else if (refusal) {
-        addFileRow({ name: file.name, status: "refused", reason: refusal.detail });
+        if (result.pointed?.unread.length) setReceipt(result.pointed);
+        return { name: result.name, status: result.status, reason: result.reason ?? undefined };
       }
-    }
-    for (const sound of sounds) {
-      let refusal: ApiError | undefined;
-      const handed = await act(
-        async () => {
-          try {
-            return await api.handInAudio(sound, project || undefined);
-          } catch (error) {
-            if (error instanceof ApiError) refusal = error;
-            throw error;
-          }
-        },
-        () => ({ message: t("toast.voice_handed_in", { name: sound.name }) }),
+    } else {
+      const handed = await keep(
+        () => api.handInAudio(row.file, project || undefined),
+        () => ({ message: t("toast.voice_handed_in", { name: row.name }) }),
       );
       if (handed) {
         own.add(handed.request);
-        addFileRow({ name: sound.name, status: "voice" });
-      } else if (refusal) {
-        addFileRow({ name: sound.name, status: "refused", reason: refusal.detail });
+        return { status: "voice" };
       }
     }
-    setFileBusy(false);
+    return { status: "refused", reason: refusal?.detail };
   };
 
+  const staged = fileRows.filter((row) => row.status === "staged");
+  const gate = useDisclosureGate();
   const submit = async () => {
+    if (gate.blocked) return;
     setBusy(true);
+    // Staged files go first, each with its own call; a refused one is named and the others still go.
+    for (const row of staged) setRow(row.id, { ...(await postFile(row)), sent: true });
+    if (!text.trim()) {
+      setBusy(false);
+      return;
+    }
     // Someone else's words are always material (pasted); only the PM's own words are ever sent as the note.
     const words = whose === "mine" ? { note: text, pasted: "" } : { note: todo, pasted: text };
     const body: S["HandIn"] = { ...words };
@@ -178,13 +158,30 @@ export function HandIn(props: { onClose: () => void }) {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("toast.handed_in"), t("toast.handed_in_waiting")),
+      (made) => toast(waits, t("toast.handed_in"), t("toast.handed_in_waiting"), t("toast.handed_in_see"), made.request),
     );
     setBusy(false);
     if (handed) {
       own.add(handed.request);
-      props.onClose();
+      if (handed.pointed?.unread.length) {
+        // The hand-in went; the parts it couldn't read are named here, with Paste it, before the drawer closes.
+        setReceipt({ ...handed.pointed, project: handed.pointed.project ?? (project || null) });
+        setText("");
+        setTodo("");
+        setExplain(null);
+      } else if (staged.length) {
+        // Files were posted too: their outcomes stay on screen until the person chooses Done.
+        setText("");
+        setTodo("");
+      } else props.onClose();
     }
+  };
+
+  const pasteIt = (words: string) => {
+    if (receipt?.project) pickProject(receipt.project);
+    setExplain(words);
+    setReceipt(null);
+    first.current?.focus();
   };
 
   // A paste that carries words as well as a picture remains an ordinary paste of text.
@@ -193,31 +190,32 @@ export function HandIn(props: { onClose: () => void }) {
     const files = Array.from(data?.files ?? []);
     if (files.length === 0 || data.getData("text")) return;
     event.preventDefault();
-    void processFiles(files);
+    stage(files);
   };
 
-  const onDrop = async (event: React.DragEvent<HTMLTextAreaElement>) => {
+  const onDrop = (event: React.DragEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.dataTransfer.files);
     if (!files.length) return;
     event.preventDefault();
-    await processFiles(files);
+    stage(files);
   };
 
   // A file handed in is done as it is: with nothing typed, the way out says Done, and the Hand in beside it says why it waits.
-  const finished = fileRows.some((row) => row.status !== "refused") && !text.trim();
+  const finished = staged.length === 0 && fileRows.some((row) => row.sent) && !text.trim();
+  const speaker = whose === "others" ? speakerOf(text) : null;
   return (
     <Drawer
       open
       wide
       title={t("handin.title")}
       onClose={props.onClose}
-      dirty={text.trim() !== "" || todo.trim() !== ""}
+      dirty={text.trim() !== "" || todo.trim() !== "" || staged.length > 0}
       footer={
         <>
           <Button variant="quiet" onClick={props.onClose}>
-            {t(finished ? "handin.done" : "action.cancel")}
+            {t(finished || receipt ? "handin.done" : "action.cancel")}
           </Button>
-          <Button variant="primary" type="submit" form="handin-form" disabled={busy || !text.trim()} reason={text.trim() ? undefined : t(finished ? "handin.reason_files" : "handin.reason")}>
+          <Button variant="primary" type="submit" form="handin-form" disabled={busy || gate.blocked || (!text.trim() && staged.length === 0)} reason={text.trim() || staged.length ? gate.reason : t(finished ? "handin.reason_files" : "handin.reason")}>
             {t("handin.go")}
           </Button>
         </>
@@ -230,23 +228,49 @@ export function HandIn(props: { onClose: () => void }) {
           void submit();
         }}
       >
+        {receipt && (
+          <div role="status" data-handin-receipt="">
+            <p>{t("pointed.handed")}</p>
+            <PointedParts pointed={receipt} onPaste={pasteIt} />
+          </div>
+        )}
+        {explain && <p className="hint" data-paste-explain="">{t("pointed.explain", { words: explain })}</p>}
         <FormField id="handin-box" label={t("handin.box")}>
           <textarea
             id="handin-box"
             className="drop big"
             ref={first}
             value={text}
+            readOnly={!!pastedWords}
             onChange={(e) => {
               setText(e.target.value);
             }}
             onPaste={onPaste}
             onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => void onDrop(e)}
+            onDrop={onDrop}
             placeholder={t("handin.box_placeholder")}
           />
         </FormField>
+        {whose === "others" && text.trim() !== "" && (
+          <p className="hint" data-handin-source="">
+            {speaker ? `${t("handin.source.speaker", { speaker })} ` : ""}
+            {t("handin.source.line")}
+          </p>
+        )}
+        {whose === "others" && (
+          <FormField id="handin-todo" label={t("handin.todo")}>
+            <input
+              id="handin-todo"
+              ref={todoBox}
+              type="text"
+              value={todo}
+              onChange={(e) => setTodo(e.target.value)}
+              placeholder={t("handin.todo_placeholder")}
+            />
+          </FormField>
+        )}
         <div className="file-pick">
-          <Button type="button" icon="upload" disabled={fileBusy} onClick={() => fileInput.current?.click()}>
+          <Button type="button" icon="upload" disabled={busy} onClick={() => fileInput.current?.click()}>
             {t("handin.file.choose")}
           </Button>
         </div>
@@ -259,33 +283,27 @@ export function HandIn(props: { onClose: () => void }) {
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
             event.target.value = "";
-            void processFiles(files);
+            stage(files);
           }}
         />
-        {fileRows.length > 0 && (
-          <ul aria-label={t("handin.file.list")}>
-            {fileRows.map((row) => (
-              <li key={row.id}>
-                <span>{row.name}</span>
-                {" · "}
-                <span>
-                  {row.status === "read"
-                    ? t("handin.file.read")
-                    : row.status === "kept"
-                      ? t("handin.file.kept")
-                      : row.status === "voice"
-                        ? t("handin.file.voice")
-                        : row.status === "picture"
-                          ? t("handin.picture.queued")
-                        : t("handin.file.refused", { reason: row.reason ?? "" })}
-                </span>
-                {row.reason && <span>{row.reason}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <StagedFileList
+          rows={fileRows}
+          label={t("handin.file.list")}
+          waits={t("handin.file.staged")}
+          onRemove={removeFile}
+          result={(row) =>
+            row.status === "read"
+              ? t("handin.file.read")
+              : row.status === "kept"
+                ? t("handin.file.kept")
+                : row.status === "voice"
+                  ? t("handin.file.voice")
+                  : t("handin.picture.queued")
+          }
+        />
         <details className="more-options" data-handin-options="">
           <summary>{t("handin.options")}</summary>
+        {!pastedWords && (
         <FormBlock className="choice">
             <span aria-hidden="true">{t("handin.whose")}</span>
             <SegmentedControl
@@ -299,17 +317,7 @@ export function HandIn(props: { onClose: () => void }) {
             />
             <p className="hint">{t(whose === "mine" ? "handin.whose_hint.mine" : "handin.whose_hint.others")}</p>
           </FormBlock>
-          {whose === "others" && (
-            <FormField id="handin-todo" label={t("handin.todo")}>
-              <input
-                id="handin-todo"
-                type="text"
-                value={todo}
-                onChange={(e) => setTodo(e.target.value)}
-                placeholder={t("handin.todo_placeholder")}
-              />
-            </FormField>
-          )}
+        )}
           <FormField id="handin-sensitivity" label={t("handin.sensitivity")}>
             <Select
               id="handin-sensitivity"
@@ -342,6 +350,7 @@ export function HandIn(props: { onClose: () => void }) {
           </FormField>
           )}
         </details>
+        <SubmitDisclosure kind="hand_in" project={project || null} level={sensitivity || null} named={staged.length} {...gate.bind} />
       </form>
     </Drawer>
   );

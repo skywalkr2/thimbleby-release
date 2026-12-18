@@ -16,7 +16,7 @@ const account = (name: string, extra: Partial<A> = {}): A => ({
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -168,4 +168,84 @@ describe("an account is never named by where it lives (X93)", () => {
     expect(nameFromAddress(`${"https" + "://"}api.example.com/v1`, "Fallback")).toBe("api.example.com");
     expect(nameFromAddress("not an address", "Fallback")).toBe("Fallback");
   });
+});
+
+test("the server's readiness keeps an old success, a later failure and changed settings apart (S-0875)", () => {
+  const r = (
+    state: S["AccountReadinessView"]["state"],
+    more: Partial<S["AccountReadinessView"]> = {},
+  ) =>
+    ({
+      account: "a",
+      state,
+      checked: false,
+      check_outdated: false,
+      recent: false,
+      network: false,
+      ...more,
+    }) as S["AccountReadinessView"];
+  const kind = (a: A) => stateOf(a, undefined, BOTH);
+  const answered = "2026-10-16T10:00:00Z";
+  // A success long ago is history, never "Ready".
+  expect(
+    kind(account("a", { answered_at: answered, readiness: r("unconfirmed") }))
+      .kind,
+  ).toBe("unconfirmed");
+  expect(
+    kind(
+      account("a", {
+        answered_at: answered,
+        readiness: r("ready", { recent: true }),
+      }),
+    ).kind,
+  ).toBe("ready");
+  // A valid check without recent work shows the check, not an answer time.
+  expect(
+    kind(
+      account("a", {
+        answered_at: answered,
+        checked_for: BOTH,
+        readiness: r("ready", { checked: true }),
+      }),
+    ).kind,
+  ).toBe("checked");
+  // A later failure on one kind of work names only that kind.
+  expect(
+    kind(
+      account("a", {
+        answered_at: answered,
+        readiness: r("failing", { failing_for: ["deep"] }),
+      }),
+    ),
+  ).toEqual({ kind: "failing", tiers: ["deep"] });
+  expect(
+    kind(
+      account("a", {
+        answered_at: answered,
+        checked_for: BOTH,
+        readiness: r("checked_since_failure"),
+      }),
+    ).kind,
+  ).toBe("checked_since_failure");
+  expect(
+    kind(account("a", { answered_at: answered, readiness: r("needs_check") }))
+      .kind,
+  ).toBe("needs_check");
+  // A pause and a failed check still outrank readiness.
+  expect(
+    kind(
+      account("a", {
+        paused_until: answered,
+        readiness: r("ready", { recent: true }),
+      }),
+    ).kind,
+  ).toBe("paused");
+  expect(
+    kind(
+      account("a", {
+        check_failed_for: ["deep"],
+        readiness: r("ready", { recent: true }),
+      }),
+    ).kind,
+  ).toBe("failed");
 });

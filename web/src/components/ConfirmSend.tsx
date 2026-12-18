@@ -2,7 +2,7 @@
 // the person's word. The content it sends is the one on the screen behind it.
 import { useId } from "react";
 import { Heading } from "react-aria-components";
-import { actTitle, recipientNames, type Act } from "../lib/acts";
+import { actTitle, actWordsKind, recipientNames, type Act } from "../lib/acts";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { ModalPanel, DialogFooter } from "./ModalPanel";
@@ -29,7 +29,7 @@ export function ConfirmSend(props: { act: Act; again?: boolean; onGo: () => void
       <DialogFooter>
         <Button onClick={props.onCancel}>{t("action.cancel")}</Button>
         <Button variant="primary" onClick={props.onGo}>
-          {t("outgoing.confirm.go")}
+          {t(`outgoing.confirm.go.${actWordsKind(act)}`)}
         </Button>
       </DialogFooter>
     </ModalPanel>

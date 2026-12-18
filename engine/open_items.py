@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from engine import endings, patterns, repeats, sides
+from engine import action_reads, answer_pointed, endings, patterns, repeats, sides
 from engine.answer_state import answer_states
-from engine.applier import _similar, apply_as_person
+from engine.applier import apply_as_person, compare_words, similar_words
 from engine.blocked import Blocker, blocker_of, overdue_day, own_wait
 from engine.followups import ROUTING, actions_to_send, held_until_day
 from engine.mail_kinds import TRACKED as TRACKED_MAIL
@@ -135,6 +135,9 @@ class OpenQuestion:
     views: list[str] = field(default_factory=list)
     #: For an answered question whose answer is not judged yet: why the run can't go, in its own words.
     answer_why: str | None = None
+    #: For a question that came back open because its answer points at something that wasn't read: what was read and
+    #: what wasn't (`engine.answer_pointed`).
+    pointed: dict[str, Any] | None = None
 
 
 def waits_on_person(action: OpenAction, me: str | None) -> bool:
@@ -189,7 +192,7 @@ def open_actions(
     }
     rows: list[OpenAction] = []
     to_send = actions_to_send(store, cfg)
-    for a in view.list("action"):
+    for a in action_reads.still_to_do(view):
         d = a.data
         if d["status"] not in ("open", "held"):
             continue
@@ -397,7 +400,7 @@ def done_actions(store: Any, cfg: Any, now: datetime) -> list[DoneAction]:
     since = now - timedelta(days=cfg.ui.done_days)
     closed = last_close(view)
     rows: list[tuple[datetime, DoneAction]] = []
-    for a in view.list("action"):
+    for a in view.shared_list("action"):
         d = a.data
         row = closed.get(a.id)
         if d["status"] != "done" or row is None:
@@ -445,12 +448,14 @@ def _offer_duplicates(rows: list[OpenAction], cfg: Any, view: Any) -> None:
             continue
         groups.setdefault((r.project, frozenset(o.person for o in r.owners)), []).append(r)
     for group in groups.values():
+        # Each text's words are found once, not once for every other action it is compared with.
+        words = {id(r): compare_words(r.text) for r in group}
         for r in group:
             best: tuple[float, OpenAction] | None = None
             for other in group:
                 if other is r:
                     continue
-                score = _similar(r.text, other.text)
+                score = similar_words(words[id(r)], words[id(other)])
                 if score >= needed and (best is None or score > best[0]):
                     best = (score, other)
             if best is not None:
@@ -490,6 +495,9 @@ def open_questions(store: Any, cfg: Any, today: date, now: datetime | None = Non
     created = view.creators("question")
     rows: list[OpenQuestion] = []
     unjudged = answer_states(view, now)
+    pointed = answer_pointed.shown(
+        store, cfg, [q.id for q in view.list("question") if q.data["status"] in ("open", "sent")]
+    )
     for q in view.list("question"):
         d = q.data
         reading = unjudged.get(q.id)
@@ -536,6 +544,7 @@ def open_questions(store: Any, cfg: Any, today: date, now: datetime | None = Non
                 held_until=held_until.isoformat() if state == "later" and held_until else None,
                 yours=d["to"] == people.pm,
                 answer_why=reading.why if reading is not None else None,
+                pointed=pointed.get(q.id) if reading is None else None,
             )
         )
     found = origins(view, "question", [r.id for r in rows])

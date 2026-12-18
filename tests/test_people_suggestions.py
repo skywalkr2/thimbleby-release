@@ -100,7 +100,8 @@ def test_a_pasted_list_is_bounded():
 def test_a_pasted_list_keeps_only_lines_that_read_as_a_person_and_reads_a_relation_after_the_name():
     """The person's path: a pasted list with junk lines among real ones. Numbers, marks and web addresses are left out
     (and said so); `Name, relation`, `Name - relation` and `Name; relation` are a name with how they relate; a repeat of
-    a name is merged."""
+    a name-only line is merged, and a name-only line stays apart from a contact of that name with an address (who it
+    means is asked)."""
     pasted = "\n".join(
         [
             "12345",
@@ -117,8 +118,9 @@ def test_a_pasted_list_keeps_only_lines_that_read_as_a_person_and_reads_a_relati
     found = people_suggestions.parse_list(pasted)
     assert [(x.name, x.relation, x.address) for x in found.people] == [
         ("Correspondent A", "my sister", None),
-        ("Correspondent B", "our neighbor", "c1@example.com"),
+        ("Correspondent B", "our neighbor", None),
         ("Correspondent C", "my accountant", None),
+        ("Correspondent B", "our neighbor", "c1@example.com"),
         ("Correspondent D", None, "c3@example.com"),
     ]
     assert found.left_out == ["12345", "!!!", WEB + "example.com"]
@@ -198,19 +200,88 @@ def test_adding_a_suggested_person_through_the_people_route_takes_them_off_the_l
     assert [p["name"] for p in client.get("/api/setup/people-suggestions").json()["people"]] == ["Correspondent B"]
 
 
-def test_a_pasted_list_adds_each_name_with_no_relation_on_the_personal_side_and_skips_those_on_file(api):
+def test_a_pasted_list_adds_each_name_with_no_relation_on_the_personal_side_and_asks_about_a_name_on_file(api):
     client, store, cfg = api
     known = known_person(cfg)["full_name"]
     pasted = f"Correspondent A\nCorrespondent B <c1@example.com>\n{known}\n"
     done = client.post("/api/setup/people-paste", json={"text": pasted, "side": "personal"})
     assert done.status_code == 200, done.text
-    assert done.json() == {"added": ["Correspondent A", "Correspondent B"], "skipped": [known], "left_out": []}
+    # A name alone never says who someone is: the name on file waits for an answer, nothing is saved for it.
+    assert done.json() == {
+        "added": ["Correspondent A", "Correspondent B"],
+        "skipped": [],
+        "asked": [known],
+        "left_out": [],
+    }
     people = {p["name"]: p for p in client.get("/api/people").json()}
     for name in done.json()["added"]:
         assert people[name]["relation"] is None and people[name]["side"] == "personal"
-    # Pasting the same list again adds nobody twice.
+    # Pasting the same list again adds nobody twice: the address line is the same verified contact; the names ask.
     again = client.post("/api/setup/people-paste", json={"text": pasted, "side": "personal"}).json()
-    assert again["added"] == [] and again["skipped"] == ["Correspondent A", "Correspondent B", known]
+    assert again["added"] == [] and again["skipped"] == ["Correspondent B"]
+    assert again["asked"] == ["Correspondent A", known]
+
+
+def _paste(client, text, **more):
+    body = {"text": text, "side": "personal", **more}
+    preview = client.post("/api/setup/people-paste/preview", json=body).json()
+    done = client.post("/api/setup/people-paste", json=body)
+    assert done.status_code == 200, done.text
+    return preview["people"], done.json()
+
+
+def test_the_preview_and_the_save_agree_line_by_line(api):
+    client, store, cfg = api
+    known = known_person(cfg)["full_name"]
+    client.post("/api/setup/people-paste", json={"text": "Seen Before <seen@example.com>", "side": "personal"})
+    text = f"Seen Before <seen@example.com>\nBrand New <new@example.com>\n{known}\nFresh Name\n"
+    entries, done = _paste(client, text)
+    assert [(e["name"], e["kind"]) for e in entries] == [
+        ("Seen Before", "on_file"),
+        ("Brand New", "new"),
+        (known, "ask"),
+        ("Fresh Name", "new"),
+    ]
+    assert [m["name"] for m in entries[2]["matches"]] == [known]
+    assert done["added"] == [e["name"] for e in entries if e["kind"] == "new"]
+    assert done["skipped"] == [e["name"] for e in entries if e["kind"] == "on_file"]
+    assert done["asked"] == [e["name"] for e in entries if e["kind"] == "ask"]
+
+
+def test_pasting_the_same_verified_contact_twice_adds_nobody_the_second_time(api):
+    client, store, cfg = api
+    _, first = _paste(client, "Pat Lee <pat.lee@example.com>")
+    assert first["added"] == ["Pat Lee"]
+    entries, second = _paste(client, "Pat Lee <pat.lee@example.com>")
+    assert entries[0]["kind"] == "on_file"
+    assert second["added"] == [] and second["skipped"] == ["Pat Lee"]
+    assert [p["name"] for p in client.get("/api/people").json()].count("Pat Lee") == 1
+
+
+def test_distinct_people_who_share_a_name_both_survive(api):
+    client, store, cfg = api
+    _paste(client, "Pat Lee <pat.lee@example.com>")
+    entries, done = _paste(client, "Pat Lee <other.pat@example.com>")
+    assert entries[0]["kind"] == "new" and done["added"] == ["Pat Lee"]
+    held = [p for p in store.read().list("person") if p.data["full_name"] == "Pat Lee"]
+    assert len(held) == 2
+    # One paste with both lines keeps both too.
+    entries, done = _paste(client, "Sam Roe <sam1@example.com>\nSam Roe <sam2@example.com>")
+    assert done["added"] == ["Sam Roe", "Sam Roe"]
+
+
+def test_a_name_alone_that_someone_on_the_side_has_asks_and_saves_only_what_is_answered(api):
+    client, store, cfg = api
+    _paste(client, "Pat Lee <pat.lee@example.com>")
+    count = lambda: len([p for p in store.read().list("person") if p.data["full_name"] == "Pat Lee"])  # noqa: E731
+    entries, done = _paste(client, "Pat Lee")
+    assert entries[0]["kind"] == "ask" and entries[0]["matches"][0]["address"] == "pat.lee@example.com"
+    assert done["added"] == [] and done["asked"] == ["Pat Lee"] and count() == 1
+    body = {"text": "Pat Lee", "side": "personal"}
+    same = client.post("/api/setup/people-paste", json={**body, "answers": {"0": "same"}}).json()
+    assert same["skipped"] == ["Pat Lee"] and same["added"] == [] and same["asked"] == [] and count() == 1
+    other = client.post("/api/setup/people-paste", json={**body, "answers": {"0": "someone_else"}}).json()
+    assert other["added"] == ["Pat Lee"] and count() == 2
 
 
 def test_adding_a_suggested_person_keeps_their_address_so_a_later_message_from_it_is_known_to_be_theirs(api):
@@ -270,8 +341,8 @@ def test_the_paste_preview_shows_what_would_be_added_and_changes_nothing(api):
     text = f"12345\nCorrespondent A, my sister\n{known}\n{WEB}example.com"
     body = client.post("/api/setup/people-paste/preview", json={"text": text, "side": "personal"}).json()
     assert body["people"] == [
-        {"name": "Correspondent A", "relation": "my sister", "address": None, "on_file": False},
-        {"name": known, "relation": None, "address": None, "on_file": True},
+        {"name": "Correspondent A", "relation": "my sister", "address": None, "kind": "new", "matches": []},
+        {"name": known, "relation": None, "address": None, "kind": "ask", "matches": body["people"][1]["matches"]},
     ]
     assert body["left_out"] == ["12345", WEB + "example.com"]
     assert len(store.read().list("person")) == before
@@ -287,3 +358,33 @@ def test_a_pasted_list_adds_the_people_with_their_relation_and_none_of_the_junk(
     assert people["Correspondent A"]["relation"] == "my sister"
     assert people["Correspondent C"]["relation"] == "my accountant"
     assert not any(name in people for name in ("12345", "!!!", WEB + "example.com"))
+
+
+def test_a_name_only_row_beside_two_same_name_contacts_stays_separate_and_is_asked_in_either_order(api):
+    """Two Pat Lees with different addresses and a name-only Pat Lee in one paste: the name-only row is its own row,
+    never merged into either contact, and both the preview and the save ask about it; moving it from first to last
+    changes neither contact."""
+    client, store, cfg = api
+    contacts = "Pat Lee <pat.one@example.com>, my cousin\nPat Lee <pat.two@example.com>, a neighbour"
+    seen = {}
+    for order in ("first", "last"):
+        text = f"Pat Lee\n{contacts}" if order == "first" else f"{contacts}\nPat Lee"
+        preview = client.post("/api/setup/people-paste/preview", json={"text": text, "side": "personal"}).json()
+        rows = [(e["name"], e["address"], e["relation"], e["kind"]) for e in preview["people"]]
+        assert sorted(r for r in rows if r[1]) == [
+            ("Pat Lee", "pat.one@example.com", "my cousin", "new"),
+            ("Pat Lee", "pat.two@example.com", "a neighbour", "new"),
+        ], rows
+        (alone,) = [e for e in preview["people"] if not e["address"]]
+        assert alone["kind"] == "ask" and {m["address"] for m in alone["matches"]} == {
+            "pat.one@example.com",
+            "pat.two@example.com",
+        }
+        seen[order] = sorted(r for r in rows if r[1])
+    assert seen["first"] == seen["last"]
+    # The save says the same: the two contacts are added as they are, and the name-only row waits for an answer.
+    done = client.post("/api/setup/people-paste", json={"text": f"Pat Lee\n{contacts}", "side": "personal"}).json()
+    assert sorted(done["added"]) == ["Pat Lee", "Pat Lee"] and done["asked"] == ["Pat Lee"]
+    people = [p.data for p in store.read().list("person") if p.data["full_name"] == "Pat Lee"]
+    assert len(people) == 2
+    assert sorted(p.get("relation") or "" for p in people) == ["a neighbour", "my cousin"]

@@ -13,6 +13,8 @@
 #                      Every other entry is offered under "Something else".
 #   needs_key          whether a key is asked for
 #   local              a server on this computer: nothing leaves it, and the screen can look for it
+#   data_path          where a program's model runs, when it can be said: local, remote or unknown (the default for a
+#                      program); an address always decides for an entry that has one
 #   allowed_data       the data levels a new account of this kind is offered by default (the person can change them)
 #   settings           provider settings a new account of this kind starts with (see ai.yaml's providers); for a
 #                      command-line agent, its whole `agent` block: the command with the program's own options that
@@ -170,6 +172,7 @@ endpoints:
       deep: {family: sonnet}
       hardest: {family: opus}
     settings:
+      timeout_seconds: 240   # the program's own start-up and sign-in check come before the first word, so 90 stopped a short note
       agent:
         command: [claude, -p, --output-format, stream-json, --verbose, --model, "{model}", --tools, "", --disallowedTools, "mcp__*", --strict-mcp-config, --no-session-persistence]
         packet_via: stdin
@@ -205,6 +208,7 @@ endpoints:
     program: copilot
     model_optional: true
     settings:
+      timeout_seconds: 240   # the program's own start-up and sign-in check come before the first word, so 90 stopped a short note
       agent:
         command: [copilot, -s, --no-ask-user, --no-custom-instructions, --disable-builtin-mcps, "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read", "--deny-tool=url", "--deny-tool=memory"]
         packet_via: stdin
@@ -223,8 +227,9 @@ endpoints:
     program: codex
     model_optional: true
     settings:
+      timeout_seconds: 240   # the program's own start-up and sign-in check come before the first word, so 90 stopped a short note
       agent:
-        command: [codex, exec, --sandbox, read-only, --skip-git-repo-check, --ephemeral, --ignore-user-config, --ignore-rules]
+        command: [codex, exec, --sandbox, read-only, --skip-git-repo-check, --ephemeral, --ignore-user-config, --ignore-rules, -c, features.shell_tool=false, -c, web_search="disabled"]
         packet_via: stdin
         output_via: stdout
         effort_option: ["-c", "model_reasoning_effort={effort}"]
@@ -232,7 +237,7 @@ endpoints:
           auth: ["not logged in", "401 unauthorized", "missing bearer or basic authentication"]  # as it printed, signed out
         home_files: [.codex/auth.json]  # the sign-in file only, never its session histories
         sign_in_hint: Open a terminal, run codex and sign in, then press Test again.
-    note: Uses your ChatGPT plan or account through the Codex CLI, read-only.
+    note: Uses your ChatGPT plan or account through the Codex CLI, with its command tool switched off.
   - id: gemini-cli
     name: Gemini CLI
     adapter: cli-agent
@@ -241,6 +246,7 @@ endpoints:
     program: gemini
     model_optional: true
     settings:
+      timeout_seconds: 240   # the program's own start-up and sign-in check come before the first word, so 90 stopped a short note
       agent:
         command: [gemini, --skip-trust, --output-format, json]
         packet_via: stdin

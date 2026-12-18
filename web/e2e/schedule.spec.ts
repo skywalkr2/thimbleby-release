@@ -175,6 +175,21 @@ test.describe("the calendar page", () => {
     }
   });
 
+  test("S-1135: with entries today the week's card never says nothing is dated, and the work week's tab names the days it shows", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seed(page);
+    await open(page);
+    for (const key of ["2", "3"] as const) {
+      await pick(page, key);
+      const card = page.locator("main [data-week-ahead]");
+      await expect(card).toBeVisible(LOADED);
+      await expect(card).not.toContainText("Nothing dated this week.");
+      await expect(page.locator("main ul[data-day]")).toHaveCount(key === "2" ? WORK : 7, LOADED);
+    }
+    await pick(page, "2");
+    await expect(page.getByRole("tab", { selected: true })).toHaveText(WORK === 7 ? "Work week and weekend" : "Work week");
+  });
+
   test("below 1100px the Week view is the working days and says so; at 1100px and over it is the whole week", async ({ page }) => {
     await seed(page);
     await page.setViewportSize({ width: 1024, height: 900 });
@@ -794,5 +809,79 @@ test.describe("the calendar page", () => {
     expect(found.cut).toEqual([]);
     expect(found.uneven).toBe(0);
     for (const height of found.voids) expect(height).toBeLessThanOrEqual(6.5 * found.unit + 2);
+  });
+
+  // Last in the file: its long entry stays on the shared server, and the Month's whole-title test above reads a clean month.
+  test("S-1135: a Sunday all-day entry and a timed entry on another day are counted exactly by the week's summary, and the Month tile's clipped title is its whole name and shows on hover", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seed(page);
+    await open(page);
+    await pick(page, "3");
+    const lanes = page.locator("main ul[data-day]");
+    await expect(lanes).toHaveCount(7, LOADED);
+    const days = await lanes.evaluateAll((els) => els.map((el) => el.getAttribute("data-day") ?? ""));
+    const weekday = (day: string) => new Date(`${day}T12:00:00Z`).getUTCDay();
+    const sunday = days.find((day) => weekday(day) === 0)!;
+    const today = ((await (await page.request.get("api/schedule")).json()) as { today: string }).today;
+    const other = days.find((day) => weekday(day) !== 0 && day !== today)!;
+    // A title longer than a Month tile holds, made here: nothing in it is a real event.
+    const LONG_OWN = "Review the whole plan for the harbor print run with the shop";
+    const unique = `${Date.now()}`;
+    for (const body of [
+      { what: `${LONG_OWN} ${unique}`, day: sunday, time: null },
+      { what: `Call the printer ${unique}`, day: other, time: "10:15" },
+    ]) expect((await page.request.post("api/calendar/meetings", { data: body })).ok()).toBe(true);
+    await open(page);
+    await pick(page, "3");
+    await expect(lanes).toHaveCount(7, LOADED);
+
+    // The week holds every entry of every kind on every day shown, the Sunday one and the timed one among them. The total the card
+    // says is the number the calendar holds for those days, counted here from the calendar itself.
+    type Entry = { kind: string; snapshot: string; title: string; action?: string | null };
+    const week = (await (await page.request.get(`api/schedule?from=${days[0]}&days=7`)).json()) as { days: Array<{ all_day: Entry[]; timed: Entry[] }>; overdue?: Entry[] };
+    const onDays = week.days.flatMap((d) => [...d.all_day, ...d.timed]);
+    // Overdue to-dos stand on today's lane, which is among the days shown, so they are entries of the week too (each once).
+    const held = new Set(onDays.flatMap((e) => (e.kind === "due" && e.action ? [e.action] : [])));
+    const everyEntry = [...onDays, ...(week.overdue ?? []).filter((e) => e.action && !held.has(e.action))];
+    expect(everyEntry.some((e) => e.title.includes(`Call the printer ${unique}`))).toBe(true);
+    expect(everyEntry.some((e) => e.title.includes(unique) && e.title.startsWith("Review the whole plan"))).toBe(true);
+    const total = new Set(everyEntry.map((e) => `${e.kind}|${e.snapshot}`)).size;
+    expect(total).toBeGreaterThanOrEqual(5); // the three seeded for today and these two
+    const card = page.locator("main [data-week-ahead]");
+    await expect(card).toBeVisible(LOADED);
+    await expect(card).not.toContainText("Nothing dated this week.");
+    await expect(card).toContainText(total === 1 ? "1 entry this week, listed by day below." : `${total} entries this week, listed by day below.`);
+    // Both entries are on the week the card counts: the all-day one is its own button in its day's all-day strip (never only "+1 more"),
+    // the timed one in its day's lane.
+    const strip = page.getByRole("list", { name: /^All day, Sun/ });
+    const lone = strip.getByRole("button", { name: new RegExp(`${LONG_OWN} ${unique}`) });
+    await expect(lone).toBeVisible(LOADED);
+    await expect(strip.getByRole("button", { name: /more all-day entries/ })).toHaveCount(0);
+    const inBand = await lone.evaluate((el) => {
+      const band = el.closest("ul")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return box.top >= band.top - 1 && box.bottom <= band.bottom + 1;
+    });
+    expect(inBand, "the entry sits whole inside its band").toBe(true);
+    await lone.click();
+    await expect(page.locator("[data-group-pane], [role=dialog], aside").getByText(`${LONG_OWN} ${unique}`).first()).toBeVisible(LOADED);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(`main ul[data-day="${other}"]`)).toContainText(`Call the printer ${unique}`);
+
+    // The Month tile clips the long title; its button's accessible name is the whole title, and hovering it shows the whole title.
+    await pick(page, "4");
+    await expect(page.locator("main section[data-day]")).toHaveCount(42, LOADED);
+    const tile = page.locator(`main section[data-day="${sunday}"]`).getByRole("button", { name: new RegExp(`${LONG_OWN} ${unique}`) });
+    await expect(tile).toBeVisible(LOADED);
+    // The tile shows less than the title: the text it holds is cut by the tile's width or its height.
+    const clipped = await tile.evaluate((button) =>
+      [button as HTMLElement, ...Array.from(button.querySelectorAll<HTMLElement>("*"))].some((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
+    );
+    expect(clipped, "the title is clipped in the tile").toBe(true);
+    // A tooltip opens on a pointer that moves over the tile, so the pointer comes in from outside it.
+    const box = (await tile.boundingBox())!;
+    await page.mouse.move(box.x + 2, box.y + box.height + 20);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 });
+    await expect(page.getByRole("tooltip")).toContainText(`${LONG_OWN} ${unique}`);
   });
 });

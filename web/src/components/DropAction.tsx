@@ -1,7 +1,7 @@
 // Dropping an action that is no longer needed (design 6.8): the row menu's "Drop" asks why (the first field has the
 // cursor) and acts at once with Undo. A dropped action is never done or credited, and it leaves every list. When the
-// action reached people, the one button reads "Drop it and tell them": it also drafts a note to each, which waits for
-// the person's yes, and Undo takes the notes and the drop back together.
+// action reached people, the one button reads "Drop it and draft a note to them": it also drafts a note to each, which waits for
+// the person's own approval, and Undo takes the notes and the drop back together.
 import { useOneEditor } from "../lib/one-editor";
 import { useId, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
@@ -48,6 +48,7 @@ export function useDropAction(action: { id: string; told_names?: string[] }, onC
         {t("action.drop_label")}
       </label>
       <input id={id} type="text" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} />
+      {told.length > 0 && <p className="hint">{t("action.drop_tell_hint", { names: told.join(", ") })}</p>}
       <Actions align="end">
         <Button variant="quiet" onClick={close}>
           {t("action.cancel")}

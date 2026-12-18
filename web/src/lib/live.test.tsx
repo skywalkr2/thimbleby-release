@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, servedHere, unmapped, useLive } from "./live";
+import { tagRead } from "./read-version";
+import { BACKGROUND_READ_WINDOW_MS, BURST_HOLD_MS, CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, catchUp, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, readInOrder, servedHere, unmapped, useLive } from "./live";
 
 test("each kind of record names the queries it affects", () => {
   expect(familiesFor(["request", "changeset"])).toEqual(expect.arrayContaining(["changes", "today/queue", "stages/requests", "plugin-today"]));
@@ -17,6 +18,18 @@ test("each kind of record names the queries it affects", () => {
   expect(familiesFor(["person"])).not.toContain("changes");
   // A plugin's own kind refreshes the plugin's screens.
   expect(familiesFor(["demo/goal"])).toEqual(expect.arrayContaining(["panel-rows", "plugin-today"]));
+});
+
+test("a signal refreshes Today's lines, and Follow-ups and the people views only when the stream names them for a put-off", () => {
+  expect(familiesFor(["signal"])).toEqual(expect.arrayContaining(["today/queue"]));
+  expect(familiesFor(["signal"])).not.toContain("followups");
+  expect(familiesFor(["signal"])).not.toContain("people");
+  const kept = seeded();
+  invalidateFor(kept.client, '{"version": 2, "kinds": ["changeset", "signal"]}');
+  expect(kept.stale()).toMatchObject({ changes: true, followups: false, people: false });
+  const putOff = seeded();
+  invalidateFor(putOff.client, '{"version": 2, "kinds": ["signal"], "families": ["followups", "people"]}');
+  expect(putOff.stale()).toMatchObject({ changes: true, followups: true, people: true });
 });
 
 test("a correction and what was learned from it refresh the lines under cards and the review lists", () => {
@@ -78,6 +91,18 @@ test("a screen no kind of record names reads again after any change, so it is ne
   expect(client.getQueryState(["held"])!.isInvalidated).toBe(true);
   expect(client.getQueryState(["promise", "p1"])!.isInvalidated).toBe(true);
   expect([unmapped(["held"]), unmapped(["people"]), unmapped(["today", "queue"])]).toEqual([true, false, false]);
+});
+
+// S-1118: the note about learning from older mail is read from its own query (today/learning). A request finishing is how the
+// batch ends, so a request event reads it again; before, it stayed as the last read had it until the page was reloaded.
+test("the learning note reads again when a request changes, so it follows the older mail being read", () => {
+  const client = new QueryClient();
+  client.setQueryData(["today", "learning"], { active: true, state: "reading" });
+  client.setQueryData(["today", "queue"], []);
+  invalidateFor(client, '{"version": 2, "kinds": ["request"]}');
+  expect(client.getQueryState(["today", "learning"])!.isInvalidated).toBe(true);
+  expect(familiesFor(["request"])).toContain("today/learning");
+  expect(familiesFor(["watch_run"])).toContain("today");
 });
 
 test("Handled for you reads again when mail is handed in or set aside", () => {
@@ -263,13 +288,13 @@ test("coming back online opens a new stream when the old one closed", () => {
   vi.unstubAllGlobals();
 });
 
-test("a changed event refreshes by kind and updates the time", () => {
+test("a changed event refreshes by kind and updates the time", async () => {
   const { client, stale } = seeded();
   const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
   act(() => FakeSource.last!.listeners.get("changed")!({ data: '{"version": 4, "kinds": ["question"]}' }));
   expect(stale().followups).toBe(true);
   expect(stale().people).toBe(false);
-  expect(result.current.lastUpdate).not.toBeNull();
+  await waitFor(() => expect(result.current.lastUpdate).not.toBeNull());
   vi.unstubAllGlobals();
 });
 
@@ -377,6 +402,43 @@ test("a burst of 50 request events reads each Today query a handful of times, no
   }
 });
 
+// S-1202: every read restarts the worker's quiet window, so an open Today must not read again for each finished item.
+test("twenty events in a burst read a query at most twice, an event after the window reads again, and the person's own write reads at once (S-1202)", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new QueryClient();
+    let reads = 0;
+    const observer = new QueryObserver(client, { queryKey: ["today", "queue"], queryFn: async () => { reads += 1; return []; } });
+    const stop = observer.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reads).toBe(1);
+    for (let i = 0; i < 20; i += 1) {
+      queueEvent(client, `{"version": ${i + 1}, "kinds": ["request"]}`);
+      await vi.advanceTimersByTimeAsync(150);
+    }
+    await vi.advanceTimersByTimeAsync(BACKGROUND_READ_WINDOW_MS);
+    expect(reads - 1).toBeLessThanOrEqual(2);
+    const settled = reads;
+    // An event after the window has passed reads again, at once.
+    await vi.advanceTimersByTimeAsync(BACKGROUND_READ_WINDOW_MS);
+    queueEvent(client, '{"version": 99, "kinds": ["request"]}');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(reads).toBe(settled + 1);
+    // The person's own write reads at once, whatever the window.
+    const { refreshFamilies } = await import("./write");
+    await vi.advanceTimersByTimeAsync(BURST_HOLD_MS + 10);
+    queueEvent(client, '{"version": 100, "kinds": ["request"]}');
+    await vi.advanceTimersByTimeAsync(10);
+    const before = reads;
+    void refreshFamilies(client, ["today/queue"]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reads).toBeGreaterThan(before);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("news that arrives while a read is out does not throw that read's answer away: a line the person closed leaves when the first read answers, and is read once more after (S-0776)", async () => {
   vi.useFakeTimers();
   try {
@@ -441,4 +503,308 @@ test("after a write the lines read first and the other screens only once they ha
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a to-do added on another screen is read back before Today's lines, which the menu's count keeps on every screen, and Today's lines go first again once that screen is gone", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new QueryClient();
+    const started: string[] = [];
+    const answer = (name: string) => async () => {
+      started.push(name);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return name;
+    };
+    const keys = [["status"], ["today", "queue", "all"], ["open-items"], ["record-pages", "ACT-1"]];
+    const observers = keys.map((key) => new QueryObserver(client, { queryKey: key, queryFn: answer(key.join("/")) }));
+    const stops = observers.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(600);
+    const { useReadsFirst } = await import("./live");
+    const { refreshFamilies } = await import("./write");
+    const shown = renderHook(() => useReadsFirst(["open-items"]));
+    started.length = 0;
+    void refreshFamilies(client, ["status", "today/queue", "open-items", "record-pages"]);
+    expect(started).toEqual(["open-items"]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(started.slice(1).sort()).toEqual(["record-pages/ACT-1", "status", "today/queue/all"]);
+    await vi.advanceTimersByTimeAsync(600);
+    // The screen goes: Today's lines are first again.
+    shown.unmount();
+    started.length = 0;
+    void refreshFamilies(client, ["status", "today/queue", "open-items", "record-pages"]);
+    expect(started).toEqual(["today/queue/all"]);
+    await vi.advanceTimersByTimeAsync(600);
+    stops.forEach((stop) => stop());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the first hello reads again only what was read before the version it carries, and a later hello reads everything", async () => {
+  const client = new QueryClient();
+  const reads: Record<string, number> = { early: 0, late: 0, slow: 0, untagged: 0 };
+  const watch = (key: string, headerVersion: string | null) => {
+    const observer = new QueryObserver(client, {
+      queryKey: [key],
+      queryFn: async () => {
+        reads[key] += 1;
+        return tagRead({ n: reads[key] }, headerVersion);
+      },
+    });
+    observer.subscribe(() => undefined);
+    return observer;
+  };
+  watch("early", "3");
+  watch("late", "7");
+  watch("untagged", null);
+  await act(async () => {
+    await client.refetchQueries();
+  });
+  Object.keys(reads).forEach((k) => (reads[k] = 0));
+  await act(async () => {
+    catchUp(client, "5");
+    await client.isFetching();
+  });
+  // Read at 7 is up to date at a hello of 5; read at 3 and one with no version are read again.
+  expect(reads).toMatchObject({ early: 1, late: 0, untagged: 1 });
+  // A hello with no version asks everything again.
+  Object.keys(reads).forEach((k) => (reads[k] = 0));
+  await act(async () => {
+    catchUp(client, "");
+  });
+  await vi.waitFor(() => expect(reads).toMatchObject({ early: 1, late: 1, untagged: 1 }));
+});
+
+test("a read still under way at the first hello is judged by its answer: read at the hello's version it is left, earlier it is read again", async () => {
+  const client = new QueryClient();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const counts = { fresh: 0, old: 0 };
+  for (const [key, header] of [["fresh", "9"], ["old", "2"]] as const) {
+    new QueryObserver(client, {
+      queryKey: [key],
+      queryFn: async () => {
+        counts[key] += 1;
+        if (counts[key] === 1) await gate;
+        return tagRead({ n: counts[key] }, header);
+      },
+    }).subscribe(() => undefined);
+  }
+  await vi.waitFor(() => expect(counts).toEqual({ fresh: 1, old: 1 }));
+  catchUp(client, "5");
+  release();
+  await vi.waitFor(() => expect(counts.old).toBe(2));
+  await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(counts).toEqual({ fresh: 1, old: 2 });
+});
+
+// S-1202: one owed repeat per query. Rounds that ask while a read is out share the one repeat, which starts after that read.
+describe("a read that is out", () => {
+  function held() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const calls: { resolve: (value: string) => void }[] = [];
+    // A query with data is the case a replacing read cancels (one with none joins the read out either way).
+    client.setQueryData(["brief"], "seed", { updatedAt: 0 });
+    const observer = new QueryObserver(client, {
+      queryKey: ["brief"],
+      queryFn: () => new Promise<string>((resolve) => calls.push({ resolve })),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    return { client, calls, observer, unsubscribe };
+  }
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+  const isBrief = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] === "brief";
+
+  test("five refresh rounds during one read send exactly one repeat, after it, and its answer is the one shown", async () => {
+    const { client, calls, observer, unsubscribe } = held();
+    await flush();
+    expect(calls).toHaveLength(1);
+    const rounds = Array.from({ length: 5 }, () => readInOrder(client, isBrief, true));
+    await flush();
+    expect(calls).toHaveLength(1); // nothing new started while the read is out
+    calls[0].resolve("old");
+    await flush();
+    expect(calls).toHaveLength(2); // one repeat for all five rounds
+    calls[1].resolve("news");
+    await Promise.all(rounds);
+    expect(calls).toHaveLength(2);
+    expect(observer.getCurrentResult().data).toBe("news");
+    unsubscribe();
+  });
+
+  test("a round that asks during the repeat owes the next one", async () => {
+    const { client, calls, unsubscribe } = held();
+    await flush();
+    const first = readInOrder(client, isBrief, true);
+    calls[0].resolve("a");
+    await flush();
+    expect(calls).toHaveLength(2);
+    const second = readInOrder(client, isBrief, true);
+    calls[1].resolve("b");
+    await flush();
+    expect(calls).toHaveLength(3);
+    calls[2].resolve("c");
+    await Promise.all([first, second]);
+    unsubscribe();
+  });
+
+  test("a person's own write during a read still replaces the read that is out", async () => {
+    const { client, calls, observer, unsubscribe } = held();
+    await flush();
+    const own = readInOrder(client, isBrief, false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(calls).toHaveLength(2); // replaced, not joined
+    calls[1].resolve("mine");
+    await own;
+    expect(observer.getCurrentResult().data).toBe("mine");
+    unsubscribe();
+  });
+
+  test("a round, the person's own write, then another round, all during one read, end on the latest data with nothing owed", async () => {
+    const { client, calls, observer, unsubscribe } = held();
+    await flush();
+    expect(calls).toHaveLength(1);
+    // All in the same moment: the second round's news came after the write's read began, so that read may not hold it.
+    const before = readInOrder(client, isBrief, true);
+    const own = readInOrder(client, isBrief, false);
+    const after = readInOrder(client, isBrief, true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(calls).toHaveLength(2); // the write replaced the read that was out
+    calls[1].resolve("mine");
+    await flush();
+    expect(calls).toHaveLength(3); // the round after the write reads once more, after the write's read
+    calls[2].resolve("latest");
+    await Promise.all([before, own, after]);
+    expect(calls).toHaveLength(3); // nothing else was owed
+    expect(observer.getCurrentResult().data).toBe("latest");
+    // A later round still reads.
+    const later = readInOrder(client, isBrief, true);
+    await flush();
+    expect(calls).toHaveLength(4);
+    calls[3].resolve("later");
+    await later;
+    expect(observer.getCurrentResult().data).toBe("later");
+    unsubscribe();
+  });
+});
+
+/** A screen's read the test answers or fails by hand, on screen (something watches it). */
+function heldRead(client: QueryClient, key: string) {
+  const reads: { answer: (value: string) => void; fail: () => void }[] = [];
+  const observer = new QueryObserver(client, {
+    queryKey: [key],
+    retry: false,
+    queryFn: () =>
+      new Promise<string>((resolve, reject) => {
+        reads.push({ answer: resolve, fail: () => reject(new Error("no")) });
+      }),
+  });
+  const stop = observer.subscribe(() => undefined);
+  return { reads, stop };
+}
+
+test("the time says when the data arrived: not at the click, not at the event, but when the screen's reads have answered", async () => {
+  const client = new QueryClient();
+  const { reads, stop } = heldRead(client, "projects");
+  const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
+  await act(async () => reads[0].answer("first"));
+  // The person's click starts a read; no time is noted until it answers.
+  act(() => result.current.refresh());
+  expect(result.current.refreshing).toBe(true);
+  expect(result.current.lastUpdate).toBeNull();
+  await waitFor(() => expect(reads.length).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(result.current.lastUpdate).toBeNull();
+  await act(async () => reads[1].answer("second"));
+  await waitFor(() => expect(result.current.refreshing).toBe(false));
+  const first = result.current.lastUpdate;
+  expect(first).not.toBeNull();
+  expect(result.current.failed).toBe(false);
+  // A change event starts a read too: the time moves only when it has answered.
+  act(() => FakeSource.last!.listeners.get("changed")!({ data: '{"version": 4, "kinds": ["project"]}' }));
+  await waitFor(() => expect(reads.length).toBe(3));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(result.current.lastUpdate).toBe(first);
+  await act(async () => reads[2].answer("third"));
+  await waitFor(() => expect(result.current.lastUpdate).not.toBe(first));
+  stop();
+  vi.unstubAllGlobals();
+});
+
+test("a read that fails says so and keeps the old time; the next good read clears it", async () => {
+  const client = new QueryClient();
+  const { reads, stop } = heldRead(client, "projects");
+  const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
+  await act(async () => reads[0].answer("first"));
+  act(() => result.current.refresh());
+  await waitFor(() => expect(reads.length).toBe(2));
+  await act(async () => reads[1].answer("second"));
+  await waitFor(() => expect(result.current.lastUpdate).not.toBeNull());
+  const first = result.current.lastUpdate;
+  act(() => result.current.refresh());
+  await waitFor(() => expect(reads.length).toBe(3));
+  await act(async () => reads[2].fail());
+  await waitFor(() => expect(result.current.failed).toBe(true));
+  expect(result.current.refreshing).toBe(false);
+  expect(result.current.lastUpdate).toBe(first);
+  act(() => result.current.refresh());
+  await waitFor(() => expect(reads.length).toBe(4));
+  await act(async () => reads[3].answer("fourth"));
+  await waitFor(() => expect(result.current.failed).toBe(false));
+  expect(result.current.lastUpdate).not.toBe(first);
+  stop();
+  vi.unstubAllGlobals();
+});
+
+test("Refresh pressed twice reads once: the second press does nothing while the first is out", async () => {
+  const client = new QueryClient();
+  const { reads, stop } = heldRead(client, "projects");
+  const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
+  await act(async () => reads[0].answer("first"));
+  act(() => result.current.refresh());
+  act(() => result.current.refresh());
+  await waitFor(() => expect(reads.length).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(reads.length).toBe(2);
+  await act(async () => reads[1].answer("second"));
+  await waitFor(() => expect(result.current.refreshing).toBe(false));
+  stop();
+  vi.unstubAllGlobals();
+});
+
+test("many change events while a read is out share one wait for the reads: the query cache gains one listener, not one per event", { timeout: 15000 }, async () => {
+  const client = new QueryClient();
+  const { reads, stop } = heldRead(client, "projects");
+  const { result } = renderHook(() => useLive(), { wrapper: wrapper(client) });
+  await act(async () => reads[0].answer("first"));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const cache = client.getQueryCache() as unknown as { listeners: Set<unknown> };
+  act(() => FakeSource.last!.listeners.get("changed")!({ data: '{"version": 4, "kinds": ["project"]}' }));
+  await waitFor(() => expect(reads.length).toBe(2));
+  const afterOne = cache.listeners.size;
+  for (let version = 5; version < 55; version++) {
+    act(() => FakeSource.last!.listeners.get("changed")!({ data: `{"version": ${version}, "kinds": ["project"]}` }));
+  }
+  expect(cache.listeners.size).toBe(afterOne);
+  // It still ends: the held events read together after the window, and once every read has answered, the time is noted.
+  let answered = 1;
+  const deadline = Date.now() + BACKGROUND_READ_WINDOW_MS + 3000;
+  while (result.current.lastUpdate === null && Date.now() < deadline) {
+    while (answered < reads.length) {
+      const read = reads[answered++];
+      await act(async () => read.answer(`read ${answered}`));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(result.current.lastUpdate).not.toBeNull();
+  // The wait has let go of the cache.
+  expect(cache.listeners.size).toBe(afterOne - 1);
+  stop();
+  vi.unstubAllGlobals();
 });

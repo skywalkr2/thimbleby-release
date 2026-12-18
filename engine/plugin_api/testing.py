@@ -39,7 +39,7 @@ import httpx
 
 from engine.channel_folders import checked_list
 from engine.channels import ChannelContext, ChannelFailed, ChannelFolder
-from engine.connectors import ConnectorContext, ConnectorError, Poll, checked_poll
+from engine.connectors import ConnectorContext, ConnectorError, FirstWindow, Poll, checked_poll
 from engine.state_file import write_whole
 from engine.storage import StoreError
 
@@ -133,8 +133,10 @@ def connector_context(
     granted: dict[str, set[str]] | None = None,
     account: str | None = None,
     workspace_root: Path | str = ".",
+    first_window: FirstWindow | None = None,
 ) -> ConnectorContext:
-    """A connector's context whose web client is answered by `service`. `kept` secrets land in `secrets`."""
+    """A connector's context whose web client is answered by `service`. `kept` secrets land in `secrets`. With
+    `first_window`, the read is a source's first one and is told the window the core takes in."""
     kept = secrets if secrets is not None else {}
     signed_in = dict(tokens or {})
     allowed = {name: set(scopes) for name, scopes in (granted or {}).items()}
@@ -152,6 +154,7 @@ def connector_context(
         access_token=access_token,
         granted=(lambda name: set(allowed.get(name, set()))) if granted is not None else None,
         account=account,
+        first_window=first_window,
     )
 
 
@@ -334,9 +337,10 @@ class SavedWorkspace:
 
 
 class PluginWorkspace:
-    """A throwaway workspace (the fictional demo's data) with the plugins loaded, for a plugin's own tests. Use it
-    through `plugin_workspace(...)`. Everything here goes through the same paths as the app: the applier, the
-    dispatcher with a scripted answer, person actions, events, stage moves and the synced folder's layout.
+    """A throwaway workspace (the core's fictional test data where this copy has it, else an empty workspace) with
+    the plugins loaded, for a plugin's own tests. Use it through `plugin_workspace(...)`. Everything here goes
+    through the same paths as the app: the applier, the dispatcher with a scripted answer, person actions, events,
+    stage moves and the synced folder's layout.
 
     Its attributes: `root` (the workspace folder), `plugins` (the names of the plugins given, in order) and `cfg`
     (the workspace's settings as loaded). `store` and `ws` are the host's own objects: reach them only where no
@@ -361,7 +365,7 @@ class PluginWorkspace:
 
         from engine.cli import add_plugin
         from engine.config import load_config
-        from engine.shipped import demo
+        from engine.shipped import made_up_workspace_found
         from engine.storage import Store
         from engine.workspace import Workspace, init_workspace
         from engine.yaml_load import load_yaml
@@ -375,7 +379,7 @@ class PluginWorkspace:
             self._check_started(require_started)
             self._set_up_lists()
             return
-        self.ws = init_workspace(root, template=demo("demo-b"), git=False)
+        self.ws = init_workspace(root, template=made_up_workspace_found(), git=False)
         storage_path = self.ws.config_dir / "storage.yaml"
         storage = load_yaml(storage_path.read_text(encoding="utf-8")) or {}
         storage.setdefault("backups", {})["automatic"] = False

@@ -10,6 +10,8 @@ export interface TabOption<T extends string> {
   count?: number | string;
   /** What the count says in words, for the screen reader ("3 waiting"). */
   countWords?: string;
+  /** A note beside the label for what is new in the tab ("1 new"), read out in full by a screen reader; never colour alone. */
+  note?: string;
 }
 
 export function TabStrip<T extends string>(props: { label: string; options: TabOption<T>[]; value: T; onChange: (value: T) => void; className?: string }) {
@@ -21,7 +23,11 @@ export function TabStrip<T extends string>(props: { label: string; options: TabO
           type="button"
           className={styles.tab}
           aria-pressed={props.value === o.value}
-          aria-label={o.count !== undefined && (o.countWords || (typeof o.count === "number" && o.count > COUNT_MAX)) ? `${o.label}, ${o.countWords ?? o.count}` : undefined}
+          aria-label={
+            (o.count !== undefined && (o.countWords || (typeof o.count === "number" && o.count > COUNT_MAX))) || o.note
+              ? [o.label, o.count !== undefined && (o.countWords || (typeof o.count === "number" && o.count > COUNT_MAX)) ? (o.countWords ?? o.count) : null, o.note].filter((x) => x !== null && x !== undefined).join(", ")
+              : undefined
+          }
           onClick={() => props.onChange(o.value)}
         >
           {o.label}
@@ -30,6 +36,14 @@ export function TabStrip<T extends string>(props: { label: string; options: TabO
             <span className={styles.count} aria-hidden={o.countWords ? "true" : undefined}>
               {typeof o.count === "number" ? countText(o.count) : o.count}
             </span>
+          )}
+          {o.note && (
+            <>
+              {" "}
+              <span className={styles.count} aria-hidden="true">
+                {o.note}
+              </span>
+            </>
           )}
         </button>
       ))}

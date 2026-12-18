@@ -27,6 +27,7 @@ from engine.config import Config
 from engine.intake import source_text
 from engine.names import People, entry_parts, input_entries
 from engine.ops import GlossaryAddOp
+from engine.review_batches import applied_payload
 from engine.storage import Store, StoreError, WriteContext
 from engine.workspace import Workspace
 
@@ -353,6 +354,7 @@ def _set_aside(store: Store, cfg: Config, changeset_id: str, index: int, into: s
             now=store.clock(),
             hold_days=cfg.dispatch.knowledge.discards_hold_days,
             alike=cfg.dispatch.knowledge.discard_similarity,
+            cfg=cfg,
         )
         made = knowledge.apply(tx, entry, w, standing)
         touched += made
@@ -388,12 +390,13 @@ def _set_aside(store: Store, cfg: Config, changeset_id: str, index: int, into: s
                 "status": "applied",
                 "trust": "trusted",
                 "reviewed": True,
+                "reviewed_by": "app",
                 "created_at": store.clock(),
             },
             WriteContext("engine", "trusted", "changeset.record"),
             record_id=cs_id,
         )
-    store.plugins.publish("changeset.applied", {"id": cs_id}, follows=cs_id)
+    store.plugins.publish("changeset.applied", applied_payload(store, cs_id), follows=cs_id)
     return cs_id
 
 

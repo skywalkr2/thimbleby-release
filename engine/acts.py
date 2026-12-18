@@ -29,6 +29,7 @@ from typing import Any
 
 from engine import (
     act_accounts,
+    act_sides,
     audience,
     notice_template,
     outward,
@@ -43,6 +44,7 @@ from engine.ops import (
     ACT_ACTIONS,
     ACT_REPLY_ACTIONS,
     ACT_UNDOABLE,
+    ActAllowSidesOp,
     ActApproveOp,
     ActConfirmSentOp,
     ActDraftOp,
@@ -235,6 +237,8 @@ def components(
     if data.get("account"):
         account = data["account"].lower()
         parts["account"] = _hash(account if binding is None else {"id": account, "binding": dict(binding)})
+    if (sides_part := act_sides.part_of(data, act_sides.base_of(parts))) is not None:
+        parts[act_sides.PART] = sides_part
     return parts
 
 
@@ -254,8 +258,8 @@ def current_fingerprint(view: Any, plugins: Any, data: Mapping[str, Any]) -> tup
 
 def what_changed(covered: Mapping[str, str], now: Mapping[str, str]) -> list[str]:
     """Which parts of what the yes covered are different now (`channel`, `target`, `about`, `account`, `content`,
-    `template`)."""
-    names = ("channel", "target", "about", "account", "content", "template")
+    `template`, `sides`)."""
+    names = ("channel", "target", "about", "account", "content", "template", act_sides.PART)
     return [name for name in names if covered.get(name) != now.get(name)]
 
 
@@ -865,9 +869,18 @@ def _draft(tx: Tx, op: ActDraftOp, ctx: Any, w: WriteContext) -> list[dict[str, 
         )
     )
     target = op.target
+    # What the run's packet carried is the engine's to say, copied from its request; the model's answer has no part.
+    held_sides = act_sides.state_of_draft(
+        tx,
+        ctx,
+        about_kind="source" if target.kind == "mailbox" else "event",
+        about=about,
+        in_reply_to=op.in_reply_to,
+    )
     made = tx.create(
         "act",
         {
+            **held_sides,
             "channel": channel,
             "account": account,
             "intended_channel": intended,
@@ -930,10 +943,19 @@ def _with_quote(tx: Tx, ctx: Any, op: ActDraftOp) -> dict[str, str]:
 
 
 def _clear_yes(found: Any, tx: Tx, changes: dict[str, Any], w: WriteContext) -> list[dict[str, Any]]:
+    # A change to the act voids the person's yes and their allowance of the sides it uses.
     tx.update(
         "act",
         found.id,
-        {**changes, "status": "draft", "approved": None, "was_approved": None, "failure": None, "why": []},
+        {
+            **changes,
+            "status": "draft",
+            "approved": None,
+            "was_approved": None,
+            "sides_allowed": None,
+            "failure": None,
+            "why": [],
+        },
         w,
         read_version=found.version,
     )
@@ -1003,6 +1025,8 @@ def _approve(tx: Tx, op: ActApproveOp, ctx: Any, w: WriteContext) -> list[dict[s
     ) is not None:
         raise StoreError(why)
     now, parts = current_fingerprint(tx, ctx.store.plugins, data)
+    if (why := act_sides.problem(tx, ctx.cfg, data, parts)) is not None:
+        raise StoreError(why)
     if now != op.fingerprint:
         raise StoreError("this act is different from the one you were shown; look at it again")
     pm = ctx.people.pm
@@ -1035,6 +1059,37 @@ def _approve(tx: Tx, op: ActApproveOp, ctx: Any, w: WriteContext) -> list[dict[s
     return [{"kind": "act", "id": found.id}]
 
 
+def _allow_sides(tx: Tx, op: ActAllowSidesOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
+    """The person's allowance of exactly the added sides the act has (and of unknown ones when it may use them), or,
+    with none named, taking it back. It covers the act as it is now; the yes that follows covers it with the content."""
+    found = _get(tx, op.id)
+    _need(found, APPROVABLE, "its sides can't be allowed")
+    data = found.data
+    added, unknown = list(data.get("added_sides") or []), bool(data.get("sides_unknown"))
+    if not op.sides and not op.unknown:
+        allowed = None
+    else:
+        if not added and not unknown:
+            raise StoreError(words_sheet()["act.sides.nothing"])
+        if set(op.sides) != set(added) or op.unknown != unknown:
+            raise StoreError(words_sheet()["act.sides.changed"])
+        now, parts = current_fingerprint(tx, ctx.store.plugins, data)
+        # The tick covers the act the person was shown: one that changed since is refused, so nothing is allowed on it.
+        if op.fingerprint is not None and now != op.fingerprint:
+            raise StoreError("this act is different from the one you were shown; look at it again")
+        allowed = {
+            "sides": sorted(op.sides),
+            "unknown": op.unknown,
+            "covers": act_sides.base_of(parts),
+            "by": _pm(ctx),
+            "at": ctx.store.clock(),
+        }
+    if allowed is None and not data.get("sides_allowed"):
+        return [{"kind": "act", "id": found.id}]
+    tx.update("act", found.id, {"sides_allowed": allowed}, w, read_version=found.version)
+    return [{"kind": "act", "id": found.id}]
+
+
 def _withdraw(tx: Tx, op: ActWithdrawOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
     found = _get(tx, op.id)
     _need(found, EDITABLE, "it can't be taken back")
@@ -1052,8 +1107,11 @@ def _confirm_sent(tx: Tx, op: ActConfirmSentOp, ctx: Any, w: WriteContext) -> li
         raise StoreError(f"it can't be marked sent: this act is {found.data['status']}")
     if by_hand:
         outward.check_outgoing(tx, ctx.cfg, part_labels(tx, ctx.cfg, found.data), recipient_names(tx, found.data))
-        if current_fingerprint(tx, ctx.store.plugins, found.data)[0] != found.data["approved"]["fingerprint"]:
+        now, parts = current_fingerprint(tx, ctx.store.plugins, found.data)
+        if now != found.data["approved"]["fingerprint"]:
             raise StoreError("this act changed since you approved it; approve it again")
+        if (why := act_sides.problem(tx, ctx.cfg, found.data, parts)) is not None:
+            raise StoreError(why)
     tx.update(
         "act",
         found.id,
@@ -1092,9 +1150,11 @@ def _sending(tx: Tx, op: ActSendingOp, ctx: Any, w: WriteContext) -> list[dict[s
     found = _get(tx, op.id)
     _need(found, ("approved",), "it can't be sent")
     covered = found.data["approved"]
-    now = current_fingerprint(tx, ctx.store.plugins, found.data)[0]
+    now, parts = current_fingerprint(tx, ctx.store.plugins, found.data)
     if covered is None or not (covered["fingerprint"] == op.fingerprint == now):
         raise StoreError("what the yes covered is different now")
+    if (why := act_sides.problem(tx, ctx.cfg, found.data, parts)) is not None:
+        raise StoreError(why)
     tx.update(
         "act",
         found.id,
@@ -1250,6 +1310,7 @@ _APPLY: dict[str, Callable[..., list[dict[str, Any]]]] = {
     "act.draft": _draft,
     "act.edit": _edit,
     "act.approve": _approve,
+    "act.allow_sides": _allow_sides,
     "act.withdraw": _withdraw,
     "act.confirm_sent": _confirm_sent,
     "act.resend": _resend,

@@ -104,7 +104,8 @@ def test_the_owner_format_applies_to_the_owners_on_the_review_screen_and_the_rec
         }
         shown = {
             owner
-            for item in client.get("/api/changes").json()
+            for listed in client.get("/api/changes").json()
+            for item in [client.get(f"/api/changes/{listed['id']}").json()]
             for op in (item.get("changeset") or {}).get("ops", [])
             for owner in op["meta"].get("owners") or []
         }

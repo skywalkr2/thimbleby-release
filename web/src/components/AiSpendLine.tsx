@@ -125,6 +125,7 @@ export function useSpendLine(enabled = true): SpendLine {
             </button>
           </p>
         )}
+        {!editing && <p className="hint">{t("welcome.spend.flat")}</p>}
         {problem && (
           <p className="problem-note" role="alert">
             {problem}

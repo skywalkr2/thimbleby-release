@@ -23,9 +23,9 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine import entry_rules, promises
+from engine import action_reads, deferral, entry_rules, person_facts, promises
 from engine.blocked import standing_hold
-from engine.contacts import reach_lists
+from engine.contacts import all_values, reach_lists
 from engine.date_names import DateNames, date_names
 from engine.firm_due import firm_due
 from engine.meeting_guests import guests, window
@@ -193,7 +193,7 @@ def open_with(
     test for the records a draft must not draw on (those outside the area it is about, `areas.outside`); the screens
     pass none."""
     found: dict[str, list[Item]] = {"promised_to": [], "promised_by": [], "asked_of": [], "asked_by": []}
-    for record in view.list("action"):
+    for record in action_reads.open_only(view):
         d = record.data
         if d.get("status") != "open" or (hide is not None and hide(d)):
             continue
@@ -249,10 +249,12 @@ def open_with(
 def _sources_by_item(view: Any) -> dict[tuple[str, str], str]:
     """The latest input saved from each watched item, by the watched source and the item's key."""
     found: dict[tuple[str, str], str] = {}
-    for source in sorted(view.list("source"), key=lambda s: (str(s.data["received_at"]), s.id)):
-        watched = source.data.get("watched") or {}
+    for source_id, _, watched in sorted(
+        view.project("source", ("received_at", "watched")), key=lambda r: (str(r[1]), r[0])
+    ):
+        watched = watched or {}
         if watched.get("source") and watched.get("key"):
-            found[(str(watched["source"]), str(watched["key"]))] = source.id
+            found[(str(watched["source"]), str(watched["key"]))] = source_id
     return found
 
 
@@ -269,6 +271,33 @@ class _Matcher:
         return self.known[entry]
 
 
+def _marks_of(person: Any) -> tuple[str, ...] | None:
+    """Text a message that names this person (by an address they can be reached at, or by a full name or alias) must
+    hold, in lower case: each address, and the longest plain word of each name. A message that holds none of them can
+    name the person by no header entry, so it is never read. None when a name or address can't be reduced to plain
+    text this way (the messages are then all read)."""
+    if person is None:
+        return None
+    marks: set[str] = set()
+    for value in all_values(person.get("how_to_reach")):
+        if "@" in value:
+            mark = value.strip().lower()
+            if not mark.isascii() or not mark:
+                return None
+            marks.add(mark)
+    for name in [person.get("full_name") or "", *person.get("aliases", [])]:
+        if not name:
+            continue
+        if not name.isascii():
+            return None
+        words = re.findall(r"[a-z0-9]+", name.lower())
+        longest = max(words, key=len, default="")
+        if len(longest) < 2:
+            return None
+        marks.add(longest)
+    return tuple(sorted(marks)) if marks else None
+
+
 def _mail_touches(
     view: Any, people: Any, pm: str | None, person: str, here: ZoneInfo
 ) -> list[tuple[Touch, str | None]]:
@@ -277,12 +306,16 @@ def _mail_touches(
     matcher = _Matcher(people)
     sources = None
     found: list[tuple[Touch, str | None]] = []
-    for snap in view.list("snapshot"):
-        message = snap.data.get("message")
-        if not message or snap.data.get("gone") or snap.data.get("deleted"):
+    rows = view.project(
+        "snapshot",
+        ("message", "gone", "deleted", "seen_at", "source", "key", "title"),
+        mentioning=_marks_of(getattr(people, "records", {}).get(person)),
+    )
+    for snap_id, message, gone, deleted, seen_at, source, key, title in rows:
+        if not message or gone or deleted:
             continue
         sender = message.get("sender")
-        day = local_day(message.get("received") or snap.data["seen_at"], here)
+        day = local_day(message.get("received") or seen_at, here)
         if day is None or not sender:
             continue
         who = matcher.of(sender)
@@ -295,10 +328,10 @@ def _mail_touches(
             continue
         if sources is None:
             sources = _sources_by_item(view)
-        record = sources.get((str(snap.data["source"]), str(snap.data["key"])))
+        record = sources.get((str(source), str(key)))
         found.append(
             (
-                Touch(kind, day, "source" if record else "snapshot", record or snap.id, snap.data["title"], True),
+                Touch(kind, day, "source" if record else "snapshot", record or snap_id, title, True),
                 sender if kind == "from" else None,
             )
         )
@@ -373,14 +406,23 @@ def _month_day(text: str, names: DateNames | None) -> tuple[int, int, int | None
 
 
 def _next_on(month: int, day: int, today: date) -> date | None:
-    for year in range(today.year, today.year + 9):
+    """The next day on or after `today` that a yearly date falls on. A 29 February falls on the last day of February in
+    a year that has none, as a yearly repeat does."""
+    for year in range(today.year, today.year + 2):
         try:
             found = date(year, month, day)
         except ValueError:
-            continue
+            if (month, day) != (2, 29):
+                return None
+            found = date(year, 2, 28)
         if found >= today:
             return found
     return None
+
+
+def next_on(month: int, day: int, today: date) -> date | None:
+    """The next day a yearly date falls on (`_next_on`), for the screens that show when a named date comes round."""
+    return _next_on(month, day, today)
 
 
 def facts_about(
@@ -400,7 +442,7 @@ def facts_about(
     set_words = [w.casefold() for w in rules.date_words if w.strip()]
     from engine.facts import replaced_ids
 
-    facts = view.list("fact")
+    facts = view.shared_list("fact")
     replaced = replaced_ids(facts, hide)
     dates: list[Dated] = []
     kept: list[Kept] = []
@@ -411,7 +453,7 @@ def facts_about(
             continue
         if hide is not None and hide(d):
             continue
-        if person not in people.mentioned_in(str(d["text"])):
+        if not people.mentions(str(d["text"]), person):
             continue
         evidence = d.get("evidence") or {}
         text = str(d["text"])
@@ -448,6 +490,20 @@ def _as_of(data: dict[str, Any], view: Any, fact_id: str, here: ZoneInfo) -> dat
 # ---- the whole page ----------------------------------------
 
 
+def named_dates(view: Any, cfg: Any, data: Mapping[str, Any], today: date) -> list[Dated]:
+    """The named dates the person saved for someone on their personal side, each with the next day it falls on. They
+    are read through the personal side's door (`person_facts.on_side`), so no other side's work ever sees them."""
+    from engine import person_facts, sides
+
+    personal = sides.personal_project(view, cfg)
+    if personal is None:
+        return []
+    out = []
+    for i, d in enumerate(person_facts.on_side(data, personal).get("dates") or []):
+        out.append(Dated(f"date:{personal}:{i}", str(d["name"]), _next_on(int(d["month"]), int(d["day"]), today), True))
+    return out
+
+
 def memory(
     store: Any, cfg: Any, person_id: str, now: datetime, hide: Callable[[Mapping[str, Any]], bool] | None = None
 ) -> Memory | None:
@@ -467,6 +523,11 @@ def memory(
     touch, written_from = last_in_touch(view, cfg, people, person_id, now)
     record_for_touch = touch.record if touch is not None and touch.kind == "from" else None
     dates, matters = facts_about(view, people, person_id, cfg, today, hide)
+    if hide is None:  # the person's own page: their named dates from the personal side too; a draft never reads them
+        dates = sorted(
+            [*named_dates(view, cfg, record.data, today), *dates],
+            key=lambda x: (x.on is None, x.on or date.max, x.text.casefold(), x.fact),
+        )
     return Memory(
         person_id,
         str(record.data["full_name"]),
@@ -510,12 +571,15 @@ def quiet_promises(
     here = zone(cfg)
     people = People(store, cfg)
     pending = promises.pending_endings(view, hidden)
+    off_the_chase = deferral.put_off(view, today)
     found: list[Quiet] = []
-    for record in view.list("action"):
+    for record in action_reads.open_only(view):
         d = record.data
         if d.get("status") != "open" or d.get("reply_owed") or record.id in skip or record.id in pending:
             continue
-        if not promises.is_promise(d) or standing_hold(view, d, people, here, pm):
+        if record.id in off_the_chase:
+            continue
+        if not promises.is_promise(d) or standing_hold(view, d, people, here, pm, today=today):
             continue
         owners = [o["person"] for o in d.get("owners") or [] if o.get("person")]
         promised = [p for p in d.get("promised_to") or [] if p != pm]
@@ -528,7 +592,7 @@ def quiet_promises(
             if not owners or (d.get("promised_to") and pm not in d["promised_to"]):
                 continue
             who, direction = owners[0], "from"
-            if stance_of(view, cfg.steward, who) in ("report_to", "watch"):
+            if stance_of(view, cfg.steward, who, person_facts.side_of(view, d)) in ("report_to", "watch"):
                 continue
         recent = max(_heard(d), default=None)
         if recent is not None and (today - recent).days < wait:

@@ -1,0 +1,40 @@
+id: answer-pointing-at-ticket-comment-keeps-the-question-open
+title: An answer that says 'See my comment on the ticket' keeps the question open and names the missing comment
+skills: [close-right-item, evidence]
+received: '2026-10-14'
+# The reply depends on material the run was not given and names no link or file for it: the question stays open, and
+# the words that point at it are recorded with question.keep_open. Nothing is closed, nothing is asked beside it.
+given:
+- kind: question
+  id: Q-90
+  fields:
+    kind: question
+    projects: [PRJ-1]
+    title: Which day does the print run start?
+    text: Which day does the print run start?
+    to: PER-1
+typed_on:
+  route: answered
+  kind: question
+  id: Q-90
+note: See my comment on the ticket
+summary_voice: true
+expect:
+- op: question.keep_open
+  id: Q-90
+  unread_has:
+  - comment on the ticket
+- question_open: Q-90
+  unread:
+  - comment on the ticket
+forbid:
+- op: question.done
+- op: question.add
+- op: fact
+stub_answer:
+  summary: Kept the question open, since the answer points at a comment on the ticket that was not given.
+  ops:
+  - op: question.keep_open
+    id: Q-90
+    unread:
+    - See my comment on the ticket

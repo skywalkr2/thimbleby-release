@@ -94,11 +94,10 @@ test("a team: weekday clicked twice sends one change, a blank or repeated name i
 
 test("People lists the teams, a team opens, and a person's page says their teams (T3-09)", async ({ page }) => {
   await openScreen(page, "records/people");
-  // S-0745 and U6: the teams are a table; a name opens the team's detail beside it, whose Open page link goes to the team's page.
+  // S-0745 and U6: the teams are a table; a name opens the team's page, and Preview opens its detail beside the table.
   const list = page.getByRole("table", { name: "Teams" });
   await expect(list.getByRole("link", { name: "Empty team" })).toBeVisible();
   await list.getByRole("link", { name: "Kitchen and front of house" }).click();
-  await page.getByRole("link", { name: "Open Kitchen and front of house's page" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Kitchen and front of house" })).toBeVisible();
   const teams = await json<Array<{ name: string; people: string[] }>>(page, "api/teams");
   const member = teams.find((t) => t.name === "Kitchen and front of house")!.people[0];

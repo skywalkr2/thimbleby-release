@@ -144,3 +144,12 @@ def test_a_question_that_acts_by_itself_when_answered_is_left_alone(env):
     assert redone(store, request) is None
     plain = answer(ws, store, cfg, ask(store, cfg))
     assert answer_effect.question_of(store, store.read().get("request", plain).data) is not None
+
+
+def test_a_run_that_changed_nothing_is_closed_by_the_app_and_never_marked_as_the_persons_check(env):
+    """S-0965: the answer path that marks the empty run's change reviewed says the app did it."""
+    ws, cfg, store = env
+    request = answer(ws, store, cfg, ask(store, cfg))
+    run(env, request, EMPTY)
+    change = store.read().get("changeset", store.read().get("request", request).data["changeset"]).data
+    assert change["reviewed"] is True and change["reviewed_by"] == "app"

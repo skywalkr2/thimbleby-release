@@ -7,6 +7,7 @@
 // the services list folds behind "Connect another". The core's own mail folder and calendar address are offered as
 // "Add mail, calendar or folder". With no service listed and nothing read yet, the step is one sentence, one button and the way
 // out the walkthrough already has (skip it).
+import { screeningHintKey, useAssistantState } from "../lib/assistant-state";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -28,7 +29,7 @@ import { Icon } from "../ui/Icon";
 import { SetupAccountRow } from "./SetupAccountRow";
 import { accountStates } from "../lib/connections";
 import { MailServiceConnect, OTHER_MAILBOX } from "./MailServiceConnect";
-import { useSourceSave } from "./Sources";
+import { useRemoveSource } from "./Sources";
 import { ReadToken } from "./ReadToken";
 import { FormBlock } from "../ui/FormBlock";
 import { useContinue } from "../lib/walkthrough-continue";
@@ -132,7 +133,8 @@ function SortingSwitch(props: { estimate?: boolean }) {
   const fresh = useFreshFingerprint();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const [problem, setProblem] = useState("");
-  const cost = useSortingCostWords(props.estimate !== false);
+  const assistant = useAssistantState();
+  const cost = useSortingCostWords(props.estimate !== false && (assistant === "active" || assistant === null));
   // The choice that was being saved, so Try again saves the same one.
   const [again, setAgain] = useState(false);
   const on = settings.data?.items.find((i) => i.key === SORTING)?.value !== "rules";
@@ -153,7 +155,7 @@ function SortingSwitch(props: { estimate?: boolean }) {
         <input type="checkbox" checked={on} disabled={settings.isPending} onChange={(e) => void change(e.target.checked)} />
         <span>{t("walkthrough.mail.sorting")}</span>
       </label>
-      <p className="hint">{t("walkthrough.mail.sorting_hint")}</p>
+      <p className="hint">{t(screeningHintKey(assistant))}</p>
       {cost && <p className="hint" data-sorting-cost="">{cost}</p>}
       {problem && (
         <div className="problem-note" role="alert">
@@ -172,13 +174,15 @@ function SortingSwitch(props: { estimate?: boolean }) {
 function SetAsideLine() {
   const { t } = useWords();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const cost = useSortingCostWords();
+  const assistant = useAssistantState();
+  const cost = useSortingCostWords(assistant === "active" || assistant === null);
   const [open, setOpen] = useState(false);
   const on = settings.data?.items.find((i) => i.key === SORTING)?.value !== "rules";
+  const asideKey = !on ? "walkthrough.mail.aside.off" : assistant === "skipped" || assistant === "removed" ? "walkthrough.mail.aside.no_ai" : assistant === "waiting" ? "walkthrough.mail.aside.waiting" : "walkthrough.mail.aside.on";
   return (
     <FormBlock data-set-aside-line="">
       <p className="hint">
-        {t(on ? "walkthrough.mail.aside.on" : "walkthrough.mail.aside.off")}
+        {t(asideKey)}
         {on && cost && !open && (
           <>
             {" "}
@@ -201,7 +205,7 @@ export function WalkthroughMail(props: {
 }) {
   const { t } = useWords();
   const client = useQueryClient();
-  const save = useSourceSave();
+  const removal = useRemoveSource();
   const restart = useRestart();
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.packs });
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: api.signIns });
@@ -229,10 +233,17 @@ export function WalkthroughMail(props: {
   const services = packs.data ? servicesFrom(packs.data.available, packs.data.installed) : [];
   const read = (sources.data ?? []).filter((s) => s.enabled && (s.reads ?? []).length > 0);
   // A connected service: running, with every sign-in of it signed in. What it reads is the sources of its add-on.
+  // The sign-ins and the sources are two reads that land one after the other, so right after a sign-in the sources can be known
+  // while the sign-ins still say signed out: a service whose every source reads as a signed-in account counts as connected then
+  // too, so its sources are one account's row from the first moment and never first loose rows that then merge.
+  const readsSignedIn = (id: string) => {
+    const own = read.filter((s) => addonOfSignIn(s.connector) === id);
+    return own.length > 0 && own.every((s) => s.account_state === "signed_in");
+  };
   const connected = services
     .filter((service) => {
       const mine = (signIns.data ?? []).filter((s) => addonOfSignIn(s.name) === service.id);
-      return service.state === "ready" && mine.length > 0 && mine.every((s) => s.status === "signed_in");
+      return service.state === "ready" && mine.length > 0 && (mine.every((s) => s.status === "signed_in") || readsSignedIn(service.id));
     })
     .map((service) => {
       // The service as the person knows it: the catalog's name, or for an add-on no catalog lists, its sign-in's own label.
@@ -260,9 +271,22 @@ export function WalkthroughMail(props: {
   const hasResult = connected.length > 0;
   // Something is connected: an add-on's account, or a mailbox connected another way. The accounts then lead the step.
   const any = hasResult || others.length > 0;
-  // How many accounts are signed in or read: when it grows while the panel is open, the sign-in worked and the panel closes.
-  const count =
-    (signIns.data ?? []).reduce((n, s) => n + (s.several ? (s.accounts ?? []).filter((a) => a.status === "signed_in").length : s.status === "signed_in" ? 1 : 0), 0) + others.length;
+  // The accounts signed in or read, by the address the person knows them by: from the sign-ins and from the sources, so a list
+  // that arrives a moment before the other never makes an account look new.
+  const names = [
+    ...new Set([
+      ...(signIns.data ?? []).flatMap((s) => (s.several ? (s.accounts ?? []).filter((a) => a.status === "signed_in").map((a) => a.address) : s.status === "signed_in" && s.account ? [s.account] : [])),
+      ...read.filter((s) => s.account && !stopped(s)).map((s) => s.account as string),
+      ...others.filter((s) => !s.account).map((s) => labelOf(s)),
+    ]),
+  ].filter((n) => !!n);
+  // How many accounts are signed in or read, one with no address known counted too: when it grows while the panel is open, the sign-in
+  // worked and the panel closes.
+  const count = names.length + (signIns.data ?? []).filter((s) => !s.several && s.status === "signed_in" && !s.account).length;
+  // The accounts that joined while the panel was open, named under the list once it has closed.
+  const [added, setAdded] = useState<string[]>([]);
+  const knownNames = useRef<string[]>([]);
+  const namesKey = names.join("\n");
   // "I'll say later", once confirmed, is kept with the setup's other answers (not in this screen), so Back and Continue keep it.
   const later = setupView.data?.sides_later ?? false;
   useEffect(() => {
@@ -271,13 +295,16 @@ export function WalkthroughMail(props: {
       return;
     }
     // The count can dip while the readings settle after a sign-in: the lowest count seen since the panel opened is the one to beat.
-    if (known.current === null || count < known.current) known.current = count;
-    else if (count > known.current) {
+    if (known.current === null || count < known.current) {
+      known.current = count;
+      knownNames.current = namesKey ? namesKey.split("\n") : [];
+    } else if (count > known.current) {
+      setAdded(namesKey.split("\n").filter((n) => n && !knownNames.current.includes(n)));
       setPanel(false);
       // An account signed in after the answer was left for later has not been left: it is asked.
       if (later) void api.reopenStep(SIDES_LATER).then(() => client.invalidateQueries({ queryKey: ["setup"] }));
     }
-  }, [panel, count, later, client]);
+  }, [panel, count, namesKey, later, client]);
 
   // Continue is the walkthrough's own, in the footer on the column's edge like every other step's: it comes once something is
   // connected (or the step was done or left for later), so this step draws none of its own and only says that it can be pressed.
@@ -420,7 +447,7 @@ export function WalkthroughMail(props: {
                     grouped
                     sources={[source]}
                     action={
-                      <Button variant="quiet" onClick={() => void save((fingerprint) => api.removeSource(source.id, fingerprint), t("sources.removed_toast", { label: source.label }))}>
+                      <Button variant="quiet" onClick={() => removal.remove(source)}>
                         {t("sources.remove")} <span className="sr">{labelOf(source)}</span>
                       </Button>
                     }
@@ -429,6 +456,7 @@ export function WalkthroughMail(props: {
                 ))}
               </ul>
               {!hasResult && <p className="hint">{firstGo}</p>}
+              {removal.dialog}
             </FormBlock>
           )}
         </div>
@@ -443,10 +471,24 @@ export function WalkthroughMail(props: {
         </FormBlock>
       )}
       {askingLater && <SkipConfirm step="mail_sides" onCancel={() => setAskingLater(false)} onConfirm={() => void leaveLater()} />}
+      {any && added.filter((n) => names.includes(n)).length > 0 && (
+        <FormBlock>
+          <p className="hint" role="status" data-account-added="">
+            {added
+              .filter((n) => names.includes(n))
+              .map((account) => t("walkthrough.mail.added", { account }))
+              .join(" ")}
+            {added.some((n) => unanswered.includes(n)) && !later ? ` ${t("walkthrough.mail.added.ask")}` : ""}
+          </p>
+        </FormBlock>
+      )}
       {any && (
         <FormBlock>
           <div>
-            <Button ref={addButton} variant="secondary" size="sm" icon="plus" aria-haspopup="dialog" onClick={() => setPanel(true)}>
+            <Button ref={addButton} variant="secondary" size="sm" icon="plus" aria-haspopup="dialog" onClick={() => {
+                setAdded([]);
+                setPanel(true);
+              }}>
               {t("walkthrough.mail.connect_another")}
             </Button>
           </div>

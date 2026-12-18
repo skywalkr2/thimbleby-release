@@ -67,6 +67,25 @@ test.describe("the first day, read as a person reads it", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 
+  // S-1141: a workspace with no AI account whose setup steps were left out is not a quiet day. The heading and the empty state say what
+  // is missing, never that nothing needs the person.
+  test("Today with no AI account and setup left behind says what is missing and never that nothing needs you", async ({ page }) => {
+    await page.route("**/api/status", async (route) => {
+      const real = (await (await route.fetch()).json()) as { ai: { state: string; detail: string | null } };
+      return route.fulfill({ json: { ...real, ai: { state: "not_set_up", detail: null } } });
+    });
+    await page.route("**/api/setup", async (route) => {
+      const real = (await (await route.fetch()).json()) as { steps: Array<{ done: boolean; skipped: boolean }> };
+      return route.fulfill({ json: { ...real, steps: real.steps.map((step) => ({ ...step, done: false, skipped: true })) } });
+    });
+    await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [] }));
+    await page.goto("?token=e2e-token#today");
+    const main = page.getByRole("main");
+    await expect(main.getByText(/Connect an AI service/).first()).toBeVisible({ timeout: 20_000 });
+    await expect(main).not.toContainText(/Nothing needs you/);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
   // F1: setup made these records; the person changed none of them.
   test("setup's own writes are the records being set up and never a change the person made", async ({ page }) => {
     for (const [hash, heading] of [

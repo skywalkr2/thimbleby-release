@@ -409,3 +409,44 @@ test("a business added while the connections can't be read still asks which serv
   await user.click(within(alert).getByRole("button", { name: /Try again/ }));
   expect(await within(served).findByRole("checkbox", { name: /Inbox/ })).toBeTruthy();
 });
+
+test("a business moved to Personal leaves the list when the removal is answered, before the lists are read again", async () => {
+  const user = userEvent.setup();
+  let reads = 0;
+  // The first read answers; every read after it never does, as on a server too busy to answer the lists soon.
+  const calls = fakeApi({
+    "GET setup/business": () => {
+      reads += 1;
+      return reads === 1 ? { business: true, name: SHOP, personal: "PRJ-personal", sides, chosen: "work" } : new Promise(() => undefined);
+    },
+    "GET projects": () => [project("PRJ-personal", "Personal")],
+    "POST sides/PRJ-shop/remove": () => ({ changeset: "CS-9", drafts: [], acts: [], names: [], companions: [] }),
+  });
+  renderApp(<BusinessSides />);
+  const ask = await remove(user, SHOP);
+  await user.click(within(ask).getByRole("button", { name: "Move them to Personal" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST sides/PRJ-shop/remove")).toBe(true));
+  await waitFor(() => expect(screen.queryByRole("listitem", { name: SHOP })).not.toBeInTheDocument());
+});
+
+test("each side's hours are a list to pick from, and choosing one is a settings save with Undo (S-1119)", async () => {
+  const user = userEvent.setup();
+  const saved = { changes: [{ key: "workspace.project.sides", before: [], after: [], was_default: false, is_default: false }], warnings: [], fingerprint: "fp-2", needs_restart: false };
+  const calls = fakeApi({
+    "GET setup/business": () => ({ business: true, name: SHOP, personal: "PRJ-personal", personal_name: "Personal", personal_hours: "any", sides: [{ ...sides[0], hours: "working" }], chosen: "work" }),
+    "GET projects": () => [project("PRJ-personal", "Personal"), project("PRJ-shop", SHOP)],
+    "POST sides/PRJ-shop/hours": () => saved,
+    "POST sides/PRJ-personal/hours": () => saved,
+  });
+  renderApp(<BusinessSides />);
+  const row = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-side-hours='PRJ-shop']");
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
+  expect(document.querySelector("[data-side-hours='PRJ-personal']")).toHaveTextContent("Any time except quiet hours");
+  expect(row).toHaveTextContent("Working hours");
+  await user.click(within(row).getByRole("combobox"));
+  await user.click(await screen.findByRole("option", { name: "Any time except quiet hours" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST sides/PRJ-shop/hours")?.body).toEqual({ hours: "any" }));
+});

@@ -48,8 +48,9 @@ function show(lines: Line[], extra: Routes = {}, over: { narrow?: boolean } = {}
     ...extra,
   });
   const onOpenGuide = vi.fn();
-  renderApp(<Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} />);
-  return { calls, onOpenGuide };
+  const onView = vi.fn();
+  renderApp(<Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} />);
+  return { calls, onOpenGuide, onView };
 }
 
 afterEach(() => {
@@ -85,9 +86,9 @@ test("a backup that ran and then stopped is an At risk line", async () => {
   show([line("backup", { key: "backup", state: "overdue", age_hours: 100 })]);
   const found = await screen.findByRole("group", { name: "Back up your work" });
   expect(found).toHaveTextContent("Backup overdue");
-  // The group says it; the row does not say the same word again.
-  expect(within(found).queryByText("At risk")).toBeNull();
-  expect(found.closest("section")).toHaveAccessibleName("At risk");
+  // The row's type says it once; its status does not say the same word again.
+  expect(within(found).getAllByText("At risk")).toHaveLength(1);
+  expect(within(found).getByText("At risk")).toHaveAttribute("data-row-type", "risk");
 });
 
 test("with no folder chosen the line's button opens the setup step", async () => {
@@ -98,6 +99,26 @@ test("with no folder chosen the line's button opens the setup step", async () =>
   expect(found).toHaveTextContent("Keep a copy off this computer");
   await user.click(within(found).getByRole("button", { name: "Pick a folder" }));
   expect(onOpenGuide).toHaveBeenCalledWith("backup");
+});
+
+test("S-1120: backups going to a folder with no key are one line, Lock your backups, that opens Settings, Backups, and Not now ends it for good", async () => {
+  const user = userEvent.setup();
+  const { calls, onView } = show([line("backup", { key: "backup_lock", group: "setup", state: "unlocked", subject: "drive" })], { "POST suggestions/not-now": () => ({ signal: "SIG-1", until: null }) });
+  const found = await screen.findByRole("group", { name: "Lock your backups" });
+  expect(found).toHaveTextContent("aren't locked with a key");
+  expect(within(found).getByText("Not locked")).toBeInTheDocument();
+  await user.click(within(found).getByRole("button", { name: "Lock them" }));
+  expect(onView).toHaveBeenCalledWith("settings/backups");
+  await user.click(within(found).getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "Not now" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST suggestions/not-now")).toBe(true));
+});
+
+test("S-1129: a copy stopped because the backup settings can't be read says that reason on the line, not the general words", async () => {
+  show([line("backup", { key: "backup", state: "failed", text: "the backup settings can't be read (the file has a mistake in it)" })]);
+  const failed = await screen.findByRole("group", { name: "Back up your work" });
+  expect(failed).toHaveTextContent("Nothing was copied, because the backup settings can't be read (the file has a mistake in it). Correct the setting in Settings, then try again");
+  expect(failed).not.toHaveTextContent("The last try didn't work");
 });
 
 test("a failed backup and an overdue one are each said in words, the overdue one with how long ago", async () => {

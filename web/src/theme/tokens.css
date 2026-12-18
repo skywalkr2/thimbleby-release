@@ -144,12 +144,19 @@
   --input-h: 40px;
   --row-h: 48px;
   --row-lead-w: var(--target-min);   /* a row's leading slot: always this wide, whatever it holds (a check, an icon, a dot), so titles share one edge */
-  --row-lead-nudge: calc((var(--lh-md) - var(--row-lead-w)) / 2);   /* how far a row's lead sits above its slot's top so its centre is the title's line's centre */
-  --row-py: 10px; --row-px: var(--space-4); --row-gap: var(--space-3);
+  --row-lead-nudge: calc((var(--row-lh-title) - var(--row-lead-w)) / 2);   /* how far a row's lead sits above its slot's top so its centre is the title's line's centre */
+  /* What density changes in a repeated row (design 7.14, Density): the padding above and below, the gap between the title and its
+     meta line, and each line's height. Type size never changes; Compact's line heights stay at or above 1.3 times the size. */
+  --row-py: var(--space-2); --row-meta-gap: var(--space-1); --row-lh-title: var(--lh-md); --row-lh-meta: var(--lh-meta);
+  --row-px: var(--space-4); --row-gap: var(--space-3);
   /* The row the cursor is on, or that is open in a pane: a soft tint and a 2px bar at its left edge. Its buttons stay the same weight. */
   --row-selected-bg: color-mix(in srgb, var(--accent-soft) 55%, transparent); --row-selected-bar: inset 2px 0 0 var(--accent);
   --pill-h: 22px; --pill-px: 8px;
   --card-p: var(--space-4);
+  /* The same principle in the shared parts (design 7.14, Density): a table cell's, a pane's, a listed entry's and a dialog's vertical
+     space, a form field's gap and the side navigation's entry height. Compact tightens them here, once. */
+  --cell-py: var(--space-2); --panel-pad: var(--space-4); --entry-py: var(--space-2); --field-gap: var(--space-4);
+  --dialog-py: var(--space-4); --nav-h: 36px; --row-item-gap: var(--space-2);
   /* Where day and night differ in shape, not only in color: a pane's edge is a soft shadow by day and a hairline by night. A
      group's label has no band in either. Type, row titles, buttons and links are the same in both. */
   --pane-border: transparent;
@@ -248,8 +255,9 @@
 /* ---------- Density and the width-dependent layout values ---------- */
 :root[data-density="compact"] {
   --btn-h: 30px; --btn-h-sm: 26px;
-  --row-h: 44px; --row-py: var(--space-2);
+  --row-h: 40px; --row-py: 4px; --row-meta-gap: 2px; --row-lh-title: 20px; --row-lh-meta: 17px;
   --input-h: 34px;
+  --cell-py: 4px; --panel-pad: var(--space-3); --entry-py: 5px; --field-gap: var(--space-3); --dialog-py: var(--space-3); --nav-h: 32px; --row-item-gap: 4px;
 }
 @media (max-width: 1023px) { :root { --gutter: var(--space-4); } }
 :root[data-narrow] { --header-row-h: 48px; --header-h: 48px; --page-pad: var(--space-4); --gutter: var(--space-4); }
@@ -258,7 +266,7 @@
 /* Touch targets are at least 44px whatever the density: this comes after, and is as specific as, the compact block. */
 @media (pointer: coarse) {
   :root, :root[data-density="compact"] {
-    --btn-h: var(--tap-min); --btn-h-sm: var(--tap-min); --input-h: var(--tap-min);
+    --btn-h: var(--tap-min); --btn-h-sm: var(--tap-min); --input-h: var(--tap-min); --nav-h: 36px;
     /* Every control, icon button, round check and check box is at least 44px to hit; what is drawn in it keeps its size. */
     --hit-min: var(--tap-min); --hit-icon: var(--tap-min); --check-inset: calc((var(--tap-min) - 18px) / 2);
     --hit-offset: calc((var(--target-min) - var(--tap-min)) / 2);

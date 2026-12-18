@@ -47,7 +47,9 @@ test.describe("People and record pages", () => {
     await expect(group.getByRole("checkbox", { name: "Personal" })).toBeChecked();
     // The rest of the form is behind More details.
     await dialog.getByText("More details").click();
-    await dialog.getByLabel(/^Who they are to you/).fill("my cousin");
+    await dialog.getByRole("combobox", { name: /^Who they are to you/ }).click();
+    await page.getByRole("option", { name: "Other…", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Who they are to you, in your words" }).fill("my cousin");
     await dialog.getByLabel("Email").fill("hattie.fenn@example.com");
     await dialog.getByLabel("Phone").fill("555 0142");
     await dialog.getByRole("button", { name: "Add a person" }).click();
@@ -55,7 +57,6 @@ test.describe("People and record pages", () => {
 
     // Her page is one panel of details: her email and phone, who she is, her sides, and no work question for a cousin.
     await page.getByRole("link", { name: "Hattie Fenn" }).first().click();
-    await page.getByRole("link", { name: "Open Hattie Fenn's page" }).click();
     await heading(page, "Hattie Fenn");
     const details = page.getByRole("region", { name: "Details", exact: true });
     await expect(details.getByText("hattie.fenn@example.com")).toBeVisible(LOADED);
@@ -70,7 +71,7 @@ test.describe("People and record pages", () => {
     expect(await wider(page)).toBeLessThanOrEqual(0);
 
     // Later, she is put on the business side too: the work question appears, and a person from work can be marked as left.
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
     const edit = page.getByRole("dialog", { name: "Edit person" });
     await expect(edit.getByLabel("Email")).toHaveValue("hattie.fenn@example.com");
     await edit.getByRole("group", { name: "Where they belong" }).getByRole("checkbox", { name: seeded.sides.business.name }).check();
@@ -84,6 +85,30 @@ test.describe("People and record pages", () => {
     await page.keyboard.press("Escape");
   });
 
+  test("a person's name opens their page in one click, Back returns to People with that row selected, and Preview opens the pane", async ({ page, request }) => {
+    const name = `Nell Orchard ${Date.now().toString(36)}`;
+    expect((await request.post("api/people", { headers: { Authorization: "Bearer e2e-token" }, data: { full_name: name } })).ok()).toBeTruthy();
+    await go(page, "records/people");
+    await heading(page, "People");
+    // One click on the name opens the page, with no pane step between.
+    const link = page.getByRole("link", { name, exact: true });
+    await link.click();
+    await heading(page, name);
+    await page.goBack();
+    await heading(page, "People");
+    await expect(page.locator("tr[aria-selected='true']")).toContainText(name, LOADED);
+    await expect(link).toBeFocused(LOADED);
+    // Preview is its own action, reached from the keyboard: it selects the row and shows the pane with Edit.
+    const row = page.locator("tr[data-row]", { hasText: name });
+    await page.goto("?token=e2e-token#records/people");
+    await heading(page, "People");
+    await row.getByRole("button", { name: `Preview ${name}` }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("tr[aria-selected='true']")).toContainText(name, LOADED);
+    await expect(page.getByRole("button", { name: "Edit" }).first()).toBeVisible(LOADED);
+    expect(await wider(page)).toBeLessThanOrEqual(0);
+  });
+
   test("a person who was removed has a page that says so and when, and Restore brings the page back", async ({ page }) => {
     test.setTimeout(120_000);
     await go(page, "records/people");
@@ -94,8 +119,9 @@ test.describe("People and record pages", () => {
     await dialog.getByLabel("Full name").fill("Wren Tallis");
     await dialog.getByRole("button", { name: "Add a person" }).click();
     await expect(dialog).toHaveCount(0, LOADED);
+    // The new person is selected and the list has settled before the name is clicked, so the click never lands on a row about to be replaced.
+    await expect(page.locator("tr[aria-selected='true']")).toContainText("Wren Tallis", LOADED);
     await page.getByRole("link", { name: "Wren Tallis" }).first().click();
-    await page.getByRole("link", { name: "Open Wren Tallis's page" }).click();
     await heading(page, "Wren Tallis");
     const address = await page.evaluate(() => window.location.hash);
 
@@ -225,35 +251,40 @@ test.describe("People and record pages", () => {
 
   test("Settings adds a job and a business, and removing one asks about its organization; the business has one page", async ({ page }) => {
     test.setTimeout(180_000);
+    // Each attempt adds its own business: an automatic re-run shares the server with the attempt before it, which may
+    // have left its business behind.
+    const business = test.info().retry ? `Quarry Studio ${test.info().retry + 1}` : "Quarry Studio";
+    const employer = test.info().retry ? `Cedar Works ${test.info().retry + 1}` : "Cedar Works";
     await go(page, "settings/business");
     await expect(page.getByRole("heading", { level: 2, name: "Your business", exact: true })).toBeVisible(LOADED);
     await page.getByRole("button", { name: "Add a business" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a business" });
-    await dialog.getByLabel(/^Business name/).fill("Quarry Studio");
+    await dialog.getByLabel(/^Business name/).fill(business);
     await dialog.getByLabel(/^What it is/).fill("Prints and binds small books.");
     await dialog.getByRole("button", { name: "Add the business" }).click();
-    await expect(page.getByText("Added Quarry Studio.")).toBeVisible(LOADED);
-    const row = page.getByRole("listitem", { name: "Quarry Studio" });
+    // Waited for by what the add does (the row in the list), not by its toast, which goes away on its own and can be gone before a busy
+    // machine looks for it.
+    const row = page.getByRole("listitem", { name: business, exact: true });
     await expect(row).toBeVisible(LOADED);
 
     // Its organization is the same thing: People › Organizations opens its own page, not a second one.
     await go(page, "records/people");
     const organizations = page.getByRole("region", { name: "Organizations", exact: true });
-    await organizations.getByRole("link", { name: "Quarry Studio" }).click();
-    await page.getByRole("link", { name: "Open Quarry Studio's page" }).click();
+    await organizations.getByRole("link", { name: business, exact: true }).click();
     await expect(page).toHaveURL(/#records\/project\//, LOADED);
-    await heading(page, "Quarry Studio");
+    await heading(page, business);
 
     // Removing it asks what happens to what is in it and whether its organization goes too; Undo brings both back.
     await go(page, "settings/business");
-    await row.getByRole("button", { name: "More actions for Quarry Studio" }).click();
+    await row.getByRole("button", { name: `More actions for ${business}`, exact: true }).click();
     await page.getByRole("menuitem", { name: "Remove" }).click();
-    const ask = row.getByRole("group", { name: /What happens to the projects and to-dos in Quarry Studio/ });
-    await ask.getByRole("checkbox", { name: /Also take Quarry Studio off your list of organizations/ }).check();
+    const ask = row.getByRole("group", { name: new RegExp(`What happens to the projects and to-dos in ${business}\\b`) });
+    await ask.getByRole("checkbox", { name: new RegExp(`Also take ${business} off your list of organizations`) }).check();
     await ask.getByRole("button", { name: "Move them to Personal" }).click();
-    await expect(page.getByText(/Removed Quarry Studio\./)).toBeVisible(LOADED);
+    // Waited for by what the removal does, not by its toast; the row leaves when the removal is answered.
+    await expect(row).toHaveCount(0, LOADED);
     await go(page, "records/people");
-    await expect(page.getByRole("region", { name: "Organizations", exact: true }).getByText("Quarry Studio")).toHaveCount(0, LOADED);
+    await expect(page.getByRole("region", { name: "Organizations", exact: true }).getByText(business, { exact: true })).toHaveCount(0, LOADED);
     expect(await wider(page)).toBeLessThanOrEqual(0);
 
     // A job is added the same way, with only the employer's name to give.
@@ -261,8 +292,8 @@ test.describe("People and record pages", () => {
     await page.getByRole("button", { name: "Add a job" }).click();
     const job = page.getByRole("dialog", { name: "Add a job" });
     await expect(job.getByLabel(/^What it is/)).toHaveCount(0);
-    await job.getByLabel(/^Employer/).fill("Cedar Works");
+    await job.getByLabel(/^Employer/).fill(employer);
     await job.getByRole("button", { name: "Add the job" }).click();
-    await expect(page.getByRole("listitem", { name: "Cedar Works" })).toBeVisible(LOADED);
+    await expect(page.getByRole("listitem", { name: employer, exact: true })).toBeVisible(LOADED);
   });
 });

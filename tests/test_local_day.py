@@ -126,3 +126,72 @@ def test_work_completed_at_9_pm_local_shows_that_day_on_the_record_page(tmp_path
         assert [c["done_on"] for c in shown["completed_actions"] if c["id"] == made.id] == ["2026-11-23"]
     finally:
         store.close()
+
+
+#: What a browser spec may not do to get a date: `new Date()` with no argument, a date built from the machine's clock
+#: (`new Date(Date.now()`), and `Date.now()` cut to ten characters by a chain of calls on it. Each spans lines, so a
+#: call split across them is caught too; a cut of something else in the same statement is not one.
+_MACHINE_CLOCK_DATES = (
+    r"new\s+Date\(\s*\)",
+    r"new\s+Date\(\s*Date\s*\.\s*now\(\s*\)",
+    r"Date\s*\.\s*now\(\s*\)(?:\s*\.\s*\w+\([^()]*\))*\s*\.\s*slice\(\s*0\s*,\s*10\s*\)",
+)
+
+
+def machine_clock_dates(text: str) -> list[int]:
+    """The line numbers in a spec's text where a date is taken from the machine's clock, the whole text read at once so
+    a call split across lines counts."""
+    lines = set()
+    for pattern in _MACHINE_CLOCK_DATES:
+        for found in re.finditer(pattern, text):
+            lines.add(text.count("\n", 0, found.start()) + 1)
+    return sorted(lines)
+
+
+def test_the_browser_clock_guard_catches_a_date_split_across_lines_and_allows_elapsed_time():
+    """S-1026, after the independent review: the guard reads a call split across lines, and leaves elapsed-time reads
+    and unique stamps alone."""
+    assert machine_clock_dates("const day = new Date(\n  Date.now()\n);") == [1]
+    assert machine_clock_dates("x;\nconst day = new Date(\n);") == [2]
+    assert machine_clock_dates("const d = Date.now()\n  .toString()\n  .slice(0, 10);") == [1]
+    allowed = "const started = Date.now();\nawait page.click(x);\nexpect(Date.now() - started).toBeLessThan(5000);\n"
+    allowed += "const stamp = Date.now().toString(36);\nconst at = new Date(served);\n"
+    allowed += "if (Date.now() - started > 5000) { return rows.slice(0, 10); }\n"
+    assert machine_clock_dates(allowed) == []
+
+
+def test_no_browser_spec_takes_its_date_from_the_machines_clock():
+    """S-1026: in `web/e2e/` outside `clock.ts` and `test.ts`, a spec never takes its date from the machine's clock
+    (`machine_clock_dates`). Elapsed-time reads (`Date.now()` before and after) and unique stamps stay allowed."""
+    found = []
+    for path in sorted((ROOT / "web" / "e2e").rglob("*.ts")):
+        if path.name in ("clock.ts", "test.ts"):
+            continue
+        found += [f"{path.relative_to(ROOT)}:{n}" for n in machine_clock_dates(path.read_text())]
+    assert found == [], (
+        "a spec's day comes from the project's server: `serverDay(baseURL)` or `serverNow` when a page exists, "
+        "`momentAt` or `daytimeAt` (web/e2e/clock.ts) before one does, `wallClockStamp()` for a log line: "
+        + ", ".join(found)
+    )
+
+
+def test_no_python_test_cuts_a_day_off_the_clock():
+    """S-1026: in `tests/`, a day is never made by cutting ten characters off a clock value: `clock()[:10]`,
+    `now()...[:10]` or `isoformat()[:10]` on a now (`datetime.now(...)`, `utcnow()`, `today()`). A cut of a fixed
+    fixture string stays allowed."""
+    patterns = (
+        r"\bclock\(\)\s*\[:10\]",
+        r"\bnow\([^)]*\)[^\n]*\[:10\]",
+        r"\b(?:utcnow|today)\([^)]*\)[^\n]*\[:10\]",
+    )
+    found = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        if path.name == "test_local_day.py":
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if any(re.search(p, line) for p in patterns):
+                found.append(f"{path.relative_to(ROOT)}:{number}")
+    assert found == [], (
+        "take the person's day through engine.local_day (`day_of`, `day_text`, `maybe_day`) or engine.today.local_day, "
+        "never by slicing a clock value: " + ", ".join(found)
+    )

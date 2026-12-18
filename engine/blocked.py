@@ -11,10 +11,11 @@ actions. Reads only.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine import action_reads
 from engine.firm_due import firm_due
 from engine.local_day import maybe_day
 from engine.names import People
@@ -100,21 +101,35 @@ def blocker_of(view: Any, hold: dict[str, Any] | None, people: People, here: Zon
     return Blocker("question", target, data["title"], state, people.name(asked) if asked else None, sent)
 
 
+def hold_ends(day: date, here: Any) -> str:
+    """When a hold given a day ends: the start of that day in the person's time zone, as a moment."""
+    return datetime.combine(day, datetime.min.time(), tzinfo=here).isoformat()
+
+
 def standing_hold(
     view: Any,
     data: dict[str, Any],
     people: People | None = None,
     here: ZoneInfo | None = None,
     pm: str | None = None,
+    now: datetime | None = None,
+    today: date | None = None,
 ) -> dict[str, Any] | None:
-    """The hold an action still stands under, or None. A hold whose blocker is over (an answered question, a finished or
-    dropped action) no longer holds: the action is due, chased, reminded and offered again by its own dates. A hold on
-    the person's own action that waits on the person themselves (`people` or `pm` says who they are) isn't blocked
-    anywhere: it is their own to-do, so it doesn't stand either. A hold with only words, or one whose blocker is gone,
-    stands as written. Every line, list and packet that says "on hold" asks this, so they agree."""
+    """The hold an action still stands under, or None. A hold whose day has come (`until`, the start of that day in the
+    person's time zone, on or before `today`, or at or before `now`) ends on its own, and so does a hold whose blocker
+    is over (an answered question, a finished or dropped action): the action is due, chased, reminded and offered again
+    by its own dates. A hold on the person's own action that waits on the person themselves (`people` or `pm` says who
+    they are) isn't blocked anywhere: it is their own to-do, so it doesn't stand either. A hold with only words, or
+    one whose blocker is gone, stands as written. Every line, list and packet that says "on hold" asks this, so they
+    agree."""
     hold = data.get("on_hold")
     if not hold:
         return None
+    if hold.get("until"):
+        ends = datetime.fromisoformat(str(hold["until"]))
+        # `today` is a day on the person's clock, and the end moment is the start of a day on it too.
+        if (ends.date() <= today) if today is not None else (now or datetime.now(UTC)) >= ends:
+            return None
     if own_wait(view, data, pm or getattr(people, "pm", None)):
         return None
     found = blocker_of(view, hold, people if people is not None else ViewNames(view), here)
@@ -135,7 +150,7 @@ def overdue_day(
     if data.get("status") != "open":
         return None
     due = firm_due(data)
-    if due is None or due >= today or standing_hold(view, data, people, here, pm):
+    if due is None or due >= today or standing_hold(view, data, people, here, pm, today=today):
         return None
     return due
 
@@ -176,7 +191,7 @@ def holds_up(view: Any, people: People | None = None) -> dict[str, list[str]]:
     rows and Top priorities share."""
     found: dict[str, list[str]] = {}
     names = people if people is not None else ViewNames(view)
-    for stored in view.list("action"):
+    for stored in action_reads.open_only(view):
         data = stored.data
         if data.get("status") != "open":
             continue
@@ -221,7 +236,7 @@ def blocked_actions(source: Any, people: People | None = None) -> BlockedCount:
     if people is None:
         people = ViewNames(view)
     pm = getattr(people, "pm", None)
-    for stored in view.list("action"):
+    for stored in action_reads.open_only(view):
         data = stored.data
         if data.get("status") != "open":
             continue

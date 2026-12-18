@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { Refuse, besidePane, fakeApi, renderApp } from "../test-utils";
+import { Refuse, besidePane, fakeApi, renderApp, taskDisclosure } from "../test-utils";
 import { PluginRows, usePluginToday } from "./PluginToday";
 import { QueueGroup } from "./QueueGroup";
 import { WhatChanged } from "./WhatChanged";
@@ -85,15 +85,41 @@ test("a person action opens its review for the line's record, labelled from what
   expect(calls.find((c) => c.route === "POST plugin-actions/demo/check/preview")?.body).toEqual({ target: about, choices: {} });
 });
 
-test("a kind of work starts at once with a toast", async () => {
+test("a line whose kind of work needs a note asks for it before it starts", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET plugin-today": () => [line({ about, action: "demo/read-through", action_is: "task" })],
-    [`GET task-kinds?${on}`]: () => [{ name: "demo/read-through", label: "Read it through", on: about.kind }],
+    [`GET task-kinds?${on}`]: () => [{ name: "demo/read-through", label: "Read it through", on: about.kind, needs_note: true }],
+    "GET disclosure": () => taskDisclosure({ task: "demo/read-through" }),
     "POST task-kinds/demo/read-through/start": () => ({ request: "REQ-1" }),
   });
   renderApp(<PluginToday />);
   await user.click(await screen.findByRole("button", { name: "Read it through" }));
+  expect(calls.some((c) => c.route === "POST task-kinds/demo/read-through/start")).toBe(false);
+  const note = await screen.findByRole("dialog", { name: "Read it through" });
+  await user.type(within(note).getByRole("textbox", { name: "What should it work from?" }), "Look for the date.");
+  // The line saying where it goes is on screen, and Start is on, before it is pressed.
+  expect(await within(note).findByText("Priced per use.")).toBeInTheDocument();
+  await waitFor(() => expect(within(note).getByRole("button", { name: "Start" })).toBeEnabled());
+  await user.click(within(note).getByRole("button", { name: "Start" }));
+  expect(await screen.findByText("Started: Read it through")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST task-kinds/demo/read-through/start")?.body).toEqual({ about, note: "Look for the date." });
+});
+
+test("a kind of work shows where it goes, then starts with a toast", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET plugin-today": () => [line({ about, action: "demo/read-through", action_is: "task" })],
+    [`GET task-kinds?${on}`]: () => [{ name: "demo/read-through", label: "Read it through", on: about.kind }],
+    "GET disclosure": () => taskDisclosure({ task: "demo/read-through" }),
+    "POST task-kinds/demo/read-through/start": () => ({ request: "REQ-1" }),
+  });
+  renderApp(<PluginToday />);
+  await user.click(await screen.findByRole("button", { name: "Read it through" }));
+  const step = await screen.findByRole("dialog", { name: "Read it through" });
+  expect(await within(step).findByText("Priced per use.")).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST task-kinds/demo/read-through/start")).toBe(false);
+  await user.click(within(step).getByRole("button", { name: "Start" }));
   expect(await screen.findByText("Started: Read it through")).toBeInTheDocument();
   expect(calls.find((c) => c.route === "POST task-kinds/demo/read-through/start")?.body).toEqual({ about, note: "" });
 });
@@ -228,7 +254,7 @@ test("go gives the go to the queued request with the version read, shows its est
   let given = false;
   const calls = fakeApi({
     "GET plugin-today": () => [core("go", { kind: "request", id: "REQ-4" })],
-    "GET changes": () => [given ? change({ state: "running", approval: "granted" }) : change()],
+    "GET changes/REQ-4": () => (given ? change({ state: "running", approval: "granted" }) : change()),
     "POST requests/REQ-4/go": () => {
       given = true;
       return { ok: "queued" };
@@ -242,16 +268,20 @@ test("go gives the go to the queued request with the version read, shows its est
   // The refreshed request no longer waits, so the line's button becomes the record's.
   expect(await screen.findByRole("button", { name: "Open" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  // The go reads the one request it gives the go to, never the list of every change.
+  expect(calls.map((c) => c.route)).toContain("GET changes/REQ-4");
+  expect(calls.map((c) => c.route)).not.toContain("GET changes");
 });
 
 test("go on a request that no longer waits just opens it", async () => {
-  fakeApi({
+  const calls = fakeApi({
     "GET plugin-today": () => [core("go", { kind: "request", id: "REQ-4" })],
-    "GET changes": () => [],
+    "GET changes/REQ-4": () => change({ state: "running", approval: "granted" }),
   });
   renderApp(<PluginToday />);
   expect(await screen.findByRole("button", { name: "Open" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(calls.map((c) => c.route)).not.toContain("GET changes");
 });
 
 test("answer asks for the question's line where Today's queue holds it, and opens no record then", async () => {

@@ -13,8 +13,8 @@ from email.utils import parseaddr
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from engine import action_reads, called_off, deliveries, entry_rules, own_repeats, repeats
 from engine import agenda as agenda_module
-from engine import called_off, deliveries, entry_rules, own_repeats, repeats
 from engine.blocked import Blocker, blocker_of, own_wait
 from engine.connectors import moment
 from engine.contacts import all_values
@@ -56,6 +56,11 @@ class AgendaItem:
     made_by: str | None = None
     #: For an own entry the assistant called off because a later mail cancelled it: that mail's words.
     called_off_why: str | None = None
+    #: For an own entry: a stretch of time the person doesn't attend at a moment (a reservation, a stay, a delivery
+    #: window). It shows on the schedule and never makes a clash.
+    window: bool = False
+    #: For an own entry the person said is the same appointment as a calendar event: that event's saved item.
+    same_as: str | None = None
 
 
 @dataclass
@@ -123,7 +128,10 @@ def agenda(
     kept = {
         (e.data["source"], e.data["key"]): e for e in view.list("event") if e.data.get("key") and e.data.get("source")
     }
-    with_todo = {a.data["event"] for a in view.list("action") if a.data.get("event")}
+    with_todo = view.derived(
+        "entries with a to-do",
+        lambda: frozenset(a.data["event"] for a in view.shared_having("action", ("event",)) if a.data.get("event")),
+    )
     deleted_sources = {s.id for s in cfg.watch.sources if getattr(s, "role", None) == "deleted"}
     mine, names = entry_rules.identity(view, cfg) if deleted_sources else (set(), set())
     uids: dict[int, str] = {}
@@ -163,7 +171,23 @@ def agenda(
                 uids[id(item)] = str(event["uid"])
             found.append(item)
     found.sort(key=lambda a: (a.days[0], a.held, not a.all_day, _sort_key(a, here), a.title))
-    return [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg)]
+    return _one_entry_when_same(
+        [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg)]
+    )
+
+
+def _one_entry_when_same(items: list[AgendaItem]) -> list[AgendaItem]:
+    """An own entry the person said is the same appointment as a calendar event is listed once, as that event, which
+    keeps the entry's source in `also_in`. An entry whose event isn't in the list stays."""
+    events = {f"{i.snapshot}#{i.start}": i for i in items if not i.own}
+    out = []
+    for item in items:
+        twin = events.get(item.same_as) if item.own and item.same_as else None
+        if twin is None:
+            out.append(item)
+        elif item.source and item.source != twin.source and item.source not in twin.also_in:
+            twin.also_in.append(item.source)
+    return out
 
 
 def _instant(item: AgendaItem) -> str:
@@ -311,6 +335,8 @@ def _own_entries(
                     occurrence=_local_text(was, here) if was is not None else None,
                     made_by="assistant" if entry.id in made else "person",
                     called_off_why=data.get("called_off_why") if data.get("cancelled") else None,
+                    window=bool(data.get("window")) or bool(data.get("delivery")),
+                    same_as=data.get("same_as"),
                 )
             )
     return sorted(
@@ -320,7 +346,7 @@ def _own_entries(
 
 def _made_by_assistant(view: Any) -> set[str]:
     """The ids of the calendar entries whose first change was an AI run's (one read of the ledger for all of them)."""
-    runs = {c.id for c in view.shared_list("changeset") if c.data.get("run")}
+    runs = set(view.ids_with_run())
     first: dict[str, str] = {}
     for row in view.ledger(kind="event"):
         first.setdefault(row["record_id"], row["changeset"])
@@ -415,9 +441,12 @@ def arrived(store: Any, cfg: Any, now: datetime) -> Inbox:
     }
     from engine.handled import _mail_requests
 
-    handed = _mail_requests(view)
     ids: dict[int, set[str]] = {}
-    for snap in view.list("snapshot"):
+    # The messages that arrived in the window are read through the index on the day they arrived (from a day early, for
+    # a time written with an offset); the exact moment is checked here.
+    wanted = (since - timedelta(days=1)).astimezone(UTC).date().isoformat()
+    window: list[Any] = []
+    for snap in view.snapshots_received_since(wanted):
         data = snap.data
         message = data.get("message")
         if data.get("gone") or not message or not message.get("received"):
@@ -437,6 +466,11 @@ def arrived(store: Any, cfg: Any, now: datetime) -> Inbox:
         if data.get("closed_by"):
             left_out += 1
             continue
+        window.append(snap)
+    handed = _mail_requests(view, [(s.data["source"], s.data["key"]) for s in window])
+    for snap in window:
+        data = snap.data
+        message = data["message"]
         sender, address = _sender_shown(message.get("sender"), known)
         held = [r for r in handed.get((data["source"], data["key"]), []) if r.data.get("source")]
         row = Arrived(
@@ -519,13 +553,15 @@ def todo(store: Any, cfg: Any, now: datetime) -> list[Todo]:
     view = store.read()
     people = People(store, cfg)
     found = []
-    for action in view.list("action"):
+    for action in action_reads.open_only(view):
         data = action.data
-        if data.get("status") != "open" or not any(o.get("person") == me for o in data.get("owners") or []):
+        if not any(o.get("person") == me for o in data.get("owners") or []):
             continue
         due = date.fromisoformat(str(data["due"])) if data.get("due") else None
         firm = firm_due(data)
         hold = data.get("on_hold")
+        if hold and hold.get("until") and datetime.fromisoformat(str(hold["until"])).date() <= today_here:
+            hold = None  # its day has come: it is due again by its own date
         blocker = blocker_of(view, hold, people, here)
         if blocker is not None and blocker.resolved:
             hold = None  # what it waited on is over: it is due again by its own date, and goes first

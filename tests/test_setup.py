@@ -219,17 +219,9 @@ def test_steps_say_what_is_done_and_can_be_skipped(tmp_path):
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
     steps = {s["id"]: s for s in c.get(f"{api}/setup").json()["steps"]}
-    assert list(steps)[:9] == [
-        "workspace",
-        "work",
-        "ai",
-        "mail",
-        "backup",
-        "people",
-        "template",
-        "first_note",
-        "addons",
-    ]
+    # The steps a person walks come in this order; a step added between them breaks nothing, one moved or dropped does.
+    order = ["workspace", "work", "ai", "mail", "backup", "people", "template", "first_note", "addons"]
+    assert [s for s in steps if s in order] == order
     assert not steps["first_note"]["done"]
     assert c.post(f"{api}/setup/first_note/skip").status_code == 200
     view = c.get(f"{api}/setup").json()
@@ -522,16 +514,16 @@ def test_a_restart_that_fails_says_how_to_start_again(monkeypatch, capsys):
     assert "couldn't restart by itself" in err and "cockpit serve -w ws" in err
 
 
-def test_a_restart_never_starts_the_demo_over_or_opens_another_tab(monkeypatch):
+def test_a_restart_never_starts_a_workspace_over_or_opens_another_tab(monkeypatch):
     import engine.cli
 
     ran = []
     monkeypatch.setattr(engine.cli.os, "execv", lambda exe, args: ran.append(args))
     monkeypatch.setattr(engine.cli.os, "name", "posix")
-    monkeypatch.setattr(engine.cli.sys, "orig_argv", ["python", "cockpit", "demo", "~/d", "--fresh", "--open"])
+    monkeypatch.setattr(engine.cli.sys, "orig_argv", ["python", "cockpit", "serve", "~/d", "--fresh", "--open"])
     monkeypatch.delenv(engine.cli.RESTARTED, raising=False)
     engine.cli.restart_self()
-    assert ran and "--fresh" not in ran[0] and ran[0][-3:] == ["demo", "~/d", "--open"]
+    assert ran and "--fresh" not in ran[0] and ran[0][-3:] == ["serve", "~/d", "--open"]
     assert engine.cli.os.environ.get(engine.cli.RESTARTED) == "1"  # read once by the new start, then dropped
 
 
@@ -612,6 +604,81 @@ def test_a_key_the_service_refuses_is_said_in_plain_words(tmp_path, monkeypatch)
     c, api = client(ws, cfg, store)
     service = next(k for k in c.get(f"{api}/ai/endpoints").json() if k["needs_key"] and k["base_url"])
     listed = c.post(f"{api}/ai/models", json={"endpoint": service["id"], "key": "wrong"}).json()
+    assert listed["models"] == [] and "didn't accept the key" in listed["problem"]
+
+
+def add_a_saved_account(c, api, name="saved"):
+    kind = next(k for k in c.get(f"{api}/ai/endpoints").json() if k["needs_key"] and k["base_url"] and k["key_url"])
+    fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
+    done = c.post(
+        f"{api}/ai/accounts",
+        json={
+            "name": name,
+            "adapter": kind["adapter"],
+            "endpoint": kind["id"],
+            "base_url": kind["base_url"],
+            "key": "saved-key-value",
+            "models": {"everyday": "model-a", "harder": "model-b"},
+            "use": {"routine": "everyday", "deep": "harder"},
+            "fingerprint": fingerprint,
+        },
+    )
+    assert done.status_code == 200, done.text
+
+
+def test_the_models_of_a_saved_account_are_listed_with_its_saved_key_and_an_unknown_account_is_refused(
+    tmp_path, monkeypatch
+):
+    from engine.ai import adapters
+
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    add_a_saved_account(c, api)
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, COMMON, a_service(seen=seen))
+    listed = c.post(f"{api}/ai/models", json={"endpoint": "", "account": "saved"})
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert [m["id"] for m in body["models"]] == ["model-a", "model-b"] and body["problem"] is None
+    assert seen and seen[0].headers["authorization"] == "Bearer saved-key-value"
+    assert "saved-key-value" not in listed.text  # the key never leaves the server
+    assert c.post(f"{api}/ai/models", json={"endpoint": "", "account": "nobody-here"}).status_code == 404
+
+
+def test_an_agent_that_lists_no_models_offers_the_catalogs_and_says_they_are_examples(tmp_path):
+    """Batch 1A: a command-line agent doesn't list its own models. Its list is the catalog's models it is known to
+    take, marked as examples, so the screen says so and the person may type another; nothing is run."""
+    import yaml
+
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    kind = next(e for e in known_endpoints() if e["adapter"] == "cli-agent" and e["model_examples"])
+    path = ws.config_dir / "ai.yaml"
+    data = yaml.safe_load(path.read_text())
+    data.setdefault("providers", {})["agent"] = {
+        "adapter": "cli-agent",
+        "kind": kind["id"],
+        "label": "Agent",
+        "models": {"everyday": "an-agent-model"},
+        "agent": {"command": [kind["program"], "-p"]},
+    }
+    path.write_text(yaml.safe_dump(data))
+    listed = c.post(f"{api}/ai/models", json={"endpoint": "", "account": "agent"})
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    examples = kind["model_examples"]
+    assert body["examples_only"] is True and body["problem"] is None
+    assert {m["id"] for m in body["models"]} <= set(examples) and body["models"]
+
+
+def test_a_saved_account_whose_service_refuses_it_says_why_in_plain_words(tmp_path, monkeypatch):
+    from engine.ai import adapters
+
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    add_a_saved_account(c, api)
+    monkeypatch.setitem(adapters.ADAPTERS, COMMON, a_service(status=401))
+    listed = c.post(f"{api}/ai/models", json={"endpoint": "", "account": "saved"}).json()
     assert listed["models"] == [] and "didn't accept the key" in listed["problem"]
 
 

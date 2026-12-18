@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from engine import action_reads
 from engine.blocked import standing_hold
 from engine.promises import is_promise
 from engine.storage import StoreError, WriteContext
@@ -88,52 +89,58 @@ def date_moves(view: Any) -> dict[str, int]:
     return counts
 
 
-def _open_own(view: Any, me: str | None, d: dict[str, Any]) -> bool:
-    """Whether an action is the person's own, open, and not waiting on a hold or a reply."""
-    if d.get("status") != "open" or d.get("reply_owed") or standing_hold(view, d, pm=me):
+def _open_own(view: Any, me: str | None, d: dict[str, Any], now: datetime | None = None) -> bool:
+    """Whether an action is the person's own, open, and not waiting on a hold or a reply. A hold ends against `now`, the
+    clock of the run that asks."""
+    if d.get("status") != "open" or d.get("reply_owed") or standing_hold(view, d, pm=me, now=now):
         return False
     return bool(me) and any(o.get("person") == me for o in d.get("owners") or [])
 
 
-def moved_todos(store: Any, cfg: Any) -> list[Found]:
+def moved_todos(store: Any, cfg: Any, now: datetime | None = None) -> list[Found]:
     """The person's own to-dos that are not promises and whose day has moved `moved_times` times, most moves first. A
     repeating one is left out: it is meant to come round."""
     needed = cfg.steward.patterns.moved_times
-    return _moved(store, cfg, needed, MOVED, promise=False)
+    return _moved(store, cfg, needed, MOVED, promise=False, now=now)
 
 
-def redated_promises(store: Any, cfg: Any) -> list[Found]:
+def redated_promises(store: Any, cfg: Any, now: datetime | None = None) -> list[Found]:
     """The promises the person made whose day has moved `redated_times` times, most moves first."""
-    return _moved(store, cfg, cfg.steward.patterns.redated_times, REDATED, promise=True)
+    return _moved(store, cfg, cfg.steward.patterns.redated_times, REDATED, promise=True, now=now)
 
 
-def _moved(store: Any, cfg: Any, needed: int, state: str, *, promise: bool) -> list[Found]:
+def _moved(store: Any, cfg: Any, needed: int, state: str, *, promise: bool, now: datetime | None = None) -> list[Found]:
     if needed <= 0:
         return []
     view = store.read()
     me = _me(store, cfg)
     moves = date_moves(view)
     found = []
-    for record in view.list("action"):
+    for record in view.shared_among("action", [i for i, n in moves.items() if n >= needed]):
         d = record.data
         count = moves.get(record.id, 0)
         if count < needed or is_promise(d) != promise or d.get("repeat") or d.get("occurrence_of"):
             continue
-        if _open_own(view, me, d):
+        if _open_own(view, me, d, now):
             found.append(Found(state, record.id, [record.id], count, str(d["text"])))
     return sorted(found, key=lambda f: (-f.count, f.subject))
 
 
-def owed_replies(store: Any, cfg: Any) -> list[Found]:
+def owed_replies(store: Any, cfg: Any, now: datetime | None = None) -> list[Found]:
     """People the person owes `owed_replies` or more replies, the most first. Replies on hold are not owed yet."""
     needed = cfg.steward.patterns.owed_replies
     if needed <= 0:
         return []
     view = store.read()
     by_person: dict[str, list[Any]] = {}
-    for record in view.list("action"):
+    for record in action_reads.open_only(view):
         d = record.data
-        if not d.get("reply_owed") or d.get("status") != "open" or not d.get("asker") or standing_hold(view, d):
+        if (
+            not d.get("reply_owed")
+            or d.get("status") != "open"
+            or not d.get("asker")
+            or standing_hold(view, d, now=now)
+        ):
             continue
         by_person.setdefault(str(d["asker"]), []).append(record)
     found = [
@@ -144,9 +151,9 @@ def owed_replies(store: Any, cfg: Any) -> list[Found]:
     return sorted(found, key=lambda f: (-f.count, f.subject))
 
 
-def all_found(store: Any, cfg: Any) -> list[Found]:
-    """Every pattern found, by kind: moved to-dos, re-dated promises, then replies owed."""
-    return [*moved_todos(store, cfg), *redated_promises(store, cfg), *owed_replies(store, cfg)]
+def all_found(store: Any, cfg: Any, now: datetime | None = None) -> list[Found]:
+    """Every pattern found, by kind: moved to-dos, re-dated promises, then replies owed. Holds end against `now`."""
+    return [*moved_todos(store, cfg, now), *redated_promises(store, cfg, now), *owed_replies(store, cfg, now)]
 
 
 # ---- what a keep or a snooze marks ----

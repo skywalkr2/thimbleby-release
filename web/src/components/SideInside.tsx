@@ -43,7 +43,7 @@ export function SideInside(props: { id: string }) {
           {inside.map((p) => (
             <Row
               key={p.id}
-              title={<a href={viewHref(recordView("project", p.id))}>{p.name}</a>}
+              title={<a href={viewHref(recordView("project", p.id))} data-row-link="">{p.name}</a>}
               meta={
                 [p.open_actions > 0 ? tn("projects.open_actions", p.open_actions) : "", p.open_questions > 0 ? tn("projects.open_questions", p.open_questions) : ""]
                   .filter(Boolean)

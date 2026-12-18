@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import type { SettingsSection } from "../lib/views";
@@ -1107,7 +1107,8 @@ test("the business page holds its sides with Rename, the words that mean it, and
   );
   const first = open("business");
   expect(await screen.findByRole("heading", { level: 2, name: "Your business" })).toBeInTheDocument();
-  expect(await screen.findByText("Orchard Press")).toBeInTheDocument();
+  // The name is on its row and on its hours row.
+  expect((await screen.findAllByText("Orchard Press")).length).toBe(2);
   // Rename and Remove are in the row's menu, and Add a business is the page's one filled button.
   expect(screen.getByRole("button", { name: "More actions for Orchard Press" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Rename Orchard Press" })).toBeNull();
@@ -1236,7 +1237,7 @@ const ACCOUNT: S["AiAccountView"] = {
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -2054,6 +2055,19 @@ test("Settings names the build by its number and commit when the installer stamp
   api(ITEMS, { "GET runtime-config": () => rcFixture({ version: "9.8.7", build_number: 52, build_commit: "630a595" }) });
   open();
   expect(await screen.findByText("Version 9.8.7, build 52 (630a595)")).toBeInTheDocument();
+});
+
+test("Settings says who made the app only when the installer stamped a maker, and a source run says nothing of it", async () => {
+  api(ITEMS, {
+    "GET runtime-config": () => rcFixture({ version: "9.8.7", build_number: 52, build_commit: "630a595", build_maker: "Example Maker" }),
+  });
+  open();
+  expect(await screen.findByText("Made by Example Maker")).toBeInTheDocument();
+  cleanup();
+  api(ITEMS, { "GET runtime-config": () => rcFixture({ version: "9.8.7" }) });
+  open();
+  await screen.findByText("Version 9.8.7, run from source, not an installed build");
+  expect(screen.queryByText(/Made by/)).toBeNull();
 });
 
 test("Today holds the working-hours hold as one clear switch with a one-line explanation, on by default, and turning it off is one click (S-0527)", async () => {

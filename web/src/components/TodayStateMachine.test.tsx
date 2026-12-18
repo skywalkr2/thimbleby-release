@@ -69,7 +69,8 @@ function start(initial: Line[] = [owner, review, send], extra: Routes = {}) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   const calls = fakeApi({
     "GET today/queue": () => server.lines,
-    "GET changes": () => [change()],
+    "GET changes/REQ-1": () => change(),
+    "GET changes/asking/Q-9": () => change(),
     "GET followups": () => [],
     "GET plugin-today": () => [],
     "GET stages/records": () => [],
@@ -122,15 +123,15 @@ async function oneLineEach(where: string, server: { lines: Line[] }) {
   const seen = (text: string) => within(pane).queryAllByText(text, { selector: "li *, li" }).length;
   expect(seen(OWNER_TEXT) + seen(`Pick an owner for “${OWNER_TEXT}”`), `${where}: the owner question's words`).toBe(server.lines.includes(owner) ? 1 : 0);
   for (const text of TODO_TEXTS) expect(seen(text), `${where}: ${text}`).toBeLessThanOrEqual(1);
-  // The counts: the heading's, the pane's, each group's and the menu's.
+  // The counts: the heading's, the pane's, the one list's rows and the menu's.
   const header = document.querySelector("h1, [data-page-header]")?.parentElement?.textContent ?? "";
   const heading = numbers(/(\d+) things? need you/g, header);
   const pane2 = screen.queryAllByText(/^\d+$/, { selector: "[aria-hidden]" }).filter((e) => e.closest("[aria-label='Needs you'], section[aria-labelledby], [role='region']") && !e.closest("li"));
-  const groups = Array.from(document.querySelectorAll<HTMLElement>("h3 > span[aria-hidden]")).map((e) => Number(e.textContent?.replace(/\D/g, "")));
+  const listRows = document.querySelectorAll("[data-queue-list] > li [data-queue-line]").length;
   if (expected > 0) {
     for (const n of heading) expect(n, `${where}: heading count`).toBe(expected);
     expect(heading.length, `${where}: the heading says the count`).toBeGreaterThan(0);
-    expect(groups.reduce((a, b) => a + b, 0), `${where}: group counts ${groups.join("+")}`).toBe(expected);
+    expect(listRows, `${where}: rows in the one list`).toBe(expected);
     expect(Number(screen.getByTestId("menu-count").textContent), `${where}: menu count`).toBe(expected);
     expect(pane2.length, `${where}: pane count`).toBeGreaterThan(0);
   }
@@ -150,7 +151,7 @@ test("a person's actions on Today never add a line, every item keeps one line, a
 
   // Open: the review's items show under it; no line is added.
   await user.click(screen.getByRole("button", { name: "Look over" }));
-  await within(document.querySelector<HTMLElement>("[data-queue-line='review']")!).findByText(TODO_TEXTS[0]);
+  await within(document.querySelector<HTMLElement>("[data-review-sheet]") ?? document.querySelector<HTMLElement>("[data-queue-line='review']")!).findByText(TODO_TEXTS[0]);
   await oneLineEach("after opening the review", server);
 
   // Confirm, then Undo: the line goes, and comes back as the same one line.
@@ -185,4 +186,19 @@ test("a question is said once: its words are on its line and not again in the an
   await user.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByRole("textbox");
   expect(screen.getAllByText(words)).toHaveLength(1);
+});
+
+test("the menu's count is the number of rows in the list it opens, with a line of the setup group beside it", async () => {
+  // A setup line is shown on its own card and is no part of the list or the count; the count and the list agree.
+  const setup = line("backup", "setup", { key: "backup", text: "Finish setting up" });
+  start([owner, send, setup]);
+  await waitFor(() => expect(document.querySelectorAll("[data-queue-list] > li [data-queue-line]")).toHaveLength(2));
+  expect(Number(screen.getByTestId("menu-count").textContent)).toBe(2);
+});
+
+test("with nothing to do the menu shows no number beside the list's all-clear card, never a stale one", async () => {
+  start([]);
+  await screen.findAllByText(/all clear|nothing needs you/i);
+  expect(document.querySelectorAll("[data-queue-list] > li [data-queue-line]")).toHaveLength(0);
+  expect(Number(screen.getByTestId("menu-count").textContent)).toBe(0);
 });

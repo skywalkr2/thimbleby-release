@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any
 
+from engine import action_reads
 from engine.automatic_mail import classify_automatic
 from engine.blocked import standing_hold
 from engine.contacts import all_values
@@ -250,12 +251,13 @@ def message_excerpt(read: Read | None) -> str | None:
     return kept if len(kept) <= MESSAGE_CHARS else kept[: MESSAGE_CHARS - 1].rstrip() + "\u2026"
 
 
-def plan(ws: Any, reader: Any) -> list[Owed]:
-    """The open replies owed, oldest message first: actions marked as a reply owed that are open and not on hold."""
+def plan(ws: Any, reader: Any, now: datetime | None = None) -> list[Owed]:
+    """The open replies owed, oldest message first: actions marked as a reply owed that are open and not on hold (a hold
+    ends against `now`, the clock of the run that asks)."""
     found: list[Owed] = []
-    for action in reader.list("action"):
+    for action in action_reads.open_only(reader):
         d = action.data
-        if not d.get("reply_owed") or d.get("status") != "open" or standing_hold(reader, d):
+        if not d.get("reply_owed") or d.get("status") != "open" or standing_hold(reader, d, now=now):
             continue
         source = reader.get("source", d["replies_to"]) if d.get("replies_to") else None
         read = read_message(_read_source(ws, source), None) if source is not None else None

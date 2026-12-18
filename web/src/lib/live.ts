@@ -2,9 +2,10 @@
 // No polling. The browser's own offline and online events count too, so a lost connection shows within moments.
 import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EVENTS_PATH } from "./api";
+import { asBackground, EVENTS_PATH } from "./api";
 import { AuthEventSource } from "./event-stream";
 import { leaveFetching } from "./ready";
+import { readVersionOf } from "./read-version";
 
 export type LiveState = "connecting" | "live" | "offline";
 
@@ -45,10 +46,15 @@ const WEEK = "week-ahead";
 
 /** The query families each kind of record affects (the first part of their keys). */
 const AFFECTS: Record<string, string[]> = {
-  request: CHANGES,
+  // The note about learning from older mail (today/learning) follows the requests that read it: one finishing ends the batch.
+  request: [...CHANGES, "today/learning"],
   changeset: CHANGES,
   run: CHANGES,
   source: SOURCES,
+  // A snooze or put-off is a signal: it takes an item off Follow-ups' Waiting and Today's chase (Today's lines, in CHANGES) until
+  // its day (engine/deferral.py), and taking it back brings the item back. The stream names Follow-ups and the people views
+  // for those signals alone (`touched_families` in `engine/deferral.py`), so a signal of any other kind, such as a kept review,
+  // does not read them.
   signal: CHANGES,
   lesson: LEARNING,
   glossary_entry: [...LEARNING, WEEK],
@@ -59,10 +65,10 @@ const AFFECTS: Record<string, string[]> = {
   action: [...FOLLOWUPS, WEEK],
   fact: ["notes", "changes", "today", "record", "record-page", "projects", WEEK],
   note: ["notes", "changes", "today", "record", "record-page", "projects"],
-  person: ["people", "followups", "waiting", "today", "me", "setup", "organizations", "teams", "record", "record-page", WEEK],
+  person: ["people", "side-people", "person-memberships", "followups", "waiting", "today", "me", "setup", "organizations", "teams", "record", "record-page", WEEK],
   team: ["people", "organizations", "teams", "followups", "record", "record-page"],
   organization: ["organizations", "people", "record", "record-page"],
-  project: ["projects", "business", "followups", "waiting", "today", "stages", "panels", "setup", "record", "record-page", "notes"],
+  project: ["projects", "side-holidays", "business", "followups", "waiting", "today", "stages", "panels", "setup", "record", "record-page", "notes"],
   // What waits to go out (a message, an entry, a file): its screen, Today's lines for it and what changed.
   act: ["acts", "changes", "status"],
   file: FILES,
@@ -223,28 +229,65 @@ function invalidateWith(client: QueryClient, data: string, done?: Set<Query>): P
 }
 
 /** The queries whose lines the person is looking at and answering: read before the rest, because the server answers the reads
- * of a busy moment more or less together, and a line that has been dealt with must not wait behind every other screen's read. */
+ * of a busy moment more or less together, and a line that has been dealt with must not wait behind every other screen's read.
+ * Today's lines, unless the screen on display names its own (`useReadsFirst`): the menu's count keeps Today's queue read on every
+ * screen, and a row the person just added to another screen's list must not wait behind it. */
 const READ_FIRST: ReadonlySet<string> = new Set(["today/queue"]);
+/** The families each screen on display has named, the last one shown last. */
+const shownFirst: Array<ReadonlySet<string>> = [];
+
+/** Names the families the screen on display draws its rows from, read first after any change for as long as it is shown. */
+export function useReadsFirst(families: readonly string[]): void {
+  const named = families.join("\n");
+  useEffect(() => {
+    const set: ReadonlySet<string> = new Set(named.split("\n"));
+    shownFirst.push(set);
+    return () => {
+      const at = shownFirst.lastIndexOf(set);
+      if (at >= 0) shownFirst.splice(at, 1);
+    };
+  }, [named]);
+}
 /** How long the rest waits for the first reads before it starts anyway, so a slow first read never holds the others back for long. */
 export const READ_FIRST_HEAD_START_MS = 1500;
+
+/** The one repeat owed for a query whose read is out, shared by every round that asks while that same read is out (`after`, the read's
+ * own promise); cleared when it starts. A round that asks once another read has replaced it owes a repeat of its own, after the new read,
+ * which may have begun before the round's news. */
+const owedRepeats = new WeakMap<Query, { after: Promise<unknown> | undefined; repeat: Promise<unknown> }>();
 
 /** Marks every query the predicate names as out of date, then reads the ones on screen: the lines first, the others once those have
  * answered (or after a short head start). With `joinOut`, a read already out is not cancelled: its answer is used the moment it
  * comes (a cancelled read's answer is thrown away, and under load each cancel started a read that took as long again), and the
  * query is read once more after it, so news the read began too early to see is not lost. Without it, a read out is replaced, as a
  * read that began before the person's own write has nothing of it. */
-export function readInOrder(client: QueryClient, wanted: (query: Query) => boolean, joinOut = false, started?: () => void): Promise<void> {
+export function readInOrder(client: QueryClient, wanted: (query: Query) => boolean, joinOut = false, started?: () => void, background = false): Promise<void> {
   void client.invalidateQueries({ predicate: wanted, refetchType: "none" });
   const active = client.getQueryCache().findAll({ predicate: wanted, type: "active" });
-  const first = active.filter((query) => inFamilies(query.queryKey, READ_FIRST));
+  const firstFamilies = shownFirst.at(-1) ?? READ_FIRST;
+  const first = active.filter((query) => inFamilies(query.queryKey, firstFamilies));
   const rest = active.filter((query) => !first.includes(query));
-  const readOne = (one: Query): Promise<unknown> =>
-    joinOut && one.state.fetchStatus === "fetching"
-      ? client
-          .refetchQueries({ predicate: (query) => query === one }, { cancelRefetch: false })
-          .catch(() => undefined)
-          .then(() => client.refetchQueries({ predicate: (query) => query === one }))
-      : client.refetchQueries({ predicate: (query) => query === one });
+  // With `background`, each read is started inside the background scope (`asBackground`), including the second one after a read joined.
+  const fetchOne = (one: Query, options?: { cancelRefetch: boolean }) => {
+    const start = () => client.refetchQueries({ predicate: (query) => query === one }, options);
+    return background ? asBackground(start) : start();
+  };
+  const readOne = (one: Query): Promise<unknown> => {
+    if (!(joinOut && one.state.fetchStatus === "fetching")) return fetchOne(one);
+    // A repeat already owed for this query is shared by every round that asks while the same read is out.
+    const out = one.promise;
+    const owedAlready = owedRepeats.get(one);
+    if (owedAlready && owedAlready.after === out) return owedAlready.repeat;
+    const repeat: Promise<unknown> = fetchOne(one, { cancelRefetch: false })
+      .catch(() => undefined)
+      .then(() => {
+        // The repeat starts now: the debt is paid, and a round that asks from here owes the next one.
+        if (owedRepeats.get(one)?.repeat === repeat) owedRepeats.delete(one);
+        return fetchOne(one, { cancelRefetch: false });
+      });
+    owedRepeats.set(one, { after: out, repeat });
+    return repeat;
+  };
   // `started` is called each time a group's reads have been sent, for a caller that marks the reads under way.
   const readAll = (queries: Query[]) => {
     const done = Promise.all(queries.map(readOne)).then(() => undefined);
@@ -309,7 +352,7 @@ function applyEvent(client: QueryClient, data: string, done?: Set<Query>): Promi
   // A read already out is not cancelled by news that arrives after it started (see `readInOrder`).
   // A change this page did not make: its reads are not what the ready mark waits for. The page's own write just before it (the echo)
   // is read by that write, which counts.
-  const reads = readInOrder(client, (query) => matching.includes(query), true, echo ? undefined : () => leaveFetching(client));
+  const reads = readInOrder(client, (query) => matching.includes(query), true, echo ? undefined : () => leaveFetching(client), true);
   return reads;
 }
 
@@ -317,25 +360,83 @@ function applyEvent(client: QueryClient, data: string, done?: Set<Query>): Promi
 export const BURST_HOLD_MS = 200;
 /** The longest a read can hold the events behind it: a read that hangs never freezes the screen. */
 export const BURST_LIMIT_MS = 5000;
+/** The shortest time between two rounds of reads started by the stream's events. Every read the page makes restarts the
+ * worker's quiet window, so a page that read again for each finished item kept the worker paused and slowed its own backlog;
+ * events inside this window wait and read together when it ends. The person's own writes are not held (they read at once). */
+export const BACKGROUND_READ_WINDOW_MS = 4000;
 interface Burst {
   /** Whether a read for an earlier event is out and later events wait for it. */
   busy: boolean;
   held: string[];
+  /** When the last round of reads for events began, and the timer that ends the window the held events wait for. */
+  lastStart: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 const bursts = new WeakMap<QueryClient, Burst>();
+/** Callers waiting for the event reads to end (`readsAnswered`), told each time a round of them finishes. */
+const burstWatchers = new WeakMap<QueryClient, Set<() => void>>();
+
+function tellWatchers(client: QueryClient): void {
+  for (const watcher of [...(burstWatchers.get(client) ?? [])]) watcher();
+}
+
+/** Whether reads for the stream's events are out or waiting their turn. */
+function burstBusy(client: QueryClient): boolean {
+  const burst = bursts.get(client);
+  return !!burst && (burst.busy || burst.timer !== undefined || burst.held.length > 0);
+}
+
+/** Whether a read the screen shows failed and has not answered well since: it is on screen (something watches it), and its last read ended in an error. */
+export function readsFailed(client: QueryClient): boolean {
+  return client.getQueryCache().findAll({ type: "active" }).some((query) => query.state.status === "error" && query.state.fetchStatus === "idle");
+}
+
+/** Resolves, with whether any read failed, when no read is out and no event's reads wait: the moment the data on screen has
+ * arrived. It looks again after every change in the query cache and every finished round of event reads. */
+export function readsAnswered(client: QueryClient): Promise<boolean> {
+  return new Promise((resolve) => {
+    const watchers = burstWatchers.get(client) ?? new Set<() => void>();
+    burstWatchers.set(client, watchers);
+    let done = false;
+    const check = () => {
+      if (done || client.isFetching() > 0 || burstBusy(client)) return;
+      done = true;
+      unsubscribe();
+      watchers.delete(check);
+      resolve(readsFailed(client));
+    };
+    const unsubscribe = client.getQueryCache().subscribe(check);
+    watchers.add(check);
+    // Reads the caller just started are out by the next turn.
+    void Promise.resolve().then(check);
+  });
+}
 
 /** Reads again what a stream event affects. The first event of a quiet moment reads at once. Events that arrive while
  * its reads are out wait, and then read together: each query they name is read once for all of them, after the last,
  * so a burst of the assistant's events (a first read of many messages) is a handful of reads and never one per event. */
 export function queueEvent(client: QueryClient, data: string): void {
-  const burst = bursts.get(client) ?? { busy: false, held: [] };
+  const burst = bursts.get(client) ?? { busy: false, held: [], lastStart: Number.NEGATIVE_INFINITY };
   bursts.set(client, burst);
-  if (burst.busy) {
+  if (burst.busy || burst.timer !== undefined) {
     burst.held.push(data);
     return;
   }
-  const run = (events: string[]) => {
+  const wait = burst.lastStart + BACKGROUND_READ_WINDOW_MS - Date.now();
+  if (wait > 0) {
+    burst.held.push(data);
+    burst.timer = setTimeout(() => {
+      burst.timer = undefined;
+      const events = burst.held.splice(0);
+      if (events.length) run(events);
+      else tellWatchers(client);
+    }, wait);
+    return;
+  }
+  run([data]);
+  function run(events: string[]) {
     burst.busy = true;
+    burst.lastStart = Date.now();
     const seen = new Set<Query>();
     const settled: Promise<unknown>[] = [];
     for (const one of events) settled.push(invalidateWith(client, one, seen));
@@ -343,9 +444,18 @@ export function queueEvent(client: QueryClient, data: string): void {
     const next = () => {
       if (ended) return;
       ended = true;
-      const more = burst.held.splice(0);
-      if (more.length) run(more);
-      else burst.busy = false;
+      burst.busy = false;
+      const wait = burst.lastStart + BACKGROUND_READ_WINDOW_MS - Date.now();
+      if (!burst.held.length || burst.timer !== undefined) {
+        tellWatchers(client);
+        return;
+      }
+      burst.timer = setTimeout(() => {
+        burst.timer = undefined;
+        const more = burst.held.splice(0);
+        if (more.length) run(more);
+        else tellWatchers(client);
+      }, Math.max(0, wait));
     };
     const hold = new Promise<void>((resolve) => setTimeout(resolve, BURST_HOLD_MS));
     const limit = setTimeout(next, BURST_LIMIT_MS);
@@ -353,36 +463,102 @@ export function queueEvent(client: QueryClient, data: string): void {
       clearTimeout(limit);
       next();
     });
+  }
+}
+
+/** What the stream's first hello asks again: a query whose data was read at the version the hello carries or later is up to
+ * date and stays; one still being read is judged by its answer; any other is marked out of date and read again if on screen.
+ * A hello that carries no version (an older server) asks everything again, as a reconnect does. */
+export function catchUp(client: QueryClient, data: string): void {
+  const version = typeof data === "string" && data.trim() !== "" ? Number(data) : Number.NaN;
+  if (!Number.isFinite(version)) {
+    void client.invalidateQueries();
+    return;
+  }
+  const cache = client.getQueryCache();
+  const upToDate = (query: Query) => (readVersionOf(query.state.data) ?? -1) >= version;
+  const stale = (query: Query) => {
+    if (!upToDate(query)) void client.invalidateQueries({ predicate: (one) => one === query });
   };
-  run([data]);
+  for (const query of cache.getAll()) {
+    if (query.state.fetchStatus !== "fetching") {
+      stale(query);
+      continue;
+    }
+    // A read under way began before this hello was seen: its own answer says whether it began early enough.
+    const unsubscribe = cache.subscribe((event) => {
+      if (event.query !== query || query.state.fetchStatus === "fetching") return;
+      unsubscribe();
+      stale(query);
+    });
+  }
 }
 
 /** `hellos` counts how many times the stream has (re)connected, so a caller can wait for the next one. */
-export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: number; refresh: () => void; reconnect: () => void } {
+export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: number; refresh: () => void; reconnect: () => void; refreshing: boolean; failed: boolean } {
   const client = useQueryClient();
   const [state, setState] = useState<LiveState>(() => (typeof navigator !== "undefined" && navigator.onLine === false && !servedHere() ? "offline" : "connecting"));
+  // When the data on screen last arrived: set once the reads an event or a refresh started have answered, never at the click or the event.
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
+  /** The person's own Refresh is out. */
+  const [refreshing, setRefreshing] = useState(false);
+  /** The last refresh left a read failed: the old time stays. */
+  const [failed, setFailed] = useState(false);
+  /** Whether a wait for the reads to answer is out: one at a time, since it ends only when every read has answered. */
+  const waiting = useRef(false);
+  const refreshingNow = useRef(false);
+  const gone = useRef(false);
   const [hellos, setHellos] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const source = useRef<AuthEventSource | null>(null);
   /** Set when a stream that was working fails: the next "connecting" is a retry, with the shorter time. */
   const lost = useRef(false);
+  /** Whether the stream has said hello since this page opened. */
+  const hadHello = useRef(false);
+
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
+  /** Notes the time the data arrived once every read has answered; a failed read is said and the old time kept. */
+  const arrived = useCallback(() => {
+    // A wait already out ends only when these reads have answered too, so many events during a busy stretch share one.
+    if (waiting.current) return;
+    waiting.current = true;
+    void readsAnswered(client).then((bad) => {
+      waiting.current = false;
+      if (gone.current) return;
+      setFailed(bad);
+      if (!bad) setLastUpdate(new Date());
+      setRefreshing(false);
+      refreshingNow.current = false;
+    });
+  }, [client]);
 
   useEffect(() => {
     if (typeof fetch === "undefined") return;
     const stream = new AuthEventSource(EVENTS_PATH);
     source.current = stream;
-    stream.addEventListener("hello", () => {
+    stream.addEventListener("hello", (event) => {
       lost.current = false;
+      // Only the page's first hello may trust the versions its reads carry: after a reconnect the server may have restarted.
+      const first = !hadHello.current;
+      hadHello.current = true;
       setState("live");
       setHellos((n) => n + 1);
-      setLastUpdate(new Date());
-      void client.invalidateQueries();
+      // A hello's reads count as the person's: the first comes while the first screen loads, a later one after a reconnect,
+      // often as the person comes back; only the reads that `changed` events start are the page's own background refresh.
+      if (first) catchUp(client, event.data);
+      else void client.invalidateQueries();
       leaveFetching(client);
+      arrived();
     });
     stream.addEventListener("changed", (event) => {
-      setLastUpdate(new Date());
       queueEvent(client, event.data);
+      arrived();
     });
     // A lost stream is retried before the state changes: the browser reconnects by itself, and the timer below ends
     // "connecting" in the offline line when nothing comes back.
@@ -391,7 +567,7 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
       setState((cur) => (cur === "live" ? "connecting" : cur));
     };
     return () => stream.close();
-  }, [client, attempt]);
+  }, [client, attempt, arrived]);
 
   // "Connecting" always ends: in live (the hello) or, after the limit, in offline. A lost stream gets the shorter retry time.
   useEffect(() => {
@@ -449,9 +625,13 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
   }, []);
 
   const refresh = useCallback(() => {
-    setLastUpdate(new Date());
+    // Shown at once; a second press while it runs does nothing.
+    if (refreshingNow.current) return;
+    refreshingNow.current = true;
+    setRefreshing(true);
     void client.invalidateQueries();
-  }, [client]);
+    arrived();
+  }, [client, arrived]);
 
   /** Opens the event stream afresh, for "Try now" while the connection is down. */
   const reconnect = useCallback(() => {
@@ -459,5 +639,5 @@ export function useLive(): { state: LiveState; lastUpdate: Date | null; hellos: 
     setAttempt((n) => n + 1);
   }, []);
 
-  return { state, lastUpdate, hellos, refresh, reconnect };
+  return { state, lastUpdate, hellos, refresh, reconnect, refreshing, failed };
 }

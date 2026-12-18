@@ -201,6 +201,77 @@ def test_a_job_runs_when_due_and_is_recorded(env):
     assert store.plugins.due_jobs(now + timedelta(minutes=61)) == ["p18/tidy"]
 
 
+def _set_job(store, run):
+    from dataclasses import replace
+
+    registrar = store.plugins.registrars["p18"]
+    registrar.jobs["p18/tidy"] = replace(registrar.jobs["p18/tidy"], run=run)
+
+
+def test_a_failed_or_offline_job_is_due_again_soon_not_a_whole_interval_later(env):
+    from engine.connectors import ConnectorError
+
+    _, cfg, store = env
+    now = datetime.now(UTC)
+    retry = cfg.workspace.plugins.job_retry_minutes
+
+    def broken(context):
+        raise RuntimeError("its own bug")
+
+    _set_job(store, broken)
+    assert store.plugins.run_job("p18/tidy", now) == "failed"
+    assert store.plugins.due_jobs(now + timedelta(minutes=retry - 1)) == []
+    assert store.plugins.due_jobs(now + timedelta(minutes=retry)) == ["p18/tidy"]
+
+    def offline(context):
+        raise ConnectorError("offline", "couldn't connect")
+
+    _set_job(store, offline)
+    later = now + timedelta(minutes=retry)
+    assert store.plugins.run_job("p18/tidy", later) == "offline"
+    assert store.plugins.due_jobs(later + timedelta(minutes=retry - 1)) == []
+    assert store.plugins.due_jobs(later + timedelta(minutes=retry)) == ["p18/tidy"]
+    assert store.plugins.failures == {("p18", "job p18/tidy"): 1}, "an offline run counts nothing"
+
+
+def test_early_retries_of_a_failing_job_do_not_turn_the_plugin_off_early(env):
+    _, cfg, store = env
+    now = datetime.now(UTC)
+    limit = cfg.workspace.plugins.failures_before_off
+
+    def broken(context):
+        raise RuntimeError("its own bug")
+
+    _set_job(store, broken)
+    # Many retries inside one 60-minute interval: only the first counts.
+    for minutes in range(0, 50, cfg.workspace.plugins.job_retry_minutes):
+        store.plugins.run_job("p18/tidy", now + timedelta(minutes=minutes))
+    assert store.plugins.active("p18")
+    assert store.plugins.failures[("p18", "job p18/tidy")] == 1
+    # One failure in each of the following intervals counts, and the limit still turns it off.
+    for i in range(1, limit):
+        store.plugins.run_job("p18/tidy", now + timedelta(minutes=60 * i))
+    assert not store.plugins.active("p18")
+
+
+def test_a_job_that_cannot_record_its_run_does_not_stop_others_and_waits(env):
+    _, cfg, store = env
+    now = datetime.now(UTC)
+    original = store.transaction
+
+    def broken_transaction(*args, **kwargs):
+        raise RuntimeError("the database is busy")
+
+    store.transaction = broken_transaction
+    try:
+        assert store.plugins.run_job("p18/tidy", now) == "failed"  # contained, no exception
+    finally:
+        store.transaction = original
+    wait = cfg.workspace.plugins.job_retry_minutes
+    assert store.plugins.due_jobs(now + timedelta(minutes=wait - 1)) == []
+    assert store.plugins.due_jobs(now + timedelta(minutes=wait)) == ["p18/tidy"]
+
+
 def test_the_workspace_sets_how_often_or_turns_a_job_off(tmp_path):
     ws, cfg, store = workspace(tmp_path, jobs={"p18/tidy": {"every_minutes": 15}})
     try:
@@ -217,11 +288,12 @@ def test_the_workspace_sets_how_often_or_turns_a_job_off(tmp_path):
 def test_a_failing_job_is_recorded_and_turns_the_plugin_off_when_it_keeps_failing(tmp_path):
     ws, cfg, store = workspace(tmp_path, FIXTURE.replace("def tidy(context):\n", "def tidy(context):\n    1 / 0\n"))
     try:
-        assert store.plugins.run_job("p18/tidy") == "failed"
+        start = datetime.now(UTC)
+        assert store.plugins.run_job("p18/tidy", start) == "failed"
         assert store.read().list("job_run")[-1].data["outcome"] == "failed"
         assert store.plugins.active("p18")
-        for _ in range(cfg.workspace.plugins.failures_before_off - 1):
-            store.plugins.run_job("p18/tidy")
+        for i in range(1, cfg.workspace.plugins.failures_before_off):
+            store.plugins.run_job("p18/tidy", start + timedelta(hours=2 * i))
         assert "job p18/tidy failed" in store.plugins.status["p18"].reason
     finally:
         store.close()

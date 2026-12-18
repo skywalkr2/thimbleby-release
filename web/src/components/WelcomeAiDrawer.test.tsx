@@ -48,7 +48,7 @@ const view = (name: string, label: string, extra: Partial<S["AiAccountView"]> = 
   key_where: null,
   key_ending: false,
   answered_at: null,
-  spent_today_usd: 0,
+  spent_today_usd: 0, equivalent_today_usd: 0,
   checked_for: [],
   check_failed_for: [],
   checked_at: null,
@@ -457,4 +457,20 @@ test("a model with a listed price, or one the app's own table prices, doesn't as
   expect(screen.queryByRole("group", { name: /costs$/ })).toBeNull();
   await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
   expect(screen.getByRole("button", { name: "Add account" })).toBeEnabled();
+});
+
+test("adding a command-line agent asks once whether it is on a subscription or a pay-per-use key, and keeps the answer", async () => {
+  const user = userEvent.setup();
+  const agentKind = { ...KINDS[0], id: "agent-a", name: "Agent A", adapter: "cli-agent", base_url: "", key_url: "", needs_key: false, program: "agent-a-program", model_optional: true, installed: true } as S["EndpointView"];
+  const calls = api([MAIN], { "GET ai/endpoints": () => [...KINDS, agentKind] });
+  const handlers = open();
+  await user.click(await screen.findByRole("radio", { name: /Agent A/ }));
+  const question = await screen.findByRole("combobox", { name: /subscription or a pay-per-use key/ });
+  expect(screen.getByText(/counts this agent's runs as money/)).toBeInTheDocument();
+  await user.click(question);
+  await user.click(screen.getByRole("option", { name: /pay-per-use key: each run is charged/ }));
+  await user.click(screen.getByRole("radio", { name: /Nothing yet/ }));
+  await user.click(screen.getByRole("button", { name: "Add account" }));
+  await waitFor(() => expect(handlers.onAdded).toHaveBeenCalledTimes(1));
+  expect(body(calls).flat_rate).toBe(false);
 });

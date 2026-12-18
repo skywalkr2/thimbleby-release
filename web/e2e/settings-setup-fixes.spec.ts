@@ -6,7 +6,7 @@
 // workspace made as a person makes it, with the add-ons on, beside the fake services (tests/fake_services.py).
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { collectProblems, fakeAddress, pressStart, visit, FIRST_SCREEN, pickFolder, type Info, leaveOut, turnOnAndGoOn } from "./journey-helpers";
+import { collectProblems, fakeAddress, pressStart, visit, FIRST_SCREEN, pickFolder, type Info, leaveOut, turnOnAndGoOn, continueBackups } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_SETTINGS_FAKE_PORT", 8773);
 const LOADED = { timeout: 30_000 };
@@ -110,7 +110,7 @@ test.describe.serial("setup and settings fixes", () => {
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible();
+    await expect(main.getByText("Works. The check passed.")).toBeVisible();
     await aiQuestionIsItsOwnSection(page, main);
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
@@ -130,7 +130,7 @@ test.describe.serial("setup and settings fixes", () => {
     await expect(main.getByRole("heading", { level: 2, name: "Mail and calendar" })).toBeVisible(LOADED);
     await leaveOut(page, main);
 
-    // With mail left out there is no wait: People comes next, and is left out after its confirmation too.
+    // With mail left out there is no wait: People comes next, and is left out in one press.
     await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible();
     await leaveOut(page, main);
 
@@ -155,7 +155,7 @@ test.describe.serial("setup and settings fixes", () => {
     const refused = await page.request.get("api/setup/folder-check?path=%2Fetc", { headers: { Authorization: `Bearer ${info.token}` } });
     expect(((await refused.json()) as { ok: boolean; problem: string }).problem).toMatch(/belongs to the computer itself/);
     await pickFolder(page, main, ["offsite"]);
-    await main.getByRole("button", { name: "Continue" }).click();
+    await continueBackups(main);
     await expect(page.locator('[data-screen="backup"][data-state]')).toContainText("Done");
     await expect(main.getByRole("heading", { level: 2, name: "Where things stand" })).toBeVisible();
     await main.getByRole("button", { name: "Go to Today" }).click();
@@ -215,8 +215,11 @@ test.describe.serial("setup and settings fixes", () => {
     test.setTimeout(180_000);
     const headers = { Authorization: `Bearer ${info.token}` };
     // The folder removed by the test above is chosen again through the app's own route, which makes the first copy.
+    // Copies are locked, so the key is made first (as setup does) and typed into the restore's dialog.
     const fingerprint = ((await (await page.request.get("api/settings", { headers })).json()) as { fingerprint: string }).fingerprint;
-    const chosen = await page.request.post("api/setup/backup-folder", { headers, data: { path: info.backup_folder, label: "", fingerprint } });
+    const keyed = await page.request.post("api/backup-key", { headers, data: { make: true, fingerprint } });
+    const { made: key, fingerprint: next } = (await keyed.json()) as { made: string; fingerprint: string };
+    const chosen = await page.request.post("api/setup/backup-folder", { headers, data: { path: info.backup_folder, label: "", fingerprint: next } });
     expect(chosen.ok()).toBe(true);
     expect((await page.request.post("api/backup", { headers })).ok()).toBe(true);
     await page.goto(`?token=${info.token}`);
@@ -229,11 +232,12 @@ test.describe.serial("setup and settings fixes", () => {
     const restore = main.getByRole("group", { name: "Restore from a backup" });
     await expect(restore).toContainText("set aside, not deleted");
     await expect(restore).not.toContainText(/isn't a button|cockpit|--backup/);
-    // Restore asks first and says plainly what happens; the cursor is on the dialog's heading, as the copy has no key.
+    // Restore asks first and says plainly what happens; the copy is locked, so its key is asked for in the same dialog.
     await copies.getByRole("button", { name: /^Restore the copy from / }).first().click();
     const ask = page.getByRole("dialog", { name: /^Restore everything from / });
     await expect(ask).toContainText("Changes made since then are set aside, not deleted.");
     await expect(ask).toContainText("needs to restart to do this, and you choose when");
+    await ask.getByLabel("Key for this copy").fill(key);
     await ask.getByRole("button", { name: "Restore this copy" }).click();
     // The restore waits for the restart: the page says so with Cancel, and nothing restarted by itself.
     const waiting = main.locator("[data-restore-pending]");

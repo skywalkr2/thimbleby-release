@@ -20,9 +20,9 @@ const WEEK: S["WeekAheadView"] = {
   ],
   working_days: 2,
 };
-const GOALS: NonNullable<S["BriefView"]["goals"]> = { first: "2026-11-23", last: "2026-11-27", confirmed: false, goals: [], proposed: ["Ship the proof"], proposed_sides: [null], fewest: 1, most: 3, offer: "offered", can_offer: false };
+const GOALS: NonNullable<S["BriefView"]["goals"]> = { first: "2026-11-23", last: "2026-11-27", confirmed: false, goals: [], proposed: ["Ship the proof"], proposed_sides: [null], fewest: 1, most: 3, offer: "offered", can_offer: false, editable: true };
 // A Tuesday: the morning form is due and the week's briefing is only an offer.
-const TUESDAY: S["BriefView"] = { form: "morning", day: "2026-11-24", forms: ["morning", "monday"], sections: [], quiet: true, afternoon_from_hour: 12, on_today: 0 };
+const TUESDAY: S["BriefView"] = { form: "morning", day: "2026-11-24", forms: ["morning", "monday"], sections: [], quiet: true, afternoon_from_hour: 12, on_today: 0, revision: "r1" };
 
 const routes = (brief: S["BriefView"], week = WEEK) => ({
   "GET brief": (_body: unknown, query: URLSearchParams) => (query.get("form") === "monday" ? { ...brief, form: "monday" as const, goals: GOALS } : brief),

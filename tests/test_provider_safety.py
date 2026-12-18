@@ -225,6 +225,23 @@ def test_the_assistants_state_follows_the_account_the_test_and_the_last_refusal(
     assert ai_state(ws, changed, store) == ("untested", None)
 
 
+def test_setup_counts_an_account_in_use_as_set_up_while_its_test_is_stale_and_not_as_skipped(env, monkeypatch):
+    """S-1136: the AI step reads the one answer the status gives. An account in use whose settings changed since its
+    last passing test is set up (the status says it needs a check), so no screen calls it skipped."""
+    from engine import setup as first_run
+
+    ws, store = env
+    cfg = ws.config(env={})
+    monkeypatch.setattr("engine.ai.smoke.stand_in", lambda cfg: False)
+    first_run.skip(ws, "ai")
+    mine = next(s for s in first_run.steps(ws, cfg, store) if s.id == "ai")
+    assert (mine.done, mine.skipped) == (True, False)
+    # No account at all is still not set up, and is still skipped when the person skipped it.
+    monkeypatch.setattr("engine.ai.smoke.ai_state", lambda ws, cfg, store: ("not_set_up", None))
+    mine = next(s for s in first_run.steps(ws, cfg, store) if s.id == "ai")
+    assert (mine.done, mine.skipped) == (False, True)
+
+
 def _edited(ws, change):
     """The workspace's settings after `change` was made to its ai.yaml (a dict), as loaded again."""
     path = ws.config_dir / "ai.yaml"

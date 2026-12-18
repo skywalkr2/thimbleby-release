@@ -20,7 +20,7 @@ from engine.ai.smoke import SmokeResult, _params_for_tier
 from engine.ai.task import AgentIdentity, IdentityUnknown
 from engine.config import Config
 from engine.legacy_names import private_dir
-from engine.state_file import write_whole
+from engine.state_file import changing, write_whole
 from engine.workspace import Workspace
 
 CHECKED_FILE = "ai-checked.json"
@@ -66,31 +66,32 @@ def remember(ws: Workspace, cfg: Config, results: list[SmokeResult]) -> None:
     for r in results:
         if r.ref:
             by_ref.setdefault(r.ref, []).append(r)
-    kept = _read(ws)
-    _take_in_identities(ws, results)
-    _take_in_calibration(ws, results)
-    for ref, found in by_ref.items():
-        fingerprint = account_fingerprint(cfg, ref)
-        if fingerprint is None or any(r.offline for r in found):
-            continue
-        calls = [r for r in found if r.part == "call"]
-        before = kept.get(ref) or {}
-        earlier = before.get("params", []) if before.get("fingerprint") == fingerprint else []
-        failed = [tuple(r.params) for r in calls if not r.ok and r.params]
-        passed = [tuple(r.params) for r in calls if r.ok and r.params]
-        params = [tuple(p) for p in [*earlier, *passed]]
-        failed_before = before.get("failed", []) if before.get("fingerprint") == fingerprint else []
-        still_failed = [tuple(p) for p in failed_before if tuple(p) not in passed]
-        kept[ref] = {
-            "fingerprint": fingerprint,
-            "params": [list(p) for p in dict.fromkeys(params) if p not in failed],
-            "failed": [list(p) for p in dict.fromkeys([*still_failed, *failed])],
-            "complete": all(r.ok for r in found if r.part != "call"),
-            # Whether everything this latest check ran passed, whatever earlier checks of other parameters found.
-            "ok": all(r.ok for r in found),
-            "at": datetime.now(UTC).isoformat(),
-        }
-    write_whole(ws.private_dir / CHECKED_FILE, json.dumps(kept, indent=2) + "\n")
+    with changing(ws.private_dir / CHECKED_FILE):  # two checks finishing together each keep their account
+        kept = _read(ws)
+        _take_in_identities(ws, results)
+        _take_in_calibration(ws, results)
+        for ref, found in by_ref.items():
+            fingerprint = account_fingerprint(cfg, ref)
+            if fingerprint is None or any(r.offline for r in found):
+                continue
+            calls = [r for r in found if r.part == "call"]
+            before = kept.get(ref) or {}
+            earlier = before.get("params", []) if before.get("fingerprint") == fingerprint else []
+            failed = [tuple(r.params) for r in calls if not r.ok and r.params]
+            passed = [tuple(r.params) for r in calls if r.ok and r.params]
+            params = [tuple(p) for p in [*earlier, *passed]]
+            failed_before = before.get("failed", []) if before.get("fingerprint") == fingerprint else []
+            still_failed = [tuple(p) for p in failed_before if tuple(p) not in passed]
+            kept[ref] = {
+                "fingerprint": fingerprint,
+                "params": [list(p) for p in dict.fromkeys(params) if p not in failed],
+                "failed": [list(p) for p in dict.fromkeys([*still_failed, *failed])],
+                "complete": all(r.ok for r in found if r.part != "call"),
+                # Whether everything this latest check ran passed, whatever earlier checks of other parameters found.
+                "ok": all(r.ok for r in found),
+                "at": datetime.now(UTC).isoformat(),
+            }
+        write_whole(ws.private_dir / CHECKED_FILE, json.dumps(kept, indent=2) + "\n")
 
 
 def _take_in_identities(ws: Workspace, results: list[SmokeResult]) -> None:
@@ -148,6 +149,12 @@ def answered(ws: Workspace | Folder, cfg: Config, ref: str, since: str | None = 
     return bool(passed) and (since is None or str(found.get("at", "")) >= since)
 
 
+def check_outdated(ws: Workspace | Folder, cfg: Config, ref: str) -> bool:
+    """Whether the account has a saved check that was made before its settings last changed, so a new check is due."""
+    found = _read(ws).get(ref)
+    return isinstance(found, dict) and found.get("fingerprint") != account_fingerprint(cfg, ref)
+
+
 def checked_at(ws: Workspace | Folder, cfg: Config, ref: str) -> datetime | None:
     """When the account last passed or failed a check as it is set up now, or None when it never was checked."""
     found = _read(ws).get(ref)
@@ -179,6 +186,17 @@ def check_failed(ws: Workspace | Folder, cfg: Config, ref: str, tier: str) -> bo
     return not found.get("complete", True) or bool(wanted & {tuple(p) for p in found.get("failed", [])})
 
 
+def failed_tiers(ws: Workspace | Folder, cfg: Config, name: str, model: str | None = None) -> list[str]:
+    """The tiers whose last check failed for this account on the model a test of it uses (the one named, else its
+    first), in the tiers' order: what a plain test of the account runs again, so a check that passes clears the
+    line the last one left."""
+    provider = cfg.ai.providers.get(name)
+    if provider is None or not provider.models:
+        return []
+    ref = f"{name}/{model if model in provider.models else next(iter(provider.models))}"
+    return [t for t in cfg.ai.tiers if check_failed(ws, cfg, ref, t)]
+
+
 @dataclass(frozen=True)
 class Standing:
     """An account in a tier's fallback chain that can't stand in yet: `ref` is "account/model", `failed` is true when
@@ -192,12 +210,17 @@ class Standing:
 
 
 def cannot_stand_in(ws: Workspace | Folder, cfg: Config) -> list[Standing]:
-    """Every account now in a fallback chain that is neither checked for that tier nor accepted unchecked, or whose
-    last check failed. Reads the chains as they are, so a hand-edited file is covered too."""
+    """Every backup in a tier's effective chain that is neither checked for that tier nor accepted unchecked, or whose
+    last check failed: exactly the backups the router would try (`engine.ai.chain`), so a backup entry naming the main
+    account and model is never asked about. Reads the chains as they are, so a hand-edited file is covered too."""
+    from engine.ai.chain import effective_chain
+
     found = []
-    for tier, settings in cfg.ai.tiers.items():
-        for ref in settings.fallback:
-            name, _, model = ref.partition("/")
+    for tier in cfg.ai.tiers:
+        for link in effective_chain(cfg, tier):
+            if not link.backup:
+                continue
+            ref, name, model = link.ref, link.provider, link.model_key
             provider = cfg.ai.providers.get(name)
             if provider is None:
                 continue

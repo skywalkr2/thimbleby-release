@@ -103,6 +103,8 @@ test.describe("S-0346 (S3-B2): Handled for you, Undo after Bring it in", () => {
     await page.goto("?token=e2e-token#work/handled");
     const folder = page.locator("[data-handled]");
     await expect(folder.getByRole("heading", { level: 1, name: "Handled for you" })).toBeVisible(LOADED);
+    // Handled opens on Work taken care of (design 7.20); the mail set aside is its own view.
+    await folder.getByRole("button", { name: /^Set aside/ }).click();
     await expect(folder.locator("[data-group]").first()).toBeVisible(LOADED);
     const openAll = async () => {
       const closed = folder.locator("[data-group] > h2 button[aria-expanded=false]");

@@ -115,7 +115,7 @@ test("counts show where they help and an empty count shows nothing", async () =>
 test("every entry with something waiting for the person shows its count, and says in words what it counts", async () => {
   show({ waiting: waitingFixture() });
   // The words are for a screen reader: the figure is drawn, and the name of the link carries what it counts.
-  expect(await screen.findByRole("link", { name: "What changed, 2 changes not yet checked" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "What changed, 2 unchecked changes" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Handled for you, 1 new since you last looked" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Follow-ups, 3 follow-ups to send" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos, 4 need you: to-dos of yours and questions for you" })).toBeInTheDocument();
@@ -130,7 +130,7 @@ test("every entry with something waiting for the person shows its count, and say
 
 test("a count of one is singular in words, and a view with nothing waiting has no count", async () => {
   show({ waiting: { changed: { total: 1, sides: [] }, followups: { total: 1, sides: [] }, open: none(), handled: none() } });
-  expect(await screen.findByRole("link", { name: "What changed, 1 change not yet checked" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "What changed, 1 unchecked change" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Follow-ups, 1 follow-up to send" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos" })).toBeInTheDocument();
 });

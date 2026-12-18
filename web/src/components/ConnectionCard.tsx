@@ -80,7 +80,7 @@ export function ConnectionCardView(props: {
   const changeRef = useRef<HTMLButtonElement>(null);
   const editorId = useId();
   // The account as the header reads it; a card that reads nothing (or nothing is on) has a quiet state of its own.
-  const stub: AccountState = card.state ?? { key: card.key, name: card.name, connector: card.sources[0]?.connector ?? "", sources: card.sources, need: null, fare: "never", since: null, latest: null, tone: "neutral" };
+  const stub: AccountState = card.state ?? { key: card.key, name: card.name, connector: card.sources[0]?.connector ?? "", sources: card.sources, need: null, fare: "never", waiting: false, since: null, latest: null, tone: "neutral" };
   const again = useSignInAgain(stub);
   const need = card.state?.need ?? null;
   const tone: StateTone = card.state ? card.state.tone : card.signedIn?.status === "expired" ? "danger" : "neutral";

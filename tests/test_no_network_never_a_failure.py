@@ -96,8 +96,11 @@ def test_three_runs_of_a_job_with_no_network_leave_the_add_on_on(tmp_path):
             raise RuntimeError("its own bug")
 
         registrar.jobs["p18/tidy"] = replace(registrar.jobs["p18/tidy"], run=broken)
-        for _ in range(limit):
-            assert store.plugins.run_job("p18/tidy") == "failed"
+        from datetime import UTC, datetime, timedelta
+
+        start = datetime.now(UTC)
+        for i in range(limit):  # one in each of the job's intervals: only the first failure of an interval counts
+            assert store.plugins.run_job("p18/tidy", start + timedelta(hours=2 * i)) == "failed"
         assert not store.plugins.active("p18"), "a real failure still counts: no network never counted before it"
     finally:
         store.close()

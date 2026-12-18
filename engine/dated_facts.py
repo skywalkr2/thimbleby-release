@@ -165,7 +165,7 @@ def coming(reader: Any, cfg: Any, now: datetime) -> list[Any]:
     today = now.astimezone(here).date()
     slots = routines.kept(reader)
     found = []
-    for fact in reader.list("fact"):
+    for fact in reader.shared_having("fact", ("remind_at",)):
         d = fact.data
         if not d.get("on") or not d.get("remind_at"):
             continue

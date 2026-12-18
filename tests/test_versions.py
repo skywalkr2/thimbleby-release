@@ -2,6 +2,7 @@
 themselves, and the current copy saying what it replaces. Names are fictional."""
 
 import os
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -31,13 +32,17 @@ def test_deck_versions_are_one_family_and_the_latest_is_current():
         "Harbor deck_v3_1.md",
     )
     assert len({c.family for c in f.copies}) == 1
-    assert current_of(f.copies).key == "Harbor deck_v3_1.md"
+    # the copy with no version has nothing to compare, so only the copies that carry one are ranked
+    assert current_of(f.copies) is None
+    marked = [c for c in f.copies if c.rank[0]]
+    assert current_of(marked).key == "Harbor deck_v3_1.md"
 
 
 def test_dates_and_version_words_are_marks():
     f = families("Plan 2030-01-05.md", "Plan 20300110.md", "Plan DRAFT.md")
     assert len({c.family for c in f.copies}) == 1
-    assert current_of(f.copies).key == "Plan 20300110.md"
+    assert current_of(f.copies) is None  # DRAFT carries no date: nothing to compare it by
+    assert current_of([c for c in f.copies if c.rank[1]]).key == "Plan 20300110.md"
 
 
 def test_a_copy_in_an_archive_folder_is_the_same_family_and_never_current():
@@ -68,17 +73,59 @@ def test_copies_with_the_same_version_and_date_are_unclear_and_nothing_is_closed
     assert why == "tie" and {c.key for c in copies} == {"Plan.md", "Plan DRAFT.md"} and family.endswith("plan")
 
 
-def test_the_modified_time_decides_only_as_the_last_resort():
+def _unreachable(items, **older_arguments):
+    """Families as the person's setup leaves them when nobody can be asked or the question was set aside: the
+    arguments the earlier ranking took for it are passed while it still takes them."""
+    import inspect
+
     from engine.config.schema import VersionFamilies
 
+    taken = inspect.signature(Families).parameters
+    return Families(items, VersionFamilies(), "s", **{k: v for k, v in older_arguments.items() if k in taken})
+
+
+def test_the_modified_time_never_orders_copies():
     items = [Item("Plan.md", "2030-01-01"), Item("Plan DRAFT.md", "2030-01-09")]
-    asking = Families(items, VersionFamilies(), "s")
-    family = asking.unclear("Plan.md")[0]
-    gave_up = Families(items, VersionFamilies(), "s", give_up={family})
-    assert gave_up.decision("Plan.md").current.key == "Plan DRAFT.md"
-    assert gave_up.older_than_current("Plan.md").endswith("Plan DRAFT.md")
-    nobody_to_ask = Families(items, VersionFamilies(), "s", ask=False)
-    assert nobody_to_ask.decision("Plan.md").current.key == "Plan DRAFT.md"
+    family = _unreachable(items).unclear("Plan.md")[0]
+    for f in (_unreachable(items), _unreachable(items, ask=False), _unreachable(items, give_up={family})):
+        assert f.decision("Plan.md").current is None and f.decision("Plan DRAFT.md").current is None
+        assert f.older_than_current("Plan.md") is None and f.older_than_current("Plan DRAFT.md") is None
+        assert f.unclear("Plan.md")[2] == "tie"
+
+
+def test_a_mark_only_one_copy_carries_is_unknown_not_old():
+    from engine.versions import decide
+
+    f = Families(
+        [Item("Plan.pptx", "2030-12-01"), Item("Plan_20301002.pptx", "2030-10-02")],
+        __import__("engine.config.schema", fromlist=["x"]).VersionFamilies(),
+        "s",
+    )
+    found = decide(f.copies)
+    assert found.current is None and {c.key for c in found.unclear} == {"Plan.pptx", "Plan_20301002.pptx"}
+    assert f.older_than_current("Plan.pptx") is None and f.older_than_current("Plan_20301002.pptx") is None
+
+
+def test_a_copy_must_outrank_every_other_copy_to_be_current():
+    from engine.versions import decide
+
+    f = families("Plan v1.md", "Plan v2.md", "Plan.md")
+    found = decide(f.copies)
+    # v2 outranks v1 but has nothing to be compared with Plan.md by: v1 is out, v2 and Plan.md stay open
+    assert found.current is None and [c.key for c in found.unclear] == ["Plan v2.md", "Plan.md"]
+    assert found.why == "tie"
+
+
+def test_nobody_to_answer_keeps_every_copy_eligible_at_the_ranking():
+    from engine.versions import decide
+
+    found = decide(families("Plan.md", "Plan DRAFT.md").copies)
+    assert found.current is None and found.why == "tie" and len(found.unclear) == 2
+    stamped = [
+        replace(c, rank=(c.rank[0], c.rank[1], f"2030-02-0{i + 1}"))
+        for i, c in enumerate(families("Plan.md", "Plan DRAFT.md").copies)
+    ]
+    assert decide(stamped).current is None
 
 
 def test_the_version_comes_before_the_date_in_the_name():
@@ -143,7 +190,7 @@ def requests(store):
 
 def test_owner_sequence_closes_older_copies_and_names_what_the_current_one_replaces(folder):
     root, ws, cfg, store = folder
-    save(root, "Harbor deck FOR REVIEW.md", "Budget: open", 1)
+    save(root, "Harbor deck_v1_0.md", "Budget: open", 1)
     refresh(ws, store, cfg, "s", NOW)
     # a new round: saved under a new name
     save(root, "Harbor deck_v2_0.md", "Budget: open, two risks", 2)
@@ -151,9 +198,9 @@ def test_owner_sequence_closes_older_copies_and_names_what_the_current_one_repla
     current = [r for r in requests(store) if r.id in got.new][0]
     assert current.data["state"] == "queued"
     text = store.read().get("source", current.data["source"]).data
-    assert "replaces the earlier version Harbor deck FOR REVIEW.md" in _text(ws, text)
+    assert "replaces the earlier version Harbor deck_v1_0.md" in _text(ws, text)
     # the old one is edited after the new one exists: it is an older version
-    save(root, "Harbor deck FOR REVIEW.md", "Budget: open (edited)", 3)
+    save(root, "Harbor deck_v1_0.md", "Budget: open (edited)", 3)
     got = refresh(ws, store, cfg, "s", NOW + timedelta(hours=2))
     (old,) = [r for r in requests(store) if r.id in got.changed]
     assert old.data["state"] == "done"
@@ -162,9 +209,9 @@ def test_owner_sequence_closes_older_copies_and_names_what_the_current_one_repla
         "reason": "an older version; the current one is Harbor deck_v2_0.md",
     }
     # moved into Archive: closes itself, as does the removal of the old place
-    (root / "Harbor deck FOR REVIEW.md").rename(root / "Harbor deck FOR REVIEW.md.tmp")
-    save(root, "Archive/Harbor deck FOR REVIEW.md", "Budget: open (edited)", 3)
-    (root / "Harbor deck FOR REVIEW.md.tmp").unlink()
+    (root / "Harbor deck_v1_0.md").rename(root / "Harbor deck_v1_0.md.tmp")
+    save(root, "Archive/Harbor deck_v1_0.md", "Budget: open (edited)", 3)
+    (root / "Harbor deck_v1_0.md.tmp").unlink()
     got = refresh(ws, store, cfg, "s", NOW + timedelta(hours=3))
     assert got.new and got.removed
     for rid in [*got.new, *got.removed]:
@@ -210,3 +257,32 @@ def test_two_ids_are_both_read(folder):
     save(root, "Form 5678.md", "b", 3)
     got = refresh(ws, store, cfg, "s", NOW + timedelta(hours=1))
     assert len(got.new) == 2 and not any(store.read().get("request", r).data.get("auto_closed") for r in got.new)
+
+
+def _closed(store, ids):
+    return [store.read().get("request", r).data.get("auto_closed") for r in ids]
+
+
+def test_a_newer_save_with_no_date_beside_a_dated_older_copy_is_not_filed_as_older(folder):
+    """S-0934 (the intake path of a deck saved as "Plan" beside "Plan_<date>": a folder here reads text files)."""
+    root, ws, cfg, store = folder
+    save(root, "Plan_20261002.md", "the October plan", 1)
+    refresh(ws, store, cfg, "s", NOW)
+    save(root, "Plan.md", "the December plan", 90)  # modified long after the dated copy
+    got = refresh(ws, store, cfg, "s", NOW + timedelta(hours=1))
+    assert len(got.new) == 1 and _closed(store, got.new) == [None]
+    queued = [r for r in requests(store) if r.id in got.new]
+    assert queued[0].data["state"] == "queued"
+    (asked,) = [q for q in store.read().list("question") if (q.data.get("resolves") or {}).get("kind") == "version"]
+    assert asked.data["resolves"]["why"] == "tie"
+
+
+def test_the_tie_between_two_unmarked_names_closes_neither_whatever_their_modified_times(folder):
+    root, ws, cfg, store = folder
+    save(root, "Plan.md", "one", 1)
+    save(root, "Plan DRAFT.md", "two", 2)
+    refresh(ws, store, cfg, "s", NOW)
+    save(root, "Plan.md", "one, edited", 50)
+    save(root, "Plan DRAFT.md", "two, edited", 10)
+    got = refresh(ws, store, cfg, "s", NOW + timedelta(hours=1))
+    assert len(got.changed) == 2 and _closed(store, got.changed) == [None, None]

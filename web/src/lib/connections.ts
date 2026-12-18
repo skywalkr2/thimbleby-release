@@ -5,13 +5,21 @@ import type { S } from "./api";
 
 type Source = S["WatchSourceView"];
 
+/** What an account's standing is told from, of one source: the source list gives it whole and the compact account-health read
+ * gives just this, so Today and the header say the same thing whichever they read. */
+export type AccountSource = Pick<Source, "id" | "label" | "connector" | "connector_label" | "enabled" | "account" | "account_state" | "read_at"> & {
+  reads?: Source["reads"];
+  sides?: Source["sides"];
+  last?: Pick<NonNullable<Source["last"]>, "outcome" | "error_kind"> | null;
+};
+
 /** What a source says about itself: off, read at its last try, not read yet, waiting (the service asked to wait),
  * offline, failed, or needing the person to sign in (its account is signed out, can't be renewed or was refused). */
 export type SourceState = "off" | "read" | "never" | "waiting" | "offline" | "failed" | "sign_in";
 
 /** Whether the person has to sign in for a source to be read, and why: the account was signed out (`signed_out`), or it
  * expired or was refused by the service (`again`). None for a source that needs nothing from the person. */
-export function signInNeed(source: Source): "signed_out" | "again" | null {
+export function signInNeed(source: AccountSource): "signed_out" | "again" | null {
   if (!source.enabled) return null;
   if (source.account_state === "signed_out") return "signed_out";
   if (source.account_state === "expired") return "again";
@@ -20,7 +28,7 @@ export function signInNeed(source: Source): "signed_out" | "again" | null {
   return source.last.error_kind === "auth" || (source.last.error_kind === "no_access" && !!source.account) ? "again" : null;
 }
 
-export function sourceState(source: Source): SourceState {
+export function sourceState(source: AccountSource): SourceState {
   if (!source.enabled) return "off";
   if (signInNeed(source)) return "sign_in";
   switch (source.last?.outcome) {
@@ -65,17 +73,20 @@ export function signInGroups(sources: Source[]): SignInGroup[] {
 
 /** How one account stands, told once for the whole account however many connections it holds (design 7.1, 7.9): the header's
  * status and the Connections screen both read this, so they never say different things. */
-export interface AccountState {
+export interface AccountState<T extends AccountSource = Source> {
   /** The account's address, or the label of a connection that signs in with no named account. */
   key: string;
   name: string;
   /** The connector of its first connection (to find the sign-in that renews it). */
   connector: string;
-  sources: Source[];
+  sources: T[];
   /** What the account needs of the person, if anything: to sign in (the person signed out, or the sign-in ran out or was refused). */
   need: "signed_out" | "again" | null;
   /** Otherwise how its connections fared at their latest try: read, not read yet, couldn't be read, or no network. */
   fare: "read" | "never" | "failed" | "offline";
+  /** Whether one of its connections is waiting on the service (asked to wait): told in the status, and a line on Today only once it
+   * has gone on as long as a failing read would. */
+  waiting: boolean;
   /** The earliest time one of its connections that is not being read was last read, an ISO time, or null when none ever was. */
   since: string | null;
   /** The latest time one of its connections was read, an ISO time, or null. */
@@ -84,8 +95,8 @@ export interface AccountState {
 }
 
 /** Every account that has a connection switched on, in the order its connections are listed. */
-export function accountStates(sources: Source[]): AccountState[] {
-  const held = new Map<string, Source[]>();
+export function accountStates<T extends AccountSource = Source>(sources: T[]): AccountState<T>[] {
+  const held = new Map<string, T[]>();
   for (const source of sources) {
     if (!source.enabled) continue;
     const key = source.account ?? source.label;
@@ -97,13 +108,13 @@ export function accountStates(sources: Source[]): AccountState[] {
     const states = mine.map(sourceState);
     const fare = states.includes("failed") ? "failed" : states.includes("offline") ? "offline" : states.every((s) => s === "never") ? "never" : "read";
     const reads = mine.filter((s) => s.read_at).map((s) => s.read_at as string);
-    const stopped = mine.filter((s) => signInNeed(s) || sourceState(s) === "failed" || sourceState(s) === "offline");
+    const stopped = mine.filter((s) => signInNeed(s) || sourceState(s) === "failed" || sourceState(s) === "offline" || sourceState(s) === "waiting");
     const stoppedReads = stopped.flatMap((s) => (s.read_at ? [s.read_at] : []));
     const since = stopped.length > 0 && stoppedReads.length === stopped.length ? [...stoppedReads].sort()[0] : null;
     const tone = need === "again" || fare === "failed" ? "danger" : need === "signed_out" || fare === "offline" ? "warn" : fare === "never" ? "neutral" : "ok";
-    return { key, name: key, connector: mine[0].connector, sources: mine, need, fare, since, latest: reads.length > 0 ? [...reads].sort().at(-1)! : null, tone };
+    return { key, name: key, connector: mine[0].connector, sources: mine, need, fare, waiting: states.includes("waiting"), since, latest: reads.length > 0 ? [...reads].sort().at(-1)! : null, tone };
   });
 }
 
 /** The accounts that need the person to sign in. */
-export const accountsNeedingYou = (all: AccountState[]): AccountState[] => all.filter((a) => a.need !== null);
+export const accountsNeedingYou = <T extends AccountSource = Source>(all: AccountState<T>[]): AccountState<T>[] => all.filter((a) => a.need !== null);

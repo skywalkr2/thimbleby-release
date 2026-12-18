@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,7 +32,7 @@ from engine.contacts import all_values
 from engine.language_words import language_words
 from engine.mail_kinds import is_tracked, kind_of_input
 from engine.ops import ActionAddOp, FactOp, NoteOp, ProjectAddOp, QuestionAddOp
-from engine.records import FiledBy, referrers
+from engine.records import FiledBy, referrers, referrers_among
 from engine.storage import StoreError, WriteContext
 from engine.yaml_load import load_yaml
 
@@ -45,11 +46,22 @@ PERSONAL_NAME_KEY = "project.personal_name"
 SETTING_PERSONAL = "workspace.project.personal"
 SETTING_BUSINESS = "workspace.project.business"
 SETTING_SIDES = "workspace.project.sides"
+SETTING_PERSONAL_HOURS = "workspace.project.personal_hours"
+#: The hours a side may keep for what the assistant adds to Today on its own.
+HOURS = ("working", "any")
+
+
+@lru_cache(maxsize=1)
+def _shipped_words() -> dict[str, Any]:
+    """The shipped sheet, read and parsed once: it is a file of the program, and reading it for every word made a
+    screen's reads cost more than the rest of their work."""
+    return load_yaml(WORDS_FILE.read_text(encoding="utf-8")) or {}
 
 
 def words_sheet() -> dict[str, Any]:
-    """The words the engine writes into the person's own records itself, by wording-sheet key, as shipped."""
-    return load_yaml(WORDS_FILE.read_text(encoding="utf-8")) or {}
+    """The words the engine writes into the person's own records itself, by wording-sheet key, as shipped (a copy, so a
+    caller that changes it changes nothing for the next)."""
+    return dict(_shipped_words())
 
 
 def word(cfg: Any | None, key: str) -> str:
@@ -57,7 +69,7 @@ def word(cfg: Any | None, key: str) -> str:
     override = (cfg.ui.wording.get(key) or "").strip() if cfg is not None else ""
     if override:
         return override
-    return str(words_sheet()[key])
+    return str(_shipped_words()[key])
 
 
 def _live(view: Any, project_id: str | None) -> str | None:
@@ -91,7 +103,7 @@ def no_target_problem(view: Any, cfg: Any, project_id: str | None, fields: dict[
 
 #: The fields a side keeps: it is a group with a name, other names, a description, pages, labels and the data level of
 #: its material, and nothing else a project has (design 6.32, "A side is a group, never a project").
-SIDE_FIELDS = frozenset({"name", "aliases", "summary", "links", "tags", "content_levels", "data_level"})
+SIDE_FIELDS = frozenset({"name", "aliases", "summary", "links", "tags", "content_levels", "data_level", "holidays"})
 #: Why a side can't be ended, given a part, or removed the way a project is.
 SIDE_IS_SETTINGS = "That's one of your sides: change it in Settings."
 #: What a refused side field is called in the refusal.
@@ -186,7 +198,12 @@ def _stands_as_a_side(view: Any, record: Any) -> bool:
 
 def side_list(view: Any, cfg: Any) -> list[SideInfo]:
     """The sides besides Personal, in the order the person listed them (the older single business first): only those
-    whose project still exists and stands as a side (`_stands_as_a_side`), each once. The one place the list is read."""
+    whose project still exists and stands as a side (`_stands_as_a_side`), each once. The one place the list is read,
+    worked out once for a read scope."""
+    return list(view.derived(("side list", id(cfg)), lambda: _side_list(view, cfg)))
+
+
+def _side_list(view: Any, cfg: Any) -> list[SideInfo]:
     found: list[SideInfo] = []
     personal = cfg.workspace.project.personal
     for entry in cfg.workspace.project.sides:
@@ -225,8 +242,12 @@ def business_project(view: Any, cfg: Any) -> str | None:
 
 def side_ids(view: Any, cfg: Any) -> list[str]:
     """The id of every side that exists: Personal first, then the others in their order."""
-    personal = personal_project(view, cfg)
-    return [*([personal] if personal else []), *(s.project for s in side_list(view, cfg))]
+
+    def build() -> tuple[str, ...]:
+        personal = personal_project(view, cfg)
+        return (*([personal] if personal else []), *(s.project for s in side_list(view, cfg)))
+
+    return list(view.derived(("side ids", id(cfg)), build))
 
 
 def top_of(view: Any, project_id: str) -> str | None:
@@ -276,7 +297,18 @@ def source_unassigned(view: Any, cfg: Any, source: Any) -> bool:
 def watch_source_side(view: Any, cfg: Any, source_id: str | None) -> Side | None:
     """The one side a watched source serves (the sides that exist, in the sides' order); `UNASSIGNED` when it serves
     none and the person has more than one side; none when it serves several, so what came from it shows under every
-    choice of the side filter, or when the source or the sides aren't there."""
+    choice of the side filter, or when the source or the sides aren't there. Worked out once for a source in a read
+    scope, whatever the number of rows that came from it."""
+    derived = getattr(view, "derived", None)
+    if derived is None:
+        return _watch_source_side(view, cfg, source_id)
+    known: dict[str | None, Side | None] = derived(("watch source side", id(cfg)), dict)
+    if source_id not in known:
+        known[source_id] = _watch_source_side(view, cfg, source_id)
+    return known[source_id]
+
+
+def _watch_source_side(view: Any, cfg: Any, source_id: str | None) -> Side | None:
     source = next((s for s in cfg.watch.sources if s.id == source_id), None)
     if source is None:
         return None
@@ -652,24 +684,36 @@ def sender_domain(people: Any, raw_input: str | None) -> str | None:
 def domain_side(view: Any, people: Any, cfg: Any, domain: str) -> Side | None:
     """The side a mail domain votes for: when every known person with an address there works for one organization and
     that organization's people are all on the same one side. A public mail service shared by many unrelated people, an
-    address nobody known has, and a person with no organization never vote."""
+    address nobody known has, a person with no organization and a person at the domain on no side never vote."""
     from engine.set_aside import is_public_domain
 
     if is_public_domain(domain, cfg):
         return None
-    orgs = {
-        data.get("org")
+    at_domain = [
+        data
         for data in people.records.values()
         if any(_domain_of(v) == domain for v in all_values(data.get("how_to_reach")))
-    }
+    ]
+    from engine import person_facts
+
+    def orgs_of(data: Any) -> set[Any]:
+        """The organizations a person has, each on a side they are on: a side's organization is its membership's."""
+        return {person_facts.value(data, "org", s) for s in person_sides(view, cfg, data)} or {None}
+
+    def works_for(data: Any, org: Any) -> list[str]:
+        """The sides a person is on where their organization is `org`: one side's organization never counts for
+        another."""
+        return [s for s in person_sides(view, cfg, data) if person_facts.value(data, "org", s) == org]
+
+    orgs = set().union(*(orgs_of(data) for data in at_domain)) if at_domain else set()
     if len(orgs) != 1 or None in orgs:
         return None
+    if any(not person_sides(view, cfg, data) for data in at_domain):
+        # Someone at the domain is on no side: the organization's other people say nothing about them, so the domain
+        # decides nothing (an organization placed by no side is no evidence of its own).
+        return None
     org = next(iter(orgs))
-    on = {
-        tuple(held)
-        for data in people.records.values()
-        if data.get("org") == org and (held := person_sides(view, cfg, data))
-    }
+    on = {tuple(held) for data in people.records.values() if (held := works_for(data, org))}
     if len(on) != 1:
         return None
     held = next(iter(on))
@@ -712,6 +756,14 @@ def served_sides_text(view: Any, cfg: Any, source: str | None) -> str:
         "file each action, question, fact and note under a project of the side it is about, and under no side that "
         "isn't listed. Leave the project empty when you can't tell which."
     )
+
+
+def _filed(op: Any, **update: Any) -> Any:
+    """The op filed under a project by the engine: marked as the engine's own filing, which the checks that keep the
+    assistant from linking across sides (`engine/cross_side.py`) leave to the filing's own guards."""
+    filed = op.model_copy(update=update)
+    filed._engine_filed = True
+    return filed
 
 
 def file_by_people(
@@ -776,7 +828,7 @@ def file_by_people(
             continue
         if settled and view.get("project", settled) is not None:
             # The person settled which project the hand-in is about (Treat as personal, say): that decides.
-            out.append(op.model_copy(update={"project": settled}))
+            out.append(_filed(op, project=settled))
             continue
         if kind and personal and not leaves_personal:
             # A bill, an order or a delivery is the person's own life, whoever sent it: the Personal project. Once the
@@ -784,10 +836,10 @@ def file_by_people(
             # organization whose people are all on it) is read first, so a supplier's invoice goes to work.
             relation = _sender_relation(view, cfg, sender, by_domain, domain, personal, people)
             filing = relation or Filing(personal, "word", kind)
-            out.append(op.model_copy(update={"project": filing.project, "filed_by": filing.stamp()}))
+            out.append(_filed(op, project=filing.project, filed_by=filing.stamp()))
             continue
         if not others:
-            out.append(op.model_copy(update={"project": personal}) if only_personal else op)
+            out.append(_filed(op, project=personal) if only_personal else op)
             continue
         who = [people.resolve(name) for name in _named(op)]
         persons = [r.person for r in who if r.status == "ok" and r.person] + ([sender] if sender else [])
@@ -807,11 +859,11 @@ def file_by_people(
             # Every signal read here is a guess: the assistant was asked for the project and left it empty (the
             # `project-unfiled` lint puts the question once, with this guess as the hint). Only the person's own
             # settled project (above) is the person's own signal and files without the question or the mark.
-            out.append(op.model_copy(update={"project": filing.project, "filed_by": filing.stamp(unsure=True)}))
+            out.append(_filed(op, project=filing.project, filed_by=filing.stamp(unsure=True)))
         else:
             # Unsure between Personal and a side: the item waits under Personal, the more private level, and the
             # grouped question of `engine.filing` offers moving it. No reason is kept: no signal decided.
-            out.append(op.model_copy(update={"project": personal}) if personal and not leaves_personal else op)
+            out.append(_filed(op, project=personal) if personal and not leaves_personal else op)
     return out
 
 
@@ -907,7 +959,8 @@ def set_business(
     """Add a side: make a top-level project with that name and append it to `project.sides` with its kind (a job or a
     business), as the person's own change with Undo. A name a side already has is that side, and only a new `summary`
     (what the side is, kept as the anchor's description and never made into a project) changes it. A side whose project
-    was since undone or removed is made again. Raises `StoreError` in plain words for a name another live project has,
+    was since undone or removed is made again. Raises `StoreError` in plain words for a name another top-level project
+    has,
     a kind that isn't one, or no name."""
     from engine import settings as config_screens
     from engine.applier import apply_as_person
@@ -929,7 +982,9 @@ def set_business(
         op = {"op": "record.set", "kind": "project", "id": same.project, "field": "summary", "value": summary}
         link_sides(store, cfg)
         return Business(same.project, False, apply_as_person(store, cfg, [op], f"Described {name}"), same.kind)
-    if name.lower() in {str(p.data["name"]).strip().lower() for p in view.list("project")}:
+    # A name is taken within a side, and a new side is a place of its own: another side, or a top-level project that is
+    # on none, having the name is what refuses it; a project of the same name inside another side does not.
+    if name.lower() in {str(p.data["name"]).strip().lower() for p in view.list("project") if not p.data.get("parent")}:
         raise StoreError(f"You already have something called {name}. Choose a different name.")
     # The side is also an organization of the same name (one with that name is linked, else made), and the person works
     # for it when their record names no organization: all in the one changeset, so Undo takes them together.
@@ -942,7 +997,7 @@ def set_business(
         ops.append({"op": "record.set", "kind": "person", "id": me.id, "field": "org", "value": name})
     changeset = apply_as_person(store, cfg, ops, "Added the business")
     made = next(p for p in store.read().list("project") if p.data["name"] == name)
-    entries = [{"project": s.project, "kind": s.kind} for s in listed]
+    entries = _entries(cfg, [s.project for s in listed])
     config_screens.save(
         ws,
         cfg,
@@ -956,17 +1011,69 @@ def set_business(
     return Business(made.id, True, changeset, kind)
 
 
+def _entries(cfg: Any, projects: list[str]) -> list[dict[str, Any]]:
+    """The sides list entries for these projects as they are saved: each keeps the choices the person made for it
+    (its hours, its data level), so changing the list never drops them."""
+    chosen = {e.project: e for e in cfg.workspace.project.sides}
+    return [
+        {**(chosen[p].model_dump(exclude_defaults=True) if p in chosen else {}), "project": p, "kind": chosen[p].kind}
+        if p in chosen
+        else {"project": p, "kind": "business"}
+        for p in projects
+    ]
+
+
+def set_hours(ws: Any, store: Any, cfg: Any, side: str, hours: str, *, env: dict[str, str] | None = None) -> Any:
+    """Choose the hours one side keeps for what the assistant adds to Today (`working` or `any`): Personal's go in its
+    own setting, a work side's in its entry in the sides list. Returns what the settings save returns, for the read-back
+    and Undo."""
+    from engine import settings as config_screens
+
+    if hours not in HOURS:
+        raise StoreError("Choose working hours or any time.")
+    if side == personal_project(store.read(), cfg):
+        changes: dict[str, Any] = {SETTING_PERSONAL_HOURS: hours}
+    elif any(s.project == side for s in cfg.workspace.project.sides):
+        entries = _entries(cfg, [e.project for e in cfg.workspace.project.sides])
+        for entry in entries:
+            if entry["project"] == side:
+                entry["hours"] = hours
+        changes = {SETTING_SIDES: entries}
+    else:
+        raise StoreError("That isn't one of your sides.")
+    return config_screens.save(
+        ws,
+        cfg,
+        store,
+        changes=changes,
+        reset=[],
+        read_fingerprint=config_screens.fingerprint(ws.config_dir),
+        env=env,
+        allow=(SETTING_SIDES, SETTING_PERSONAL_HOURS),
+    )
+
+
 def _below(view: Any, project_id: str) -> list[str]:
     """The ids of every project inside a project, however deep, each after the one it sits in."""
+    projects = view.list("project")
     found: list[str] = []
     waiting = [project_id]
     while waiting:
         here = waiting.pop(0)
-        for record in view.list("project"):
+        for record in projects:
             if record.data.get("parent") == here and record.id not in found and record.id != project_id:
                 found.append(record.id)
                 waiting.append(record.id)
     return found
+
+
+def _filed_under_projects(view: Any, family: set[str]) -> list[list[tuple[str, str]]]:
+    """What refers to each project of a family, from one read of every project's referrers shared by the read scope
+    (a side's family and the next one's are found in the same pass over the records)."""
+    every = view.derived(
+        "project referrers", lambda: referrers_among(view, "project", [p.id for p in view.list("project")])
+    )
+    return [every[pid] if pid in every else referrers_among(view, "project", [pid])[pid] for pid in sorted(family)]
 
 
 def removable_side(view: Any, project_id: str) -> bool:
@@ -974,7 +1081,7 @@ def removable_side(view: Any, project_id: str) -> bool:
     other record refers to any of them, only the projects inside it to each other."""
     family = {project_id, *_below(view, project_id)}
     return all(
-        kind == "project" and other in family for pid in family for kind, other in referrers(view, "project", pid)
+        kind == "project" and other in family for found in _filed_under_projects(view, family) for kind, other in found
     )
 
 
@@ -984,8 +1091,8 @@ def filed_under(view: Any, project_id: str) -> int:
     family = {project_id, *_below(view, project_id)}
     return sum(
         1
-        for pid in family
-        for kind, other in referrers(view, "project", pid)
+        for found in _filed_under_projects(view, family)
+        for kind, other in found
         if not (kind == "project" and other in family)
     )
 
@@ -1008,7 +1115,7 @@ def remove_side(ws: Any, store: Any, cfg: Any, project_id: str, *, env: dict[str
         for pid in gone:
             tx.delete("project", pid, context, read_version=tx.get("project", pid).version)
         release(tx, cfg, org)  # the organization made for the side goes with it, unless other people work for it
-    kept = [{"project": e.project, "kind": e.kind} for e in cfg.workspace.project.sides if e.project != project_id]
+    kept = _entries(cfg, [e.project for e in cfg.workspace.project.sides if e.project != project_id])
     config_screens.save(
         ws,
         cfg,
@@ -1137,16 +1244,27 @@ def _organization_ops(view: Any, cfg: Any, project_id: str) -> tuple[list[dict[s
 
 
 def restore_side(
-    ws: Any, store: Any, cfg: Any, project_id: str, *, kind: str, position: int, env: dict[str, str] | None = None
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    project_id: str,
+    *,
+    kind: str,
+    position: int,
+    hours: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> list[str]:
     """Bring back a side `remove_side` took out: undelete its project and the projects that were inside it, and list it
-    in `project.sides` again with its kind, at `position` among the sides (the end when there are fewer). Refused in
+    in `project.sides` again with its kind and the hours it had, at `position` among the sides (the end when there are
+    fewer). Refused in
     plain words for a project that isn't a removed side. Returns the ids brought back."""
     from engine import settings as config_screens
     from engine.organizations import reclaim
 
     if kind not in SIDE_KINDS:
         raise StoreError(f"A side is a {' or a '.join(SIDE_KINDS)}.")
+    if hours is not None and hours not in HOURS:
+        raise StoreError("Choose working hours or any time.")
     context = WriteContext(actor="pm", trust="trusted", op="project.restore")
     with store.transaction() as tx:
         top = tx.get("project", project_id, include_deleted=True)
@@ -1162,10 +1280,10 @@ def restore_side(
         for pid in back:
             tx.undelete("project", pid, context, read_version=tx.get("project", pid, include_deleted=True).version)
     listed = side_list(store.read(), cfg)
-    entries = [{"project": e.project, "kind": e.kind} for e in cfg.workspace.project.sides if e.project != project_id]
+    entries = _entries(cfg, [e.project for e in cfg.workspace.project.sides if e.project != project_id])
     anchor = listed[position].project if 0 <= position < len(listed) else None
     at = next((i for i, e in enumerate(entries) if e["project"] == anchor), len(entries))
-    entries.insert(at, {"project": project_id, "kind": kind})
+    entries.insert(at, {"project": project_id, "kind": kind, **({"hours": hours} if hours else {})})
     config_screens.save(
         ws,
         cfg,

@@ -1,6 +1,7 @@
 // Teams (design 5.1, 7.13): the groups of people, as the same table with a detail pane that People is: Team and how many are in it;
 // a row opens the detail, which names the people on it, and the team's page is where people are put on it and taken off. With no
 // team on file the section is left out: a heading would stand over nothing.
+import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
@@ -23,8 +24,9 @@ export function Teams() {
   const teams = useQuery({ queryKey: ["teams"], queryFn: api.teams });
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const [chosen, setChosen] = useState<string | null>(null);
-  if (teams.isPending || (teams.isSuccess && teams.data.length === 0)) return null;
   const rows = [...(teams.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  useRestoredRow(rows.map((x) => x.id), setChosen);
+  if (teams.isPending || (teams.isSuccess && teams.data.length === 0)) return null;
   const selected = rows.find((x) => x.id === chosen) ?? null;
   const names = new Map((people.data ?? []).map((p) => [p.id, p.name]));
   // The same row menu and column choice as Organizations, from the shared table: the team's page is where it is renamed and its people are
@@ -68,8 +70,8 @@ export function Teams() {
               name={{
                 header: t("teams.col.name"),
                 title: (x) => x.name,
-                cell: (x, open) => (
-                  <a href={viewHref(recordView("team", x.id))} onClick={open}>
+                cell: (x) => (
+                  <a href={viewHref(recordView("team", x.id))}>
                     {x.name}
                   </a>
                 ),

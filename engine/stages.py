@@ -76,7 +76,7 @@ def card_details(record, people, project_names, side_names=None):
     shown = []
     for entry in owners if isinstance(owners, list) else []:
         if isinstance(entry, dict) and entry.get("person"):
-            shown.append(people.owner(entry))
+            shown.append(people.owner(entry, data))
         elif isinstance(entry, str) and entry:
             shown.append(people.name(entry))
     due = data.get("due")

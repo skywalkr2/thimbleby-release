@@ -7,21 +7,36 @@ refused when the same field changed in between. Ids come from per-kind sequences
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import ValidationError
 
 from engine.records import REGISTRY
-from engine.storage.db import FLAGGED, MARKED, connect
+from engine.storage import frozen
+from engine.storage.db import (
+    FLAGGED,
+    HAVING,
+    LATEST_BY,
+    MARKED,
+    REFERRING,
+    connect,
+    having_condition,
+    referring_condition,
+)
+
+log = logging.getLogger(__name__)
 
 Trust = Literal["trusted", "untrusted"]
 _ID = re.compile(r"^(?P<prefix>[A-Z]+)-(?P<n>[1-9][0-9]*)$")
@@ -101,6 +116,7 @@ def dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+@lru_cache(maxsize=1 << 18)
 def id_number(record_id: str) -> int | None:
     match = _ID.match(record_id)
     return int(match["n"]) if match else None
@@ -109,8 +125,10 @@ def id_number(record_id: str) -> int | None:
 class ReadMemo:
     """What one read scope has already read, so a request that asks for the same record or list again gets it without
     another query. It holds the rows as the database returned them, never the parsed records, so every caller still gets
-    a record of its own. It is emptied the moment any transaction starts or ends, in this process, so it never answers
-    from before a write; it lives for one scope, which is one request."""
+    a record of its own; the one exception is what a caller asks to be shared (`Tx.shared_list`, `Tx.derived`), which no
+    caller may change. It is emptied the moment this thread begins or ends a transaction of its own, so it never answers
+    from before its own write; a write by another thread cannot reach it, because a scope reads one database snapshot.
+    It lives for one scope, which is one request."""
 
     def __init__(self, writes: Callable[[], int]):
         self._writes = writes
@@ -126,14 +144,56 @@ class ReadMemo:
         return self._rows
 
 
+class Versions:
+    """The versions of the live records as one moment of the database held them, looked up one record at a time:
+    `(kind, id) in versions` and `versions[(kind, id)]` read the one record, never every record. One made by
+    `Store.version_snapshot` has a read connection of its own that keeps the moment it was made at until `close()`."""
+
+    def __init__(self, conn: sqlite3.Connection, close: Callable[[], None] | None = None):
+        self._c = conn
+        self._close = close
+
+    def get(self, key: tuple[str | None, str], default: int | None = None) -> int | None:
+        kind, record_id = key
+        if kind is None:
+            return default
+        row = self._c.execute(
+            "SELECT version FROM records WHERE kind=? AND id=? AND deleted=0", (kind, record_id)
+        ).fetchone()
+        return default if row is None else row[0]
+
+    def __contains__(self, key: tuple[str | None, str]) -> bool:
+        return self.get(key) is not None
+
+    def __getitem__(self, key: tuple[str | None, str]) -> int:
+        found = self.get(key)
+        if found is None:
+            raise KeyError(key)
+        return found
+
+    def close(self) -> None:
+        close, self._close = self._close, None
+        if close is not None:
+            close()
+
+    def __enter__(self) -> Versions:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
 class Store:
     """Access to a workspace's records, sequences and ledger.
 
     Each thread gets its own connection, so a reader sees committed data only, never another thread's open
     transaction. Writes from one Store are serialized; SQLite serializes writes between processes."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], str] = utc_now, cfg: Any = None):
+    def __init__(self, path: Path, *, clock: Callable[[], str] = utc_now, cfg: Any = None, query_only: bool = False):
         self.path = path
+        #: Every connection refuses writes, and the open carries no migration forward: a reader of a workspace the
+        #: server has already opened (a helper that only builds what a run is shown).
+        self.query_only = query_only
         self.clock = clock
         self._lock = threading.RLock()
         #: Called before every write begins (not for writes it makes itself); it may raise to refuse the write.
@@ -142,15 +202,17 @@ class Store:
         # a transaction (a plugin's validator reading during an apply) never waits on that transaction.
         self._conns_lock = threading.Lock()
         self._local = threading.local()
-        #: Counts the transactions begun and ended in this process; a read scope's memo is only good while it holds.
-        self._writes = 0
         self._all: list[sqlite3.Connection] = []
+        # Which thread each connection belongs to: a thread's connection lives in its thread-local storage, and once the
+        # thread has ended nothing can use it again, so it is closed (`_close_orphans`).
+        self._owned: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._closed = False
         _ = self._conn  # open the first connection now so a bad path fails here
         try:
             from engine.storage import migrations
 
-            migrations.run(self)  # records saved by an earlier build are carried forward before anything reads them
+            if not self.query_only:
+                migrations.run(self)  # records saved by an earlier build are carried forward before anything reads them
         except BaseException:
             for conn in self._all:
                 conn.close()
@@ -175,11 +237,32 @@ class Store:
         if conn is None:
             if self._closed:
                 raise StoreError("the store is closed")
-            conn = connect(self.path)
+            conn = connect(self.path, query_only=self.query_only)
             self._local.conn = conn
             with self._conns_lock:
+                self._close_orphans()
                 self._all.append(conn)
+                self._owned.append((threading.current_thread(), conn))
         return conn
+
+    def _close_orphans(self) -> None:
+        """Close the connections whose thread has ended. The server's worker threads come and go (an idle one retires),
+        and each opened its own connection; without this every retired thread left its database and WAL files open for
+        the life of the app. A connection inside a transaction is never closed, and neither is a living thread's. A
+        read view (`read()`) belongs to the thread that made it and is not carried to another thread. Called with
+        `_conns_lock` held, when a thread opens its first connection."""
+        kept: list[tuple[threading.Thread, sqlite3.Connection]] = []
+        for thread, conn in self._owned:
+            if thread.is_alive() or conn.in_transaction:
+                kept.append((thread, conn))
+                continue
+            try:
+                conn.close()
+            except sqlite3.Error:
+                log.warning("a connection left by an ended thread could not be closed", exc_info=True)
+            if conn in self._all:
+                self._all.remove(conn)
+        self._owned = kept
 
     def close(self) -> None:
         with self._lock:
@@ -189,20 +272,48 @@ class Store:
                 for conn in self._all:
                     conn.close()
                 self._all.clear()
+                self._owned.clear()
+
+    def _thread_writes(self) -> int:
+        """How many transactions this thread has begun and ended; a read scope's memo is only good while it holds."""
+        return getattr(self._local, "writes", 0)
+
+    def _in_write(self) -> bool:
+        """Whether this thread is inside a transaction of its own that may write (not a read scope's snapshot)."""
+        return bool(getattr(self._local, "writing", 0)) or (
+            self._conn.in_transaction and not getattr(self._local, "snapshot", False)
+        )
+
+    def _open_snapshot(self) -> None:
+        """Begin the read snapshot of this thread's read scope. The database fixes it at the first read, so what the
+        scope reads is one moment of the database whatever other threads write meanwhile."""
+        conn = self._conn
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+            self._local.snapshot = True
+
+    def _close_snapshot(self) -> None:
+        if getattr(self._local, "snapshot", False):
+            self._local.snapshot = False
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
 
     @contextmanager
     def read_scope(self) -> Iterator[None]:
-        """Reads made with `read()` on this thread inside the block share one memo: the same record, list or lookup is
-        read from the database once. A transaction begun or ended anywhere in this process empties it, and a thread
-        inside a transaction of its own reads without it, so a scope never answers from before a write. Use it around
-        one request's reads."""
+        """Reads made with `read()` on this thread inside the block share one memo, and see one snapshot of the
+        database: the same record, list or lookup is read from the database once, and another thread's write never
+        changes what the scope has read. A write made on this thread inside the block ends the snapshot and empties the
+        memo (the next read sees the write and starts a new snapshot), and a thread inside a transaction of its own
+        reads without it, so a scope never answers from before its own write. Use it around one request's reads."""
         if getattr(self._local, "memo", None) is not None:
             yield
             return
-        self._local.memo = ReadMemo(lambda: self._writes)
+        self._local.memo = ReadMemo(self._thread_writes)
         try:
+            self._open_snapshot()
             yield
         finally:
+            self._close_snapshot()
             self._local.memo = None
 
     @contextmanager
@@ -218,41 +329,48 @@ class Store:
     @contextmanager
     def transaction(self, *, notify: bool = True) -> Iterator[Tx]:
         with self._lock:
-            guard = self.write_guard
-            if guard is not None and not getattr(self._local, "guarding", False):
-                self._local.guarding = True
-                try:
-                    guard()
-                finally:
-                    self._local.guarding = False
-            # A write is under way: reads on this thread skip the memo, and what any scope has read is dropped now and
-            # again once the transaction has ended.
-            self._writes += 1
-            self._local.writing = getattr(self._local, "writing", 0) + 1
+            # A write is under way: this thread's read scope gives up its snapshot (a write cannot begin inside one) and
+            # its memo, which is emptied again once the transaction has ended.
+            self._local.depth = getattr(self._local, "depth", 0) + 1
+            self._close_snapshot()
+            self._local.writes = self._thread_writes() + 1
             try:
-                self._conn.execute("BEGIN IMMEDIATE")
-                tx = Tx(self._conn, self.clock, self.plugins.records)
+                guard = self.write_guard
+                if guard is not None and not getattr(self._local, "guarding", False):
+                    self._local.guarding = True
+                    try:
+                        guard()
+                    finally:
+                        self._local.guarding = False
+                self._local.writing = getattr(self._local, "writing", 0) + 1
                 try:
-                    yield tx
-                    cfg = getattr(getattr(self, "plugins", None), "cfg", None)
-                    if cfg is not None:
-                        if tx.person_edits:
-                            from engine import learn
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    tx = Tx(self._conn, self.clock, self.plugins.records)
+                    try:
+                        yield tx
+                        cfg = getattr(getattr(self, "plugins", None), "cfg", None)
+                        if cfg is not None:
+                            if tx.person_edits:
+                                from engine import learn
 
-                            learn.record_edits(tx, cfg, self.clock())
-                        if tx.pending:
-                            from engine import follow_on, guess_fit
+                                learn.record_edits(tx, cfg, self.clock())
+                            if tx.pending:
+                                from engine import follow_on, guess_fit
 
-                            follow_on.queue(tx, cfg, self.clock())
-                            guess_fit.queue(tx, cfg, self.clock())
-                except BaseException:
-                    self._conn.execute("ROLLBACK")
-                    raise
-                else:
-                    self._conn.execute("COMMIT")
+                                follow_on.queue(tx, cfg, self.clock())
+                                guess_fit.queue(tx, cfg, self.clock())
+                    except BaseException:
+                        self._conn.execute("ROLLBACK")
+                        raise
+                    else:
+                        self._conn.execute("COMMIT")
+                finally:
+                    self._local.writing -= 1
             finally:
-                self._local.writing -= 1
-                self._writes += 1
+                self._local.writes = self._thread_writes() + 1
+                self._local.depth -= 1
+                if not self._local.depth and getattr(self._local, "memo", None) is not None:
+                    self._open_snapshot()  # the scope goes on reading, from a new snapshot that holds this write
         if notify:
             for event, payload in tx.events():
                 self.plugins.publish(event, payload, follows=tx.changeset)
@@ -262,11 +380,28 @@ class Store:
         """A consistent read-only view: every read on this thread inside the block sees the database as it was when
         the first one ran, whatever other threads write meanwhile."""
         conn = self._conn
+        if getattr(self._local, "snapshot", False):
+            yield Tx(conn, self.clock, self.plugins.records)  # a read scope's snapshot already holds this thread
+            return
         conn.execute("BEGIN")
         try:
             yield Tx(conn, self.clock, self.plugins.records)
         finally:
             conn.execute("ROLLBACK")
+
+    def version_snapshot(self) -> Versions:
+        """The versions of every live record as they stand now, held: a lookup made later, whatever was written
+        meanwhile (by this thread or another), answers from this moment. It reads on a connection of its own, which
+        the caller closes (`close()`, or `with`); no record is read until it is looked up, and then only that one."""
+        conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=30)
+        try:
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("BEGIN")
+            conn.execute("SELECT 1 FROM records LIMIT 1").fetchall()  # the database fixes the moment at the first read
+        except BaseException:
+            conn.close()
+            raise
+        return Versions(conn, conn.close)
 
     def read(self) -> Tx:
         """A read-only view outside a transaction, for simple lookups. While the plugins are still loading it sees
@@ -274,6 +409,11 @@ class Store:
         plugins = getattr(self, "plugins", None)
         memo = None if getattr(self._local, "writing", 0) else getattr(self._local, "memo", None)
         return Tx(self._conn, self.clock, plugins.records if plugins is not None else None, memo=memo)
+
+
+def _own(value: Any) -> Any:
+    """A value a caller may change: dictionaries and lists are copied, everything else is unchangeable already."""
+    return copy.deepcopy(value) if isinstance(value, dict | list) else value
 
 
 class Tx:
@@ -297,6 +437,9 @@ class Tx:
         self.person_edits: list[tuple[str, str, str, Any, Any, str | None]] = []
         #: The records a signal written in this transaction names.
         self.signalled: set[str] = set()
+        #: How the person let a changeset go when this transaction marks it reviewed (`dismissed`); one not named here
+        #: is reported by what it holds (`accepted`, or `not_done` when every item was refused).
+        self.review_outcomes: dict[str, str] = {}
         #: Every (kind, record id, field) whose earlier ledger values this transaction gave up, in the order given. A
         #: field named "evidence quote" (no record has one) stands for the evidence quotes of the record's entries; a
         #: "source" record with the field "quoted from" stands for every entry whose evidence quotes that source.
@@ -325,7 +468,7 @@ class Tx:
             if kind == "file" and field == "file_kind" and version == 1:
                 special.append(("file.added", {"id": rid, "kind": after}))
             if kind == "changeset" and field == "reviewed" and after is True and before is False:
-                special.append(("changeset.reviewed", _reviewed(rid, "accepted", self)))
+                special.append(("changeset.reviewed", _reviewed(rid, self.review_outcomes.get(rid), self)))
             if kind == "signal" and field == "kind" and after == "sent_back" and version == 1:
                 sent = self.get("signal", rid)
                 for cs_id in (sent.data.get("refs") or [])[:1] if sent is not None else []:
@@ -342,11 +485,52 @@ class Tx:
 
     # ---- reading -----------------------------------------------------------------------------------------------------
 
+    def derived(self, key: Any, build: Callable[[], Any]) -> Any:
+        """What `build()` returns, built once for a whole read scope and given to every caller in it (outside a scope it
+        is built each time). For what is made from many records and used by several parts of one request: the shared
+        people, the maps of who made what. Every caller gets the same object, so none may change it."""
+        if self._memo is None:
+            return build()
+        table = self._memo.table()
+        slot = ("derived", key)
+        if slot not in table:
+            table[slot] = build()
+        return table[slot]
+
     def get(self, kind: str, record_id: str, *, include_deleted: bool = False) -> Stored | None:
         row = self._remembered_row(kind, record_id)
         if row is None or (row["deleted"] and not include_deleted):
             return None
-        return _stored(row)
+        return self._parsed(row)
+
+    def _parsed(self, row: sqlite3.Row) -> Stored:
+        """The record of a row, parsed. Inside a read scope each record is parsed once and every read that shares
+        records (`get`, `get_many`, `marked`, `flagged`, `shared_list` and the others that say so) gets that same
+        record, so none of them may change what it gets (copy it first); outside a scope the record is the caller's
+        own, parsed each time."""
+        return self._parsed_rows([row])[0]
+
+    def _parsed_rows(self, rows: Iterable[sqlite3.Row]) -> list[Stored]:
+        """`_parsed` for each of the rows, in their order."""
+        if self._memo is None:
+            return [_stored(row) for row in rows]
+        table = self._memo.table()
+        out = []
+        for row in rows:
+            key = ("parsed", row["kind"], row["id"])
+            found = table.get(key)
+            if found is None:
+                found = _stored(row)
+                if frozen.FREEZE_SHARED:
+                    found = Stored(found.kind, found.id, found.version, found.deleted, frozen.freeze(found.data))
+                table[key] = found
+            out.append(found)
+        return out
+
+    def versions_of(self) -> Versions:
+        """The versions of the live records as this connection reads them now, looked up one record at a time (what
+        `versions()` returns, without reading every record)."""
+        return Versions(self._c)
 
     def versions(self) -> dict[tuple[str, str], int]:
         """The version of every live record, in one read: what a run's packet is later held against."""
@@ -362,6 +546,10 @@ class Tx:
             if (index := table.get(("by id", kind))) is None:
                 index = table[("by id", kind)] = {r["id"]: r for r in listed}
             return index.get(record_id)
+        if kind in _LISTED_ON_GET:
+            # A kind few enough and looked up often enough is listed whole once, and every lookup is answered from it.
+            self.list(kind, include_deleted=True)
+            return self._remembered_row(kind, record_id)
         seen = table.get(("seen", kind))
         if seen is not None and record_id in seen:
             return seen[record_id]
@@ -387,9 +575,7 @@ class Tx:
         return table[key]
 
     def list(self, kind: str, *, include_deleted: bool = False) -> list[Stored]:
-        rows = self._remembered(
-            ("list", kind), lambda: self._c.execute("SELECT * FROM records WHERE kind=?", (kind,)).fetchall()
-        )
+        rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
         items = [_stored(r) for r in rows if include_deleted or not r["deleted"]]
         return sorted(items, key=lambda s: (id_number(s.id) or 0, s.id))
 
@@ -403,8 +589,198 @@ class Tx:
         table = self._memo.table()
         key = ("shared", kind)
         if key not in table:
-            table[key] = self.list(kind)
+            rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
+            records = sorted(
+                self._parsed_rows([r for r in rows if not r["deleted"]]), key=lambda s: (id_number(s.id) or 0, s.id)
+            )
+            table[key] = records
         return table[key]
+
+    def shared_having(self, kind: str, fields: tuple[str, ...]) -> list[Stored]:
+        """The live records of a kind that may hold a value in one of these top-level fields, read like
+        `shared_list` (the same one read of the kind, and records shared by the read scope, so none of them may be
+        changed): a record whose stored text has each of the fields empty, or has none of them, is never parsed. One
+        that passes can still be empty (a name inside a nested record), so the caller checks the value as it would on
+        any record. Outside a read scope the records are the caller's own."""
+        marks = tuple(f'"{name}":' for name in fields)
+
+        if kind in HAVING and all(name in HAVING[kind] for name in fields) and not self.listed_whole(kind):
+            # The kind's records with a value in one of its `HAVING` fields are found through an index, once for a read
+            # scope whichever of the fields is asked: no other record of the kind is read or scanned. Only the records
+            # with a value in the field at the top level are given (a nested one of the same name is not). A kind the
+            # scope has already read whole is scanned from that read instead.
+            def read_having() -> list[Stored]:
+                rows = self._remembered(
+                    ("having rows", kind),
+                    lambda: self._c.execute(
+                        f"SELECT * FROM records INDEXED BY having_{kind} WHERE {having_condition(kind)}"
+                    ).fetchall(),
+                )
+                held = self._parsed_rows(rows)
+                return sorted(
+                    (r for r in held if any(r.data.get(name) is not None for name in fields)),
+                    key=lambda s: (id_number(s.id) or 0, s.id),
+                )
+
+            return list(self._remembered(("having", kind, marks), read_having))
+
+        def read() -> list[Stored]:
+            rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
+            chosen = [r for r in rows if not r["deleted"] and any(_may_hold(r["data"], m) for m in marks)]
+            return sorted(self._parsed_rows(chosen), key=lambda s: (id_number(s.id) or 0, s.id))
+
+        # The same question is asked by several parts of one request: it is answered once for a read scope, and each
+        # caller gets a list of its own (the records in it are shared).
+        return list(self._remembered(("having", kind, marks), read))
+
+    def ids_valued(self, kind: str, field: str, values: Iterable[str]) -> list[str]:
+        """The ids of the live records of a kind whose top-level text field is one of these values, in id order, found
+        through an index on the field (only the pairs in `_ID_INDEXES`; any other is refused, never answered with a
+        scan). No record is read or parsed."""
+        index = _ID_INDEXES.get((kind, field))
+        if index is None:
+            raise StoreError(f"{kind}.{field} has no index to look up ids by")
+        wanted = tuple(sorted(set(values)))
+        marks = ",".join("?" for _ in wanted)
+        if self.shared_loaded(kind):
+            return [r.id for r in self.shared_list(kind) if r.data.get(field) in wanted]
+
+        def read() -> list[str]:
+            rows = self._c.execute(
+                f"SELECT id FROM records INDEXED BY {index} WHERE kind = '{kind}' AND deleted = 0"
+                f" AND json_extract(data, '$.{field}') IN ({marks})",
+                wanted,
+            ).fetchall()
+            return sorted((r["id"] for r in rows), key=lambda i: (id_number(i) or 0, i))
+
+        return list(self._remembered(("ids valued", kind, field, wanted), read))
+
+    def ids_with_run(self) -> list[str]:
+        """The ids of the live changes an AI run made (a change with a run named), in id order, read from the index
+        that holds each change's run, with no change read or parsed (a scope that already has the changes parsed whole
+        answers from them)."""
+        if self.shared_loaded("changeset"):
+            return [r.id for r in self.shared_list("changeset") if r.data.get("run")]
+
+        def read() -> list[str]:
+            rows = _rows(
+                self._c,
+                "SELECT id, json_extract(data, '$.run') AS run FROM records INDEXED BY changeset_run"
+                " WHERE kind = 'changeset' AND deleted = 0",
+            )
+            return sorted((r["id"] for r in rows if r["run"]), key=lambda i: (id_number(i) or 0, i))
+
+        return list(self._remembered(("ids with run",), read))
+
+    def shared_except(self, kind: str, field: str, values: Iterable[str]) -> list[Stored]:
+        """The live records of a kind whose top-level field is not one of these text values (a record without the
+        field is one of them), in id order, records shared by the read scope like `shared_list` (so none of them may be
+        changed). The database leaves out the records that have a value, and they are never read or parsed."""
+        wanted = tuple(values)
+        path = "$." + field
+
+        def read() -> list[Any]:
+            marks = ",".join("?" for _ in wanted)
+            return self._c.execute(
+                "SELECT * FROM records WHERE kind = ? AND deleted = 0"
+                f" AND (json_extract(data, ?) IS NULL OR json_extract(data, ?) NOT IN ({marks}))",
+                (kind, path, path, *wanted),
+            ).fetchall()
+
+        rows = self._remembered(("except", kind, field, wanted), read)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def made_since(self, kind: str, day: str) -> list[Stored]:
+        """The live records of a kind (changes or requests) whose `created_at` is written with a date on or after `day`
+        (`YYYY-MM-DD`), in id order, found through the index on the day they were made and shared by the read scope
+        like `shared_list` (so none may be changed): the records made before are never read. A caller that needs a
+        moment keeps its own margin of a day or two for the zone a stamp is written in, and checks the moment."""
+        index = _MADE_ON.get(kind)
+        if index is None:
+            raise StoreError(f"{kind} has no index to look up records by the day they were made")
+        rows = self._remembered(
+            ("made since", kind, day),
+            lambda: self._c.execute(
+                f"SELECT * FROM records INDEXED BY {index} WHERE kind = '{kind}' AND deleted = 0"
+                " AND substr(json_extract(data, '$.created_at'), 1, 10) >= ?",
+                (day,),
+            ).fetchall(),
+        )
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def run_pairs(self, task_kind: str) -> list[tuple[str, str, Any]]:
+        """Each run of the task kind that produced a changeset, oldest first: the request's id, the changeset's id and
+        the moment the changeset was made. A run is a live request of the task kind that names a live changeset, and
+        the changeset names the run that made it. The database finds them and no record is parsed: the caller reads the
+        few it needs (`get`). Once for a read scope, so none may change what it gets."""
+
+        def read() -> list[tuple[str, str, Any]]:
+            rows = self._c.execute(
+                "SELECT r.id AS request, c.id AS changeset, c.at AS at, c.run AS run FROM"
+                " (SELECT id, json_extract(data, '$.changeset') AS changeset FROM records"
+                "  INDEXED BY request_task_changeset WHERE kind = 'request' AND deleted = 0"
+                "  AND json_extract(data, '$.task') = ? AND json_extract(data, '$.changeset') IS NOT NULL) r"
+                " JOIN (SELECT id, json_extract(data, '$.run') AS run, json_extract(data, '$.created_at') AS at"
+                "  FROM records INDEXED BY changeset_run WHERE kind = 'changeset' AND deleted = 0) c"
+                " ON c.id = r.changeset",
+                (task_kind,),
+            ).fetchall()
+            ordered = sorted((r for r in rows if r["run"]), key=lambda r: (id_number(r["request"]) or 0, r["request"]))
+            return [(r["request"], r["changeset"], r["at"]) for r in ordered]
+
+        return self._remembered(("run pairs", task_kind), read)
+
+    def shared_valued(self, kind: str, field: str, values: Iterable[str | bool]) -> list[Stored]:
+        """The live records of a kind whose top-level text field is one of these values, read like `shared_list` (the
+        same one read of the kind, records shared by the read scope, so none of them may be changed): a record whose
+        stored text does not have the field with one of the values is never parsed. One that passes can still hold the
+        value in a nested record, so the caller checks the field as it would on any record."""
+        marks = tuple(f'"{field}":{dumps(value)}' for value in values)
+
+        def read() -> list[Stored]:
+            rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
+            chosen = [r for r in rows if not r["deleted"] and any(m in r["data"] for m in marks)]
+            return sorted(self._parsed_rows(chosen), key=lambda s: (id_number(s.id) or 0, s.id))
+
+        # As `shared_having`: answered once for a read scope, a list of its own for each caller.
+        return list(self._remembered(("valued", kind, marks), read))
+
+    def shared_among(self, kind: str, ids: Iterable[str]) -> list[Stored]:
+        """The live records of a kind with these ids, in id order, read like `shared_list` (the same one read of the
+        kind when this scope has read it, records shared by the read scope, so none of them may be changed): the
+        others are never parsed, and a kind not yet read whole is not read whole for them."""
+        wanted = set(ids)
+        if self._memo is not None and ("list", kind) not in self._memo.table():
+            # The kind has not been read whole in this scope: ask for these records alone, by id, and read no other.
+            found = self.get_many(kind, wanted)
+            return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
+        rows = self._remembered(("list", kind), lambda: _kind_rows(self._c, kind))
+        chosen = [r for r in rows if not r["deleted"] and r["id"] in wanted]
+        return sorted(self._parsed_rows(chosen), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def shared_loaded(self, kind: str) -> bool:
+        """Whether this read scope has already read the kind whole for `shared_list`, so a narrower read of the same
+        records would be one more query for nothing."""
+        return self._memo is not None and ("shared", kind) in self._memo.table()
+
+    def listed_whole(self, kind: str) -> bool:
+        """Whether this read scope has already read every record of the kind (parsed or not), so a narrower read of
+        some of them would be one more query for nothing."""
+        return self._memo is not None and ("list", kind) in self._memo.table()
+
+    def newest_first(self, kind: str, field: str) -> Iterator[Stored]:
+        """The live records of a kind by a time field, newest first, read from one query as far as the caller goes and
+        no further (through the index on the time where there is one): for a caller that stops at the first record
+        older than what it wants. Nothing is kept for the read scope."""
+        self._timestamp_field(kind, field)
+        named = _LATEST_INDEXES.get((kind, field))
+        index = f" INDEXED BY {named}" if named else ""
+        cursor = self._c.execute(
+            f"SELECT * FROM records{index} WHERE kind={_literal(kind)} AND deleted=0 "
+            f"ORDER BY json_extract(data, '$.{field}') DESC, id DESC"
+        )
+        for row in cursor:
+            yield _stored(row)
 
     def get_many(self, kind: str, ids: Iterable[str]) -> dict[str, Stored]:
         """The live records of a kind with these ids, by id, in a few reads however many ids there are (ids no record
@@ -421,7 +797,29 @@ class Tx:
                 ).fetchall(),
             )
             self._seen(kind, rows)
-            found.update({r["id"]: _stored(r) for r in rows})
+            found.update({r.id: r for r in self._parsed_rows(rows)})
+        return found
+
+    def values_of(self, kind: str, field: str, ids: Iterable[str]) -> dict[str, Any]:
+        """One top-level text field of the live records of a kind with these ids, by id (ids no record has, and records
+        without the field, are left out): read in the database in a few statements however many ids there are, with no
+        record read into memory or parsed. For a caller that needs one value of many records."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+            raise StoreError(f"{kind} has no field {field!r} to look up by")
+        wanted = sorted(set(ids))
+        found: dict[str, Any] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("values of", kind, field, tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    f"SELECT id, json_extract(data, '$.{field}') AS value FROM records"
+                    f" WHERE kind=? AND deleted=0 AND id IN ({marks})",
+                    (kind, *chunk),
+                ).fetchall(),
+            )
+            found.update({r["id"]: r["value"] for r in rows if r["value"] is not None})
         return found
 
     def runs_of(self, request_ids: Iterable[str]) -> dict[str, list[Stored]]:
@@ -470,6 +868,68 @@ class Tx:
                     found.setdefault((source, stored.data["key"]), []).append(stored)
         return found
 
+    def snapshot_marks_by_key(self, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[Stored]]:
+        """`snapshots_by_key`, with only what a row of a list asks of a snapshot: each snapshot's `message`, `event`,
+        `deleted` and `gone` as whether it holds a value (true or false) and its `link`, worked out in the database so
+        no snapshot is parsed. The records are made for those reads alone: they hold no other field."""
+        by_source: dict[str, list[str]] = {}
+        for source, key in set(pairs):
+            by_source.setdefault(source, []).append(key)
+
+        def has(path: str) -> str:
+            value = f"json_extract(data, '$.{path}')"
+            return (
+                f"(CASE json_type(data, '$.{path}') WHEN 'object' THEN {value} != '{{}}' "
+                f"WHEN 'array' THEN {value} != '[]' WHEN 'text' THEN {value} != '' "
+                f"WHEN 'integer' THEN {value} != 0 WHEN 'real' THEN {value} != 0 WHEN 'true' THEN 1 ELSE 0 END)"
+            )
+
+        found: dict[tuple[str, str], list[Stored]] = {}
+        for source, keys in sorted(by_source.items()):
+            keys.sort()
+            for start in range(0, len(keys), 500):
+                chunk = keys[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                rows = self._remembered(
+                    ("snapshot marks by key", source, tuple(chunk)),
+                    lambda marks=marks, chunk=chunk, source=source: self._c.execute(
+                        f"SELECT id, version, json_extract(data, '$.key') AS key, {has('message')} AS message, "
+                        f"{has('event')} AS event, {has('deleted')} AS deleted, {has('gone')} AS gone, "
+                        "json_extract(data, '$.link') AS link "
+                        "FROM records INDEXED BY snapshot_key WHERE kind='snapshot' AND deleted=0 "
+                        f"AND json_extract(data, '$.source') = ? AND json_extract(data, '$.key') IN ({marks})",
+                        [source, *chunk],
+                    ).fetchall(),
+                )
+                for row in sorted(rows, key=lambda r: (id_number(r["id"]) or 0, r["id"])):
+                    data = {
+                        "source": source,
+                        "key": row["key"],
+                        "message": bool(row["message"]),
+                        "event": bool(row["event"]),
+                        "deleted": bool(row["deleted"]),
+                        "gone": bool(row["gone"]),
+                        "link": row["link"],
+                    }
+                    found.setdefault((source, row["key"]), []).append(
+                        Stored("snapshot", row["id"], row["version"], False, data)
+                    )
+        return found
+
+    def message_held_apart_from(self, message_id: str, source: str) -> bool:
+        """Whether a live saved item of a source other than this one holds a message with this Message-ID, found through
+        the index on a saved item's Message-ID."""
+        row = self._remembered(
+            ("message held", message_id, source),
+            lambda: self._c.execute(
+                "SELECT 1 FROM records INDEXED BY snapshot_message_id WHERE kind='snapshot' AND deleted=0 "
+                "AND json_extract(data, '$.message.message_id') = ? "
+                "AND json_extract(data, '$.source') IS NOT ? LIMIT 1",
+                (message_id, source),
+            ).fetchone(),
+        )
+        return row is not None
+
     def has(self, kind: str) -> bool:
         """Whether any live record of the kind exists."""
         row = self._remembered(
@@ -478,12 +938,9 @@ class Tx:
         )
         return row is not None
 
-    def find(self, kind: str, equals: dict[str, Any]) -> list[Stored]:
-        """Live records of a kind whose top-level fields equal the given values, matched in the database."""
-        index = _FIND_INDEXES.get((kind, frozenset(equals))) if None not in equals.values() else None
-        sql = (
-            f"SELECT * FROM records{f' INDEXED BY {index}' if index else ''} WHERE kind={_literal(kind)} AND deleted=0"
-        )
+    def _equals_sql(self, kind: str, equals: dict[str, Any]) -> tuple[str, list[Any]]:
+        """The condition and arguments that match live records of a kind whose top-level fields equal the values."""
+        sql = f" WHERE kind={_literal(kind)} AND deleted=0"
         args: list[Any] = []
         model = self.models.get(kind)
         for field, value in equals.items():
@@ -498,20 +955,337 @@ class Tx:
             else:
                 sql += f" AND json_extract(data, '$.{field}') = ?"
                 args.append(int(value) if isinstance(value, bool) else value)
-        rows = self._remembered(("find", sql, tuple(args)), lambda: self._c.execute(sql, args).fetchall())
+        return sql, args
+
+    def find(self, kind: str, equals: dict[str, Any]) -> list[Stored]:
+        """Live records of a kind whose top-level fields equal the given values, matched in the database."""
+        index = _FIND_INDEXES.get((kind, frozenset(equals))) if None not in equals.values() else None
+        where, args = self._equals_sql(kind, equals)
+        sql = f"SELECT * FROM records{f' INDEXED BY {index}' if index else ''}{where}"
+        rows = self._remembered(("find", sql, tuple(args)), lambda: _rows(self._c, sql, args))
         self._seen(kind, rows)
         return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
-    def since(self, kind: str, field: str, date: str) -> list[Stored]:
+    def find_any(self, kind: str, field: str, values: Iterable[str]) -> list[Stored]:
+        """Live records of a kind whose top-level text field is one of these values, in id order, in one statement
+        through the field's index (only the pairs `find` has an index for: `_FIND_INDEXES`; any other is refused, never
+        answered with a scan)."""
+        index = _FIND_INDEXES.get((kind, frozenset({field})))
+        if index is None:
+            raise StoreError(f"{kind}.{field} has no index to look up records by")
+        wanted = tuple(sorted(set(values)))
+        marks = ",".join("?" for _ in wanted)
+        sql = (
+            f"SELECT * FROM records INDEXED BY {index} WHERE kind={_literal(kind)} AND deleted=0"
+            f" AND json_extract(data, '$.{field}') IN ({marks})"
+        )
+        rows = self._remembered(("find any", sql, wanted), lambda: self._c.execute(sql, wanted).fetchall())
+        self._seen(kind, rows)
+        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def count(self, kind: str, equals: dict[str, Any]) -> int:
+        """How many live records of a kind have the given top-level field values: the same match as `find`, counted in
+        the database, so a large finished state is never read into memory."""
+        where, args = self._equals_sql(kind, equals)
+        sql = f"SELECT COUNT(*) FROM records{where}"
+        return int(self._remembered(("count", sql, tuple(args)), lambda: self._c.execute(sql, args).fetchone()[0]))
+
+    def exists_apart_from(self, kind: str, equals: dict[str, Any], field: str, value: str) -> bool:
+        """Whether a live record of a kind has the given top-level field values (as `count`) and a `field` other than
+        `value` (a record that leaves it out counts as other), answered by the first one found."""
+        where, args = self._equals_sql(kind, equals)
+        self._equals_sql(kind, {field: None})  # the same check of the field's name
+        sql = (
+            f"SELECT 1 FROM records{where} AND "
+            f"(json_extract(data, '$.{field}') IS NULL OR json_extract(data, '$.{field}') != ?) LIMIT 1"
+        )
+        return bool(
+            self._remembered(
+                ("exists apart", sql, tuple(args), value), lambda: self._c.execute(sql, [*args, value]).fetchone()
+            )
+        )
+
+    def tally(self, kind: str, equals: dict[str, Any], by: tuple[str, ...]) -> dict[tuple[Any, ...], int]:
+        """How many live records of a kind match `equals` (as `count`), per combination of the `by` fields' values, in
+        one grouped count in the database. A field a record leaves out counts as None; a true or false value comes back
+        as 1 or 0. A combination no record has is absent."""
+        where, args = self._equals_sql(kind, equals)
+        self._equals_sql(kind, dict.fromkeys(by, None))  # the same check of each field's name
+        columns = ", ".join(f"json_extract(data, '$.{field}')" for field in by)
+        sql = f"SELECT {columns}, COUNT(*) FROM records{where} GROUP BY {', '.join(str(n + 1) for n in range(len(by)))}"
+        rows = self._remembered(("tally", sql, tuple(args)), lambda: self._c.execute(sql, args).fetchall())
+        return {tuple(row[: len(by)]): int(row[len(by)]) for row in rows}
+
+    def unfinished_requests_by_state(self) -> dict[str, int]:
+        """How many live requests are in each state but done, counted through the index on the unfinished ones (so the
+        finished requests are never walked)."""
+        rows = self._remembered(
+            ("unfinished requests by state",),
+            lambda: self._c.execute(
+                "SELECT json_extract(data, '$.state'), COUNT(*) FROM records INDEXED BY request_unfinished "
+                "WHERE kind='request' AND deleted=0 AND json_extract(data, '$.state') != 'done' GROUP BY 1"
+            ).fetchall(),
+        )
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def tally_each(
+        self,
+        kind: str,
+        field: str,
+        by: tuple[str, ...],
+        equals: dict[str, Any] | None = None,
+        among: Iterable[Any] | None = None,
+    ) -> dict[Any, dict[tuple[Any, ...], int]]:
+        """`tally` for every value of `field` at once, in one grouped count: for each value that some live record of
+        the kind has, what `tally(kind, {field: value, **equals}, by)` returns for it. Records that leave `field` out
+        are not counted (as `tally` by None is not asked for). With an index on the field and the `by` fields in that
+        order, the count reads the index alone, whatever the number of records. With `among`, only those values of the
+        field are counted, each found in the index and none of the others walked."""
+        where, args = self._equals_sql(kind, equals or {})
+        self._equals_sql(kind, dict.fromkeys((field, *by), None))
+        columns = ", ".join(f"json_extract(data, '$.{name}')" for name in (field, *by))
+        order = ", ".join(str(n + 1) for n in range(len(by) + 1))
+        present = f"json_extract(data, '$.{field}') IS NOT NULL"
+        if among is not None:
+            values = sorted({v for v in among if v is not None})
+            present = f"json_extract(data, '$.{field}') IN ({','.join('?' for _ in values)})"
+            args = [*args, *values]
+        named = _TALLY_EACH_INDEXES.get((kind, field))
+        index = f" INDEXED BY {named}" if named else ""
+        sql = f"SELECT {columns}, COUNT(*) FROM records{index}{where} AND {present} GROUP BY {order}"
+        rows = self._remembered(("tally each", sql, tuple(args)), lambda: self._c.execute(sql, args).fetchall())
+        out: dict[Any, dict[tuple[Any, ...], int]] = {}
+        for row in rows:
+            out.setdefault(row[0], {})[tuple(row[1 : len(by) + 1])] = int(row[len(by) + 1])
+        return out
+
+    def project(
+        self,
+        kind: str,
+        fields: tuple[str, ...],
+        equals: dict[str, Any] | None = None,
+        mentioning: tuple[str, ...] | None = None,
+    ) -> list[tuple[Any, ...]]:
+        """Chosen fields of the live records of a kind (those matching `equals`, as `find`), as one row per record in
+        id order: the id, then each field's value as the parsed record would give it (None for a field the record
+        leaves out; a list or a mapping as the list or mapping), read in the database without parsing a record. With
+        `mentioning` (lower-case text), only the records whose stored text holds one of them, in any case, are read:
+        for a caller that goes on to check each field, so a record that holds none of them is never one it keeps."""
+        where, args = self._equals_sql(kind, equals or {})
+        self._equals_sql(kind, dict.fromkeys(fields, None))
+        if mentioning is not None:
+            if not mentioning:
+                return []
+            where += " AND (" + " OR ".join("instr(lower(data), ?) > 0" for _ in mentioning) + ")"
+            args = [*args, *mentioning]
+        if not equals and mentioning is None and self._memo is not None:
+            table = self._memo.table()
+            if (shared := table.get(("shared", kind))) is not None:
+                # A kind this read scope has already parsed whole is answered from those records, with no statement.
+                return [(r.id, *(r.data.get(name) for name in fields)) for r in shared]
+            if (listed := table.get(("list", kind))) is not None and len(listed) <= _READ_WHOLE_ROWS:
+                # A short kind already read whole (not parsed) is cheaper to parse than to ask for again.
+                whole = [(r["id"], json.loads(r["data"])) for r in listed if not r["deleted"]]
+                whole.sort(key=lambda r: (id_number(r[0]) or 0, r[0]))
+                return [(record_id, *(data.get(name) for name in fields)) for record_id, data in whole]
+        # Fields already projected for the same records in this read scope answer a narrower one with no statement.
+        asked = ("projected", kind, where, tuple(args))
+        wider = self._memo.table().get(asked) if self._memo is not None else None
+        if wider is not None and set(fields) <= set(wider[0]):
+            at = [wider[0].index(name) for name in fields]
+            return [(row[0], *(_own(row[1 + n]) for n in at)) for row in wider[1]]
+        columns = "".join(f", json_extract(data, '$.{name}'), json_type(data, '$.{name}')" for name in fields)
+        sql = f"SELECT id{columns} FROM records{where}"
+        rows = self._remembered(("project", sql, tuple(args)), lambda: _rows(self._c, sql, args))
+        out = []
+        for row in rows:
+            values = []
+            for n in range(len(fields)):
+                value, kind_of = row[1 + 2 * n], row[2 + 2 * n]
+                if kind_of in ("object", "array"):
+                    value = json.loads(value)
+                elif kind_of == "true":
+                    value = True
+                elif kind_of == "false":
+                    value = False
+                values.append(value)
+            out.append((row[0], *values))
+        out.sort(key=lambda r: (id_number(r[0]) or 0, r[0]))
+        if self._memo is not None and (wider is None or len(fields) > len(wider[0])):
+            # The memo keeps its own copy, so a caller that changes the values it was given changes no later answer.
+            self._memo.table()[asked] = (fields, [(row[0], *(_own(v) for v in row[1:])) for row in out])
+        return out
+
+    def first_entries(self, kind: str, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """The first ledger entry each of these records ever got (the one that created it), by record id, in a few reads
+        however many ids there are (through the index on a record's entries). A record with no entry is left out."""
+        wanted = sorted(set(ids))
+        found: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("first entries", kind, tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    "SELECT * FROM ledger INDEXED BY ledger_record WHERE kind=? AND record_id IN "
+                    f"({marks}) AND seq IN (SELECT MIN(seq) FROM ledger INDEXED BY ledger_record WHERE kind=? "
+                    f"AND record_id IN ({marks}) GROUP BY record_id)",
+                    [kind, *chunk, kind, *chunk],
+                ).fetchall(),
+            )
+            found.update({r["record_id"]: _ledger_row(r) for r in rows})
+        return found
+
+    def requests_of_watched(self, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[Stored]]:
+        """The live requests made for each watched item, by its (source, key) pair, in a few reads however many pairs
+        there are: the saved items whose `watched` names the pair (through the index on it), then the requests made
+        for those items (through the index on a request's source). Within a pair they are in id order. A pair no
+        request was made for is left out."""
+        by_source: dict[str, list[str]] = {}
+        for source, key in set(pairs):
+            by_source.setdefault(source, []).append(key)
+        pair_of: dict[str, tuple[str, str]] = {}
+        for source, keys in sorted(by_source.items()):
+            keys.sort()
+            for start in range(0, len(keys), 500):
+                chunk = keys[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                rows = self._remembered(
+                    ("sources watched", source, tuple(chunk)),
+                    lambda marks=marks, chunk=chunk, source=source: self._c.execute(
+                        "SELECT id, json_extract(data, '$.watched.key') FROM records INDEXED BY source_watched "
+                        "WHERE kind='source' AND deleted=0 AND json_extract(data, '$.watched.source') = ? "
+                        f"AND json_extract(data, '$.watched.key') IN ({marks})",
+                        [source, *chunk],
+                    ).fetchall(),
+                )
+                pair_of.update({row[0]: (source, row[1]) for row in rows})
+        wanted = sorted(pair_of)
+        found: dict[tuple[str, str], list[Stored]] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("requests of sources", tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    "SELECT * FROM records INDEXED BY request_source WHERE kind='request' AND deleted=0 "
+                    f"AND json_extract(data, '$.source') IN ({marks})",
+                    chunk,
+                ).fetchall(),
+            )
+            self._seen("request", rows)
+            for row in rows:
+                stored = _stored(row)
+                found.setdefault(pair_of[stored.data["source"]], []).append(stored)
+        for requests in found.values():
+            requests.sort(key=lambda s: (id_number(s.id) or 0, s.id))
+        return found
+
+    def latest_by(
+        self, kind: str, group_field: str, time_field: str, only: tuple[str, tuple[str, ...]] | None = None
+    ) -> dict[Any, Stored]:
+        """For each value of `group_field`, the live record of the kind with the latest `time_field` (the higher id on a
+        tie), found through an index on the group and the time: each group costs one lookup, however many records it
+        holds. A record with no group value is left out. Only the combinations in `engine.storage.db.LATEST_BY` can be
+        asked for; any other is refused, never answered with a scan. `id` as the time field is the order the records
+        were made in (the order of `find`'s list). With `only` (a field and the values it may have)
+        each group's newest record among those that have one of the values is found: a record of another value is
+        stepped over on the index, so a group whose newest records are of other values costs a step each."""
+        index = LATEST_BY.get((kind, group_field, time_field))
+        if index is None:
+            raise StoreError(f"{kind} has no index to find the latest by {group_field} and {time_field}")
+        self._timestamp_field(kind, group_field)
+        self._timestamp_field(kind, time_field)
+        group = f"json_extract(data, '$.{group_field}')"
+        in_r = f"json_extract(r.data, '$.{group_field}')"
+        when_r = (
+            "CAST(substr(r.id, instr(r.id, '-') + 1) AS INTEGER)"
+            if time_field == "id"
+            else f"json_extract(r.data, '$.{time_field}')"
+        )
+        keep_args: list[Any] = []
+        keep = ""
+        if only is not None:
+            self._timestamp_field(kind, only[0])
+            keep = f" AND json_extract(r.data, '$.{only[0]}') IN ({','.join('?' for _ in only[1])})"
+            keep_args = list(only[1])
+        base = f"FROM records INDEXED BY {index} WHERE kind='{kind}' AND deleted=0"
+        # The groups are walked one at a time (each next group is an index lookup past the last), and each group's
+        # newest record is the first of its entries in time order from the end of the same index.
+        sql = (
+            f"WITH RECURSIVE g(v) AS (SELECT MIN({group}) {base} UNION ALL "
+            f"SELECT (SELECT MIN({group}) {base} AND {group} > g.v) FROM g WHERE g.v IS NOT NULL) "
+            f"SELECT (SELECT r.rowid FROM records AS r INDEXED BY {index} WHERE r.kind='{kind}' AND r.deleted=0 "
+            f"AND {in_r} = g.v{keep} ORDER BY {when_r} DESC, r.id DESC LIMIT 1) FROM g WHERE g.v IS NOT NULL"
+        )
+        rowids = self._remembered(
+            ("latest by", sql, tuple(keep_args)),
+            lambda: [r[0] for r in self._c.execute(sql, keep_args).fetchall() if r[0] is not None],
+        )
+        marks = ",".join("?" for _ in rowids)
+        rows = self._c.execute(f"SELECT * FROM records WHERE rowid IN ({marks})", rowids).fetchall() if rowids else []
+        out = {}
+        for row in rows:
+            stored = _stored(row)
+            out[stored.data.get(group_field)] = stored
+        return out
+
+    def since(self, kind: str, field: str, date: str, excluding: Collection[str] = ()) -> list[Stored]:
         """Live records of a kind whose time field starts on or after a yyyy-mm-dd date (as written, so a time with an
-        offset can be a day off at the edge: the caller checks the exact moment), found in the database."""
+        offset can be a day off at the edge: the caller checks the exact moment), found in the database. The records
+        whose id is in `excluding` are left out before any is parsed."""
         self._timestamp_field(kind, field)
-        index = " INDEXED BY request_created" if (kind, field) == ("request", "created_at") else ""
+        named = _SINCE_INDEXES.get((kind, field))
+        index = f" INDEXED BY {named}" if named else ""
         rows = self._c.execute(
             f"SELECT * FROM records{index} WHERE kind={_literal(kind)} AND deleted=0 "
             f"AND substr(json_extract(data, '$.{field}'), 1, 10) >= ?",
             (date,),
         ).fetchall()
+        return sorted(
+            (_stored(r) for r in rows if r["id"] not in excluding), key=lambda s: (id_number(s.id) or 0, s.id)
+        )
+
+    def shared_since(self, kind: str, field: str, date: str) -> list[Stored]:
+        """`since`, read once for a whole read scope: every caller in the scope gets the same records, so none of them
+        may change what it gets. Outside a read scope the records are the caller's own."""
+        self._timestamp_field(kind, field)
+        named = _SINCE_INDEXES.get((kind, field))
+        index = f" INDEXED BY {named}" if named else ""
+        if self._memo is not None:
+            # Records read in this scope from an earlier date answer a later one, from that date on.
+            table = self._memo.table()
+            earlier = [d for d in table.get(("since dates", kind, field), ()) if d <= date]
+            if earlier and ("since", kind, field, earlier[0]) in table:
+                wider = self._parsed_rows(table[("since", kind, field, earlier[0])])
+                # A value's first ten characters are on or after a ten-character date exactly when the whole value
+                # is, so this keeps what the query's own comparison keeps.
+                if len(date) == 10 and all(isinstance(r.data.get(field), str) for r in wider):
+                    kept = [r for r in wider if r.data[field] >= date]
+                    return sorted(kept, key=lambda s: (id_number(s.id) or 0, s.id))
+            table.setdefault(("since dates", kind, field), []).append(date)
+        rows = self._remembered(
+            ("since", kind, field, date),
+            lambda: self._c.execute(
+                f"SELECT * FROM records{index} WHERE kind={_literal(kind)} AND deleted=0 "
+                f"AND substr(json_extract(data, '$.{field}'), 1, 10) >= ?",
+                (date,),
+            ).fetchall(),
+        )
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def snapshots_received_since(self, date: str) -> list[Stored]:
+        """Live mail snapshots whose message arrived on or after a yyyy-mm-dd date (as written, so a time with an offset
+        can be a day off at the edge: the caller checks the exact moment), found through an index."""
+        rows = self._remembered(
+            ("snapshots received", date),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY snapshot_received WHERE kind='snapshot' AND deleted=0 "
+                "AND substr(json_extract(data, '$.message.received'), 1, 10) >= ?",
+                (date,),
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
         return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def marked(self, kind: str, field: str) -> list[Stored]:
@@ -528,7 +1302,7 @@ class Tx:
             ).fetchall(),
         )
         self._seen(kind, rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def flagged(self, kind: str, field: str, key: str) -> list[Stored]:
         """Live records of a kind whose `field.key` is true, found through an index (only the triples in
@@ -543,7 +1317,7 @@ class Tx:
             ).fetchall(),
         )
         self._seen(kind, rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def requests_unfinished(self) -> list[Stored]:
         """Live requests in any state but done (waiting, running, in review, stopped or failed), found through an
@@ -556,7 +1330,174 @@ class Tx:
             ).fetchall(),
         )
         self._seen("request", rows)
-        return sorted((_stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def requests_listed(self, since: str) -> list[Stored]:
+        """The live requests a list of results can show: those in any state but done, and those made on or after the day
+        `since` (yyyy-mm-dd), without the requests waiting or running that nobody has dismissed (work in progress, which
+        a backlog is made of): those are chosen in the database and never parsed. A request that may be one of the rest
+        is always given, so a caller that goes on to leave out the work in progress gets what `requests_unfinished` and
+        `shared_since` would have kept. The records are shared by the read scope, so none of them may be changed."""
+        rows = self.requests_listed_rows(since)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def requests_listed_newest_first(self, since: str, chunk: int = 50) -> Iterator[Stored]:
+        """The same requests as `requests_listed`, newest first, each parsed only when the caller asks for it, so a
+        reader that stops at the first one it wants parses no more than a chunk past it."""
+        rows = self.requests_listed_rows(since)
+        for start in range(0, len(rows), chunk):
+            yield from self._parsed_rows(rows[start : start + chunk])
+
+    def requests_listed_rows(self, since: str) -> list[sqlite3.Row]:
+        """The rows `requests_listed` parses, newest first, unparsed."""
+        in_progress = (
+            "(json_extract(data, '$.state') IN ('queued', 'running') "
+            "AND (json_extract(data, '$.dismissed') IS NULL OR json_extract(data, '$.dismissed') = 0))"
+        )
+        rows = self._remembered(
+            ("requests listed", since),
+            lambda: [
+                *self._c.execute(
+                    "SELECT * FROM records INDEXED BY request_unfinished WHERE kind='request' AND deleted=0 "
+                    f"AND json_extract(data, '$.state') != 'done' AND NOT {in_progress}"
+                ).fetchall(),
+                *self._c.execute(
+                    "SELECT * FROM records INDEXED BY request_created WHERE kind='request' AND deleted=0 "
+                    f"AND substr(json_extract(data, '$.created_at'), 1, 10) >= ? AND NOT {in_progress}",
+                    (since,),
+                ).fetchall(),
+            ],
+        )
+        self._seen("request", rows)
+        unique = {row["id"]: row for row in rows}
+        return sorted(unique.values(), key=lambda r: (id_number(r["id"]) or 0, r["id"]), reverse=True)
+
+    def requests_unfinished_reusing(self, parsed: dict[str, Stored]) -> list[Stored]:
+        """`requests_unfinished`, for a caller that reads the queue again and again: a request at the same version as
+        the one in `parsed` (the previous answer, by id) is that same record, not parsed again, so a step costs the
+        requests that changed. `parsed` is replaced by this answer. The records are the caller's to read and never
+        change, as the same ones come back next time."""
+        rows = _rows(
+            self._c,
+            "SELECT * FROM records INDEXED BY request_unfinished WHERE kind='request' AND deleted=0 "
+            "AND json_extract(data, '$.state') != 'done'",
+        )
+        found: dict[str, Stored] = {}
+        for row in rows:
+            held = parsed.get(row["id"])
+            found[row["id"]] = held if held is not None and held.version == row["version"] else _stored(row)
+        parsed.clear()
+        parsed.update(found)
+        return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def knowledge_uses(self) -> tuple[dict[str, int], list[tuple[str, Any]]]:
+        """What the runs' knowledge logs say, counted in the database without reading a run: for each piece of
+        knowledge, how many runs were given it, and one (piece, run's start) pair for each run that applied it (a rule
+        its log counts as applied, or a piece its change cites). Only runs with a log are counted."""
+        logged = "json_extract(r.data, '$.knowledge') IS NOT NULL AND json_extract(r.data, '$.knowledge') != '{}'"
+
+        def read() -> tuple[dict[str, int], list[tuple[str, Any]]]:
+            given = self._c.execute(
+                "SELECT value, COUNT(*) FROM (SELECT DISTINCT r.id AS run, j.value AS value FROM records AS r, "
+                "json_each(json_extract(r.data, '$.knowledge.given')) AS j WHERE r.kind='run' AND r.deleted=0 "
+                f"AND {logged}) GROUP BY value"
+            ).fetchall()
+            used = self._c.execute(
+                "SELECT u.entry, json_extract(r.data, '$.started_at') FROM (SELECT r.id AS run, j.value AS entry "
+                "FROM records AS r, json_each(json_extract(r.data, '$.knowledge.rules_applied')) AS j "
+                "WHERE r.kind='run' AND r.deleted=0 UNION SELECT json_extract(c.data, '$.run'), j.value "
+                "FROM records AS c, json_each(json_extract(c.data, '$.applied')) AS j WHERE c.kind='changeset' "
+                "AND c.deleted=0 AND json_extract(c.data, '$.run') IS NOT NULL "
+                "AND json_extract(c.data, '$.run') != '') "
+                "AS u JOIN records AS r ON r.kind='run' AND r.id = u.run AND r.deleted=0 "
+                f"AND {logged}"
+            ).fetchall()
+            return {row[0]: int(row[1]) for row in given}, [(row[0], row[1]) for row in used]
+
+        return self._remembered(("knowledge uses",), read)
+
+    def requests_of_changesets(self, changeset_ids: Iterable[str]) -> list[Stored]:
+        """The live requests whose change is one of these, in id order, found through the index on their change."""
+        wanted = sorted(set(changeset_ids))
+        found: list[Stored] = []
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("requests of changesets", tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    "SELECT * FROM records INDEXED BY request_changeset WHERE kind='request' AND deleted=0 "
+                    f"AND json_extract(data, '$.changeset') IN ({marks})",
+                    chunk,
+                ).fetchall(),
+            )
+            self._seen("request", rows)
+            found += [_stored(r) for r in rows]
+        return sorted(found, key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def changesets_without_ops(self) -> set[str]:
+        """The ids of the live changes that recorded no op and were applied, found through an index on the changes
+        that recorded none."""
+        rows = self._remembered(
+            ("changesets without ops",),
+            lambda: self._c.execute(
+                "SELECT id FROM records INDEXED BY changeset_no_ops WHERE kind='changeset' AND deleted=0 "
+                "AND json_array_length(json_extract(data, '$.ops')) = 0 AND json_extract(data, '$.status') = 'applied'"
+            ).fetchall(),
+        )
+        return {row[0] for row in rows}
+
+    def requests_unfinished_for(self, intakes: Iterable[str]) -> list[Stored]:
+        """The live unfinished requests (as `requests_unfinished`) that a source's intake made (those of these intakes),
+        and those of mail that arrived from now on (made from an outside input, queued or running, and part of no
+        intake), found through the same index, so the other unfinished requests are not read into memory."""
+        values = sorted(set(intakes))
+        marks = ",".join("?" for _ in values)
+        if self._memo is not None and (whole := self._memo.table().get(("requests unfinished",))) is not None:
+            # Every unfinished request is already read in this scope: choose from it, without another read.
+            wanted = set(values)
+            chosen = []
+            for row in whole:
+                data = json.loads(row["data"])
+                intake = data.get("intake")
+                if intake in wanted or (
+                    data.get("origin") == "input" and data.get("state") in ("queued", "running") and not intake
+                ):
+                    chosen.append(_stored(row))
+            return sorted(chosen, key=lambda s: (id_number(s.id) or 0, s.id))
+        rows = self._remembered(
+            ("requests unfinished for", tuple(values)),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY request_unfinished WHERE kind='request' AND deleted=0 "
+                "AND json_extract(data, '$.state') != 'done' AND (json_extract(data, '$.intake') IN "
+                f"({marks}) OR (json_extract(data, '$.origin') = 'input' AND json_extract(data, '$.state') IN "
+                "('queued', 'running') AND (json_extract(data, '$.intake') IS NULL "
+                "OR json_extract(data, '$.intake') = '')))",
+                values,
+            ).fetchall(),
+        )
+        self._seen("request", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def requests_of_intakes(self, intakes: Iterable[str]) -> list[Stored]:
+        """The live requests (in any state) that these sources' intakes made, in id order, found through the index on a
+        request's intake: the requests of other sources' intakes are never read."""
+        values = sorted(set(intakes))
+        found: list[Stored] = []
+        for start in range(0, len(values), 500):
+            chunk = values[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("requests of intakes", tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    "SELECT * FROM records INDEXED BY request_intake_state WHERE kind='request' AND deleted=0 "
+                    f"AND json_extract(data, '$.intake') IN ({marks})",
+                    chunk,
+                ).fetchall(),
+            )
+            self._seen("request", rows)
+            found += self._parsed_rows(rows)
+        return sorted(found, key=lambda s: (id_number(s.id) or 0, s.id))
 
     def requests_in_play(self) -> list[Stored]:
         """Live requests that aren't finished (any state but done), those that have a change, and the person's
@@ -574,17 +1515,273 @@ class Tx:
         )
         self._seen("request", asked)
         for row in asked:
-            found.setdefault(row["id"], _stored(row))
+            found.setdefault(row["id"], self._parsed(row))
+        return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    #: What an op of a change may be for the change to be one that only adds to-dos and drafts for a look.
+    _LOOKED_OVER_OPS = "('action.add', 'text.draft', 'report.draft', 'text.propose')"
+
+    #: A request in review, not dismissed, whose change is not reviewed, has every step applied and a to-do or draft
+    #: for each, and added no to-do that an earlier change had first (that one would list as merged, not added).
+    _LOOKED_OVER_REQUEST = (
+        "(json_extract(r.data, '$.state') = 'review' "
+        "AND json_extract(r.data, '$.dismissed') IS NOT 1 AND json_extract(r.data, '$.changeset') IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM records c WHERE c.kind='changeset' AND c.deleted=0 "
+        "AND c.id = json_extract(r.data, '$.changeset') AND json_extract(c.data, '$.reviewed') IS NOT 1 "
+        "AND NOT EXISTS (SELECT 1 FROM json_each(c.data, '$.ops') o WHERE json_extract(o.value, '$.status') "
+        f"!= 'applied' OR json_extract(o.value, '$.op.op') NOT IN {_LOOKED_OVER_OPS}) "
+        "AND EXISTS (SELECT 1 FROM json_each(c.data, '$.ops') o) "
+        "AND NOT EXISTS (SELECT 1 FROM json_each(c.data, '$.ops') o "
+        "CROSS JOIN ledger AS l INDEXED BY ledger_record "
+        "ON l.kind='action' AND l.record_id = json_extract(o.value, '$.records[0].id') "
+        "WHERE json_extract(o.value, '$.op.op') = 'action.add' "
+        "AND l.seq = (SELECT MIN(m.seq) FROM ledger AS m INDEXED BY ledger_record "
+        "WHERE m.kind='action' AND m.record_id = l.record_id) AND l.changeset IS NOT c.id)))"
+    )
+
+    def looked_over_changes(self) -> dict[str, str]:
+        """The changes that only wait for the person's look and whose every item is a to-do or a draft that was applied,
+        each with the request that made it (a request in review that nobody dismissed, its change not reviewed): by the
+        change's id. A to-do such a change added to one that already had its first entry in another change is left out
+        (it would be listed as merged, not added). Found in the database with no record parsed, in the same read as
+        the unfinished requests when this read scope has not made that read yet."""
+        flagged = self._unfinished_flagged()
+        if flagged is not None:
+            return {row["lo_cs"]: row["id"] for row in flagged if row["lo_cs"] is not None}
+        rows = self._remembered(
+            ("looked over changes",),
+            lambda: self._c.execute(
+                "SELECT json_extract(r.data, '$.changeset'), r.id FROM records AS r INDEXED BY request_unfinished "
+                f"WHERE r.kind='request' AND r.deleted=0 AND json_extract(r.data, '$.state') != 'done' "
+                f"AND {self._LOOKED_OVER_REQUEST}"
+            ).fetchall(),
+        )
+        return {row[0]: row[1] for row in rows}
+
+    def _unfinished_flagged(self) -> list[sqlite3.Row] | None:
+        """Every unfinished request's row (what `requests_unfinished` reads) with two more columns, `lo_only` (its
+        change only waits for a look, `_ONLY_LOOKED_OVER`) and `lo_cs` (its change id when `looked_over_changes` lists
+        it), read in one statement and also kept as `requests_unfinished`'s read, so the readers that follow cost no
+        more statements than before. None when this scope has already made the plain read (or has no scope)."""
+        if self._memo is None:
+            return None
+        table = self._memo.table()
+        if (found := table.get(("requests unfinished flagged",))) is not None:
+            return found
+        if ("requests unfinished",) in table:
+            return None
+        rows = self._c.execute(
+            f"SELECT r.*, CASE WHEN {self._ONLY_LOOKED_OVER} THEN 1 ELSE 0 END AS lo_only, "
+            f"CASE WHEN {self._LOOKED_OVER_REQUEST} THEN json_extract(r.data, '$.changeset') END AS lo_cs "
+            "FROM records AS r INDEXED BY request_unfinished WHERE r.kind='request' AND r.deleted=0 "
+            "AND json_extract(r.data, '$.state') != 'done'"
+        ).fetchall()
+        table[("requests unfinished flagged",)] = rows
+        table[("requests unfinished",)] = rows
+        return rows
+
+    #: A request in review that only has its change to be looked over: the change is marked reviewed, or its steps are
+    #: all applied, none refused or held, none a question (which may be put on a line of its own), at least one to look
+    #: over, and the request redoes no earlier one. Such a request adds no line to Today (its batch is Handled's), so
+    #: a read that builds Today's lines can leave it unread (it is still found by its id or its change).
+    _ONLY_LOOKED_OVER = (
+        "(json_extract(r.data, '$.state') = 'review' AND json_extract(r.data, '$.task') IS NOT 'ask' "
+        "AND json_extract(r.data, '$.changeset') IS NOT NULL AND EXISTS (SELECT 1 FROM records c "
+        "WHERE c.kind='changeset' AND c.id = json_extract(r.data, '$.changeset') AND c.deleted=0 AND ("
+        "json_extract(c.data, '$.reviewed') = 1 OR (json_extract(r.data, '$.previous') IS NULL "
+        "AND json_extract(r.data, '$.dismissed') IS NOT 1 "
+        "AND NOT EXISTS (SELECT 1 FROM json_each(c.data, '$.ops') o WHERE "
+        "json_extract(o.value, '$.status') IN ('held', 'refused') "
+        "OR json_extract(o.value, '$.op.op') = 'question.add') "
+        "AND EXISTS (SELECT 1 FROM json_each(c.data, '$.ops') o WHERE json_extract(o.value, '$.status') = 'applied' "
+        "AND json_extract(o.value, '$.op.op') IN ('action.add', 'text.draft', 'report.draft', 'text.propose'))))))"
+    )
+
+    def requests_awaiting(self, leaving_looked_over: bool = False) -> list[Stored]:
+        """The live requests in play (`requests_in_play`) that are not finished: those in any state but done, and the
+        person's questions to the assistant. A finished request that only has a change is left out (it is read
+        through its change, `request_in_play` or `requests_of_changesets`), so the cost doesn't grow with history.
+        With `leaving_looked_over`, a request in review whose change only waits for a look is left out too, as it adds
+        no line to Today however many wait; it is still read by its id or its change."""
+        if leaving_looked_over:
+            flagged = self._unfinished_flagged()
+            rows = (
+                [row for row in flagged if not row["lo_only"]]
+                if flagged is not None
+                else self._remembered(
+                    ("requests unfinished without looked over",),
+                    lambda: self._c.execute(
+                        "SELECT * FROM records AS r INDEXED BY request_unfinished "
+                        "WHERE r.kind='request' AND r.deleted=0 "
+                        f"AND json_extract(r.data, '$.state') != 'done' AND NOT {self._ONLY_LOOKED_OVER}"
+                    ).fetchall(),
+                )
+            )
+            self._seen("request", rows)
+            found = {r.id: r for r in self._parsed_rows(rows)}
+        else:
+            found = {r.id: r for r in self.requests_unfinished()}
+        asked = self._remembered(
+            ("requests asked",),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY request_asked WHERE kind='request' AND deleted=0 "
+                "AND json_extract(data, '$.task') = 'ask'"
+            ).fetchall(),
+        )
+        self._seen("request", asked)
+        for row in asked:
+            found.setdefault(row["id"], self._parsed(row))
+        return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def request_in_play(self, request_id: str) -> Stored | None:
+        """One live request, only if `requests_in_play` would list it."""
+        found = self.get("request", request_id)
+        if found is None:
+            return None
+        data = found.data
+        if data.get("state") != "done" or data.get("changeset") is not None or data.get("task") == "ask":
+            return found
+        return None
+
+    def request_sources_of_origin(self, origin: str) -> set[str]:
+        """The sources of the requests in play (`requests_in_play`) that have this origin, found in the database with no
+        request read or parsed."""
+        mark = f'"origin":{dumps(origin)}'
+        rows = self._remembered(
+            ("request sources of origin", origin),
+            lambda: self._c.execute(
+                "SELECT DISTINCT json_extract(data, '$.source') FROM records WHERE kind='request' AND deleted=0 "
+                "AND instr(data, ?) > 0 AND json_extract(data, '$.origin') = ? "
+                "AND json_extract(data, '$.source') IS NOT NULL AND json_extract(data, '$.source') != '' "
+                "AND (json_extract(data, '$.state') != 'done' OR json_extract(data, '$.changeset') IS NOT NULL "
+                "OR json_extract(data, '$.task') = 'ask')",
+                (mark, origin),
+            ).fetchall(),
+        )
+        return {str(row[0]) for row in rows}
+
+    def shared_mentioning(self, kind: str, text: str) -> list[Stored]:
+        """The live records of a kind whose stored text holds this text, found in the database and shared by the read
+        scope like `shared_list` (none of them may be changed): the others are never read or parsed. A record that
+        passes may hold the text anywhere in it, so the caller checks the value as it would on any record."""
+        rows = self._remembered(
+            ("mentioning", kind, text),
+            lambda: self._c.execute(
+                "SELECT * FROM records WHERE kind=? AND deleted=0 AND instr(data, ?) > 0", (kind, text)
+            ).fetchall(),
+        )
+        self._seen(kind, rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def runs_with_cost(self) -> list[Stored]:
+        """The live runs that name a cost other than zero, selected in the database: the runs without one (the most of
+        a long history) are never read or parsed."""
+        rows = self._remembered(
+            ("runs with cost",),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY run_with_cost WHERE kind='run' AND deleted=0 "
+                "AND json_extract(data, '$.cost_usd') IS NOT NULL "
+                "AND json_extract(data, '$.cost_usd') != 0"
+            ).fetchall(),
+        )
+        self._seen("run", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
+    def referring(self, kind: str, field: str, values: Iterable[str], *, many: bool = False) -> list[tuple[str, str]]:
+        """(record id, value) for each live record of a kind whose top-level `field` is one of the values (or, with
+        `many`, a list that holds one), matched in the database, so no record is read or parsed. A record that holds
+        several of the values comes back once for each."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+            raise StoreError(f"{kind} has no field {field!r} to look up by")
+        wanted = sorted(set(values))
+        found: list[tuple[str, str]] = []
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            if (kind, field) in REFERRING and REFERRING[(kind, field)] == many:
+                # The pair has an index (`REFERRING`): its condition is written out the way the index has it.
+                condition = referring_condition(kind, field)
+                if many:
+                    sql = (
+                        f"SELECT r.id, j.value FROM records r INDEXED BY referring_{kind}_{field}, "
+                        f"json_each(r.data, '$.{field}') j "
+                        f"WHERE {condition.replace('data', 'r.data')} AND j.value IN ({marks})"
+                    )
+                    args = list(chunk)
+                else:
+                    sql = (
+                        f"SELECT id, json_extract(data, '$.{field}') FROM records INDEXED BY referring_{kind}_{field} "
+                        f"WHERE {condition} "
+                        f"AND json_extract(data, '$.{field}') IN ({marks})"
+                    )
+                    args = list(chunk)
+            elif many:
+                sql = (
+                    "SELECT r.id, j.value FROM records r, json_each(r.data, ?) j WHERE r.kind=? AND r.deleted=0 "
+                    f"AND json_type(r.data, ?) = 'array' AND j.value IN ({marks})"
+                )
+                args = [f"$.{field}", kind, f"$.{field}", *chunk]
+            else:
+                sql = (
+                    f"SELECT id, json_extract(data, ?) FROM records WHERE kind=? AND deleted=0 "
+                    f"AND json_extract(data, ?) IN ({marks})"
+                )
+                args = [f"$.{field}", kind, f"$.{field}", *chunk]
+            rows = self._remembered(
+                ("referring", sql, tuple(args)), lambda sql=sql, args=args: self._c.execute(sql, args).fetchall()
+            )
+            found.extend((row[0], row[1]) for row in rows)
+        return found
+
+    def shared_mentioning_any(self, kind: str, texts: Iterable[str]) -> list[Stored]:
+        """The live records of a kind whose stored text holds any of these texts, found in the database in as few
+        reads as there are fifty texts and shared by the read scope like `shared_mentioning` (none of them may be
+        changed): the others are never read or parsed. The caller checks each value as it would on any record."""
+        wanted = sorted(set(texts))
+        found: dict[str, Stored] = {}
+        for start in range(0, len(wanted), 50):
+            chunk = wanted[start : start + 50]
+            condition = " OR ".join("instr(data, ?) > 0" for _ in chunk)
+            rows = self._remembered(
+                ("mentioning any", kind, tuple(chunk)),
+                lambda condition=condition, chunk=chunk: self._c.execute(
+                    f"SELECT * FROM records WHERE kind=? AND deleted=0 AND ({condition})", (kind, *chunk)
+                ).fetchall(),
+            )
+            self._seen(kind, rows)
+            found.update({r.id: r for r in self._parsed_rows(rows)})
         return sorted(found.values(), key=lambda s: (id_number(s.id) or 0, s.id))
 
     def latest(self, kind: str, field: str, limit: int) -> list[Stored]:
-        """The newest live records of a kind by a time field, newest first, at most `limit`."""
+        """The newest live records of a kind by a time field, newest first, at most `limit` (through the index on the
+        time where there is one: only the newest are read)."""
         self._timestamp_field(kind, field)
+        named = _LATEST_INDEXES.get((kind, field))
+        index = f" INDEXED BY {named}" if named else ""
         rows = self._c.execute(
-            f"SELECT * FROM records WHERE kind=? AND deleted=0 ORDER BY json_extract(data, '$.{field}') DESC, id DESC "
-            "LIMIT ?",
-            (kind, limit),
+            f"SELECT * FROM records{index} WHERE kind={_literal(kind)} AND deleted=0 "
+            f"ORDER BY json_extract(data, '$.{field}') DESC, id DESC LIMIT ?",
+            (limit,),
         ).fetchall()
+        return [_stored(r) for r in rows]
+
+    def runs_of_account(self, provider: str, limit: int, tier: str | None = None) -> list[Stored]:
+        """One account's newest runs (in one tier, given `tier`), newest first, at most `limit`, read through the index
+        on the account, the tier and the start time: other accounts' and tiers' runs are never read, and the cost
+        doesn't grow with the history."""
+        if tier is None:
+            query = (
+                "SELECT * FROM records INDEXED BY run_provider_started WHERE kind='run' AND deleted=0 "
+                "AND json_extract(data, '$.provider') = ? ORDER BY json_extract(data, '$.started_at') DESC LIMIT ?"
+            )
+            rows = self._c.execute(query, (provider, limit)).fetchall()
+        else:
+            query = (
+                "SELECT * FROM records INDEXED BY run_provider_tier_started WHERE kind='run' AND deleted=0 "
+                "AND json_extract(data, '$.provider') = ? AND json_extract(data, '$.tier') = ? "
+                "ORDER BY json_extract(data, '$.started_at') DESC LIMIT ?"
+            )
+            rows = self._c.execute(query, (provider, tier, limit)).fetchall()
         return [_stored(r) for r in rows]
 
     def _timestamp_field(self, kind: str, field: str) -> None:
@@ -627,9 +1824,11 @@ class Tx:
             args += names
         if where:
             sql += " WHERE " + " AND ".join(where)
-        rows = self._remembered(
-            ("ledger", sql, tuple(args)), lambda: self._c.execute(sql + " ORDER BY seq", args).fetchall()
-        )
+        # One record's entries are found through the index on the kind and the record: left to choose, the database
+        # walks every entry of the kind in order of position, to avoid sorting the few it wants.
+        by_record = " INDEXED BY ledger_record" if kind is not None and record_id else ""
+        sql = sql.replace("FROM ledger", f"FROM ledger{by_record}", 1) if by_record else sql
+        rows = self._remembered(("ledger", sql, tuple(args)), lambda: _rows(self._c, sql + " ORDER BY seq", args))
         return [_ledger_row(r) for r in rows]
 
     def changes_of(self, changeset: str) -> list[dict[str, Any]]:
@@ -640,31 +1839,69 @@ class Tx:
         )
         return [_ledger_row(r) for r in rows]
 
+    def changes_of_many(self, changesets: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """`changes_of` for each of these changes, in a few reads however many there are (through the index on a ledger
+        entry's change). Every id is in the answer, with no entries when the change wrote none. Later `changes_of`
+        reads of them in the same read scope are answered from here."""
+        wanted = sorted(set(changesets))
+        found: dict[str, list[dict[str, Any]]] = {cs: [] for cs in wanted}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self._remembered(
+                ("changes of many", tuple(chunk)),
+                lambda marks=marks, chunk=chunk: self._c.execute(
+                    f"SELECT * FROM ledger WHERE changeset IN ({marks}) ORDER BY seq", chunk
+                ).fetchall(),
+            )
+            by_change: dict[str, list[sqlite3.Row]] = {cs: [] for cs in chunk}
+            for row in rows:
+                by_change[row["changeset"]].append(row)
+            for cs, own in by_change.items():
+                found[cs] = [_ledger_row(r) for r in own]
+                if self._memo is not None:
+                    self._memo.table().setdefault(("changes", cs), own)
+        return found
+
     def creations(self, kind: str) -> dict[str, tuple[str | None, str | None]]:
         """For every record of a kind, the change and the request named on the first ledger entry it ever got (the one
-        that created it), keyed by record id. Either is None when the entry names none."""
-        rows = self._remembered(
-            ("creations", kind),
-            lambda: self._c.execute(
-                "SELECT record_id, changeset, request FROM ledger WHERE kind=? AND seq IN "
-                "(SELECT MIN(seq) FROM ledger WHERE kind=? GROUP BY record_id)",
-                (kind, kind),
-            ).fetchall(),
-        )
-        return {r["record_id"]: (r["changeset"], r["request"]) for r in rows}
+        that created it), keyed by record id. Either is None when the entry names none. Read once for a read scope and
+        shared by everyone in it, so none may change it."""
+
+        def build() -> dict[str, tuple[str | None, str | None]]:
+            rows = self._remembered(
+                ("creations", kind),
+                lambda: _rows(
+                    self._c,
+                    "SELECT record_id, changeset, request FROM ledger WHERE kind=? AND seq IN "
+                    "(SELECT MIN(seq) FROM ledger WHERE kind=? GROUP BY record_id)",
+                    (kind, kind),
+                ),
+            )
+            made = {r["record_id"]: (r["changeset"], r["request"]) for r in rows}
+            return frozen.freeze(made) if frozen.FREEZE_SHARED else made
+
+        return self.derived(("creations", kind), build)
 
     def creators(self, kind: str) -> dict[str, tuple[str, str]]:
         """For every record of a kind, the actor and the time on the first ledger entry it ever got (who created it,
-        and when), keyed by record id."""
-        rows = self._remembered(
-            ("creators", kind),
-            lambda: self._c.execute(
-                "SELECT record_id, actor, at FROM ledger WHERE kind=? AND seq IN "
-                "(SELECT MIN(seq) FROM ledger WHERE kind=? GROUP BY record_id)",
-                (kind, kind),
-            ).fetchall(),
-        )
-        return {r["record_id"]: (r["actor"], str(r["at"])) for r in rows}
+        and when), keyed by record id. Read once for a read scope and shared by everyone in it, so none may change
+        it."""
+
+        def build() -> dict[str, tuple[str, str]]:
+            rows = self._remembered(
+                ("creators", kind),
+                lambda: _rows(
+                    self._c,
+                    "SELECT record_id, actor, at FROM ledger WHERE kind=? AND seq IN "
+                    "(SELECT MIN(seq) FROM ledger WHERE kind=? GROUP BY record_id)",
+                    (kind, kind),
+                ),
+            )
+            made = {r["record_id"]: (r["actor"], str(r["at"])) for r in rows}
+            return frozen.freeze(made) if frozen.FREEZE_SHARED else made
+
+        return self.derived(("creators", kind), build)
 
     def field_changes(self, kind: str, fields: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
         """The ledger's changes to these fields of every record of a kind, oldest first, keyed by record id. Each is
@@ -696,17 +1933,27 @@ class Tx:
         record id."""
         rows = self._remembered(
             ("last changes", kind),
-            lambda: self._c.execute(
-                "SELECT record_id, MAX(at) AS at FROM ledger WHERE kind=? GROUP BY record_id", (kind,)
-            ).fetchall(),
+            lambda: _rows(
+                self._c, "SELECT record_id, MAX(at) AS at FROM ledger WHERE kind=? GROUP BY record_id", (kind,)
+            ),
         )
         return {r["record_id"]: str(r["at"]) for r in rows}
 
     def changed_kinds(self, after: int) -> tuple[int, list[str]]:
         """The ledger's last position, and the record kinds written after position `after` (for live updates)."""
         last = self._c.execute("SELECT COALESCE(MAX(seq), 0) AS n FROM ledger").fetchone()["n"]
-        rows = self._c.execute("SELECT DISTINCT kind FROM ledger WHERE seq > ? ORDER BY kind", (after,)).fetchall()
+        # The entries after a position are a range of the table's own key; walking the index on the kind would read
+        # every entry there is.
+        rows = self._c.execute(
+            "SELECT DISTINCT kind FROM ledger NOT INDEXED WHERE seq > ? ORDER BY kind", (after,)
+        ).fetchall()
         return int(last), [r["kind"] for r in rows]
+
+    def ledger_position(self) -> int:
+        """Where the ledger stands now: the position of its last entry (0 when it has none), read from the end of the
+        table without looking at any entry before it. A live connection that only needs a place to start from asks for
+        this, not for the kinds changed since the beginning."""
+        return int(self._c.execute("SELECT COALESCE(MAX(seq), 0) AS n FROM ledger").fetchone()["n"])
 
     def changed_ids(self, after: int, kind: str) -> list[str]:
         """The ids of the records of one kind written after position `after`."""
@@ -992,15 +2239,21 @@ class Tx:
         )
 
 
-def _reviewed(cs_id: str, outcome: str, view: Any) -> dict[str, Any]:
-    """The changeset.reviewed payload: which answer, to which request and part, and what the person did."""
+def _reviewed(cs_id: str, outcome: str | None, view: Any) -> dict[str, Any]:
+    """The changeset.reviewed payload: which answer, to which request and part, who reviewed it, and what the person
+    did. With no outcome given the answer is `not_done` when every item was refused, else `accepted`."""
+    from engine.review_batches import review_of
+
     cs = view.get("changeset", cs_id)
     request = view.get("request", cs.data["request"]) if cs is not None else None
     data = request.data if request is not None else {}
     about = data.get("about")
+    if outcome is None:
+        outcome = "not_done" if cs is not None and review_of(cs.data) == "not_done" else "accepted"
     return {
         "id": cs_id,
         "outcome": outcome,
+        "reviewed_by": cs.data.get("reviewed_by") if cs is not None else None,
         "request": request.id if request is not None else None,
         "task": data.get("task"),
         "part": data.get("part"),
@@ -1048,7 +2301,31 @@ def _validate(model: type, data: dict[str, Any]) -> dict[str, Any]:
 _FIND_INDEXES = {
     ("snapshot", frozenset({"source", "key"})): "snapshot_key",
     ("run", frozenset({"request"})): "run_request",
+    ("request", frozenset({"source"})): "request_source",
+    ("request", frozenset({"task"})): "request_task",
+    ("request", frozenset({"state"})): "request_state_task",
+    ("request", frozenset({"state", "task"})): "request_state_task",
+    ("request", frozenset({"origin", "task"})): "request_origin_task",
+    ("request", frozenset({"intake"})): "request_intake_state",
+    ("request", frozenset({"intake", "state"})): "request_intake_state",
+    ("watch_run", frozenset({"source"})): "watch_run_source_started",
+    ("action", frozenset({"status"})): "action_status",
+    ("question", frozenset({"status"})): "question_status",
 }
+#: The lookups of ids by a field's values that have an index of their own (`Tx.ids_valued`).
+_ID_INDEXES = {("changeset", "status"): "changeset_status"}
+#: The counts of every value of a field at once (`Tx.tally_each`) that have an index to walk in the field's order, so
+#: the groups come out in order and need no sorting.
+_TALLY_EACH_INDEXES = {("request", "intake"): "request_intake_state"}
+#: The reads of records since a day that have an index on the day (`Tx.since`), by kind and time field.
+_SINCE_INDEXES = {
+    ("request", "created_at"): "request_created",
+    ("run", "started_at"): "run_started",
+    ("watch_run", "started_at"): "watch_run_started",
+    ("changeset", "created_at"): "changeset_created",
+}
+#: The newest-first reads that have an index on the time (`Tx.latest`), by kind and time field.
+_LATEST_INDEXES = {("run", "started_at"): "run_latest"}
 
 
 class ByIdData:
@@ -1070,6 +2347,171 @@ def _literal(kind: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", kind):
         raise StoreError(f"{kind!r} is not a record kind")
     return f"'{kind}'"
+
+
+#: The kinds that can be read by the day they were made (`Tx.made_since`), each with its index.
+_MADE_ON = {"changeset": "changeset_created", "request": "request_created"}
+
+#: Kinds a read scope lists whole on their first lookup by id: there are few of them and one request looks up many
+#: (projects: their names, sides and parents are read on most screens).
+_LISTED_ON_GET = frozenset({"project"})
+
+
+#: The most rows of a kind, read whole in a read scope, that a narrow read of some of their fields parses again rather
+#: than ask the database for.
+_READ_WHOLE_ROWS = 500
+
+
+def _may_hold(text: str, mark: str) -> bool:
+    """Whether a record's stored text may hold a value under a field name written `"name":`: the name is there with
+    something other than null after it (somewhere, so a nested record of the same name is never taken for the field)."""
+    return text.count(mark) > text.count(mark + "null")
+
+
+# Rows per batch of `_rows`. A read that steps through its rows one at a time lets go of the interpreter lock and takes
+# it again at every step, so beside any other busy thread it waits once per row. Fetching a batch as one value takes
+# the lock once per batch; a bigger batch means fewer waits but holds the interpreter longer while it is parsed.
+_ROWS_BATCH = 500
+# A whole kind is read in larger batches: a screen reads several kinds whole, and each batch is a statement.
+_KIND_BATCH = 2000
+
+# How often a batched read went back to reading row by row, by form: `rows` when the database refused the batched query
+# (a blob, or an error such as a locked database), `joined` when a batch of a whole-kind read didn't split exactly. Each
+# fallback is as correct as the batched read but brings back the wait for the interpreter at every row, so the first
+# of each form is logged and the counts can be read (`read_fallbacks()`).
+_FALLBACKS = {"rows": 0, "joined": 0}
+_FALLBACKS_LOCK = threading.Lock()
+
+
+def _fell_back(form: str, what: str) -> None:
+    with _FALLBACKS_LOCK:
+        _FALLBACKS[form] += 1
+        first = _FALLBACKS[form] == 1
+    if first:
+        log.warning("a batched read went back to reading row by row (%s): %s", form, what)
+
+
+def read_fallbacks() -> dict[str, int]:
+    """How many batched reads went back to reading row by row since the process started, by form."""
+    with _FALLBACKS_LOCK:
+        return dict(_FALLBACKS)
+
+
+# A traced statement that reads every row of one kind: the plain read, or a batch of `_kind_rows` (which every whole
+# read of a kind starts with, and its row-by-row fallback repeats). Tests that guard against reading a kind whole use
+# this, so the guard follows the form the store reads in.
+_WHOLE_KIND = re.compile(
+    r"SELECT \* FROM records WHERE kind='(\w+)'(?: AND id>'(?:[^']|'')*')?(?: ORDER BY id LIMIT \d+)?(?:\)|$)"
+)
+
+
+def whole_kind_read(statement: str) -> str | None:
+    """The kind a traced SQL statement reads whole, or None. Whitespace is taken as single spaces."""
+    found = _WHOLE_KIND.search(" ".join(statement.split()))
+    return found.group(1) if found else None
+
+
+_HEADS: dict[str, sqlite3.Cursor] = {}
+_HEADS_LOCK = threading.Lock()
+_HEADS_MOST = 1024
+
+
+def _head(conn: sqlite3.Connection, sql: str, args: Iterable[Any]) -> sqlite3.Cursor:
+    """A finished cursor that carries the column names of `sql`, for building its rows. The names depend only on the
+    query's text, since the schema does not change while a store is open, so each text is run once, returning no row
+    (the comment marks that run as not a read of the data), and its cursor is kept."""
+    head = _HEADS.get(sql)
+    if head is None:
+        head = conn.execute(f"/* column names */ SELECT * FROM ({sql}) LIMIT 0", list(args))
+        head.fetchall()
+        with _HEADS_LOCK:
+            if len(_HEADS) >= _HEADS_MOST:
+                _HEADS.clear()
+            _HEADS[sql] = head
+    return head
+
+
+def _rows(conn: sqlite3.Connection, sql: str, args: Iterable[Any] = ()) -> list[sqlite3.Row]:
+    """The rows of `sql`, as `conn.execute(sql, args).fetchall()` gives them (the same rows, order and value types,
+    each readable by name and by position), fetched `_ROWS_BATCH` rows to a statement step. Text always comes back as
+    text, whatever the query's JSON functions marked it as; a real number travels as its exact text. A query the
+    batching can't carry (a blob) is read row by row."""
+    args = list(args)
+    head = _head(conn, sql, args)
+    names = [d[0] for d in head.description]
+    if not names:
+        return conn.execute(sql, args).fetchall()
+    cols = ", ".join(f"c{n}" for n in range(len(names)))
+    # `|| ''` drops the JSON subtype a text value may carry, so it is embedded as a string and never as a parsed value.
+    cells = ", ".join(
+        f"CASE typeof(c{n}) WHEN 'text' THEN c{n} || '' WHEN 'real' THEN json_array('r', printf('%!.17g', c{n}))"
+        f" ELSE c{n} END"
+        for n in range(len(names))
+    )
+    batched = (
+        f"WITH q({cols}) AS ({sql}), n AS (SELECT {cols}, (row_number() OVER () - 1) / {_ROWS_BATCH} AS g FROM q) "
+        f"SELECT json_group_array(json_array({cells})) FROM n GROUP BY g ORDER BY g"
+    )
+    out: list[sqlite3.Row] = []
+    try:
+        for (chunk,) in conn.execute(batched, args).fetchall():
+            for values in json.loads(chunk):
+                out.append(
+                    sqlite3.Row(
+                        head,
+                        tuple(float(v[1]) if isinstance(v, list) and v[:1] == ["r"] else v for v in values),
+                    )
+                )
+    except sqlite3.OperationalError as error:
+        _fell_back("rows", f"{error}; {' '.join(sql.split())[:200]}")
+        return conn.execute(sql, args).fetchall()
+    return out
+
+
+def _kind_rows(conn: sqlite3.Connection, kind: str) -> list[sqlite3.Row]:
+    """Every row of a kind, as `SELECT * FROM records WHERE kind=?` gives them (in key order), fetched
+    `_KIND_BATCH` rows to a statement step, each batch joined into one text with control characters between the
+    columns and the rows, which costs less to hand over and take apart than JSON. Every batch is read from the same
+    moment, by position after the last id read. A batch that does not split into exactly its rows and columns (a text
+    holding the control characters, a value of another type) is read row by row."""
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN")
+    try:
+        head = _head(conn, "SELECT * FROM records", ())
+        out: list[sqlite3.Row] = []
+        last: str | None = None
+        while True:
+            # The first batch has no lower bound, so a record whose id is the empty text is read too.
+            inner, args = (
+                ("SELECT * FROM records WHERE kind=? ORDER BY id LIMIT ?", (kind, _KIND_BATCH))
+                if last is None
+                else ("SELECT * FROM records WHERE kind=? AND id>? ORDER BY id LIMIT ?", (kind, last, _KIND_BATCH))
+            )
+            text, count, top = conn.execute(
+                "SELECT group_concat(kind || char(31) || id || char(31) || version || char(31) || deleted || char(31)"
+                f" || data, char(30)), count(*), max(id) FROM ({inner})",
+                args,
+            ).fetchone()
+            if not count:
+                return out
+            try:
+                batch = [
+                    sqlite3.Row(head, (k, i, int(v), int(d), data))
+                    for k, i, v, d, data in (row.split("\x1f") for row in text.split("\x1e"))
+                ]
+                if len(batch) != count:
+                    raise ValueError
+            except (ValueError, AttributeError):
+                _fell_back("joined", f"a batch of the kind {kind!r} after id {last!r} did not split into its rows")
+                batch = conn.execute(inner, args).fetchall()
+            out += batch
+            last = top
+            if count < _KIND_BATCH:
+                return out
+    finally:
+        if own:
+            conn.execute("COMMIT")
 
 
 def _stored(row: sqlite3.Row) -> Stored:

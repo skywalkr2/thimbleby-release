@@ -80,6 +80,5 @@ if ($Worked) {
 uv tool update-shell | Out-Null
 Write-Host ""
 Write-Host "Installed. Open a new terminal, then:"
-Write-Host "  thimbleby demo                       try it on made-up data"
 Write-Host "  thimbleby                            start your workspace (made the first time) and open it"
 Write-Host "To update later, run this script again with the newer file."

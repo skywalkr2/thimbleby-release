@@ -18,7 +18,7 @@ Nothing here writes except `mark_seen`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from engine.set_aside import BY_PERSON
@@ -161,14 +161,39 @@ def _set_aside_closes(view: Any) -> list[Close]:
     return found
 
 
-def _assistant_closes(view: Any) -> list[Close]:
+def changesets_since(view: Any, since: datetime, leaving: frozenset[str] = frozenset()) -> list[Any]:
+    """The live changes recorded on or after the day before `since` (so a time written with an offset is never missed;
+    the caller checks the exact moment), found through the index on the day and read once for a read scope, without
+    those in `leaving` (never parsed). Every caller of one scope gets the same list, so none may change it."""
+    moment = since if since.tzinfo else since.replace(tzinfo=UTC)
+    start = (moment.astimezone(UTC).date() - timedelta(days=1)).isoformat()
+
+    def read() -> list[Any]:
+        if view.shared_loaded("changeset"):
+            # The scope already holds every change: the same days are picked out of them, in the same order. A stored
+            # time sorts after the day it begins with, so comparing the whole text with the day picks the same changes.
+            return [
+                c
+                for c in view.shared_list("changeset")
+                if str(c.data.get("created_at") or "") >= start and c.id not in leaving
+            ]
+        return view.since("changeset", "created_at", start, leaving)
+
+    return view.derived(("changesets since", start, leaving), read)
+
+
+def _assistant_closes(view: Any, since: datetime | None = None, leaving: frozenset[str] = frozenset()) -> list[Close]:
     found = []
-    changesets = view.shared_list("changeset")
-    requests = view.get_many("request", [c.data["request"] for c in changesets if c.data.get("request")])
+    changesets = view.shared_list("changeset") if since is None else changesets_since(view, since, leaving)
+    # Only a request's origin is read, and only for a change no to-do made: the database gives it, no request is parsed.
+    origins = view.values_of(
+        "request",
+        "origin",
+        [c.data["request"] for c in changesets if c.data.get("request") and not c.data.get("action")],
+    )
     for cs in changesets:
         data = cs.data
-        request = requests.get(data["request"]) if data.get("request") else None
-        by_person = bool(data.get("action")) or (request is not None and request.data.get("origin") == "pm")
+        by_person = bool(data.get("action")) or origins.get(data.get("request") or "") == "pm"
         for outcome in data["ops"]:
             op = outcome.get("op") or {}
             closing = CLOSING_OPS.get(op.get("op", ""))
@@ -195,10 +220,13 @@ def _assistant_closes(view: Any) -> list[Close]:
     return found
 
 
-def collect(view: Any, since: datetime | None = None, until: datetime | None = None) -> list[Close]:
+def collect(
+    view: Any, since: datetime | None = None, until: datetime | None = None, leaving: frozenset[str] = frozenset()
+) -> list[Close]:
     """Every close in force, newest first, those the person made or saw included. With `since` and `until`, only the
-    closes made in that period (one whose time can't be read is always kept)."""
-    found = [*_rule_closes(view), *_set_aside_closes(view), *_assistant_closes(view)]
+    closes made in that period (one whose time can't be read is always kept). The changes in `leaving` (with `since`)
+    are not read: the caller knows they close nothing."""
+    found = [*_rule_closes(view), *_set_aside_closes(view), *_assistant_closes(view, since, leaving)]
     if since is not None or until is not None:
         kept = []
         for close in found:

@@ -42,8 +42,8 @@ test("the cursor is in the first field, and Send waits for words", async () => {
   open();
   expect(screen.getByRole("dialog", { name: "Report a problem" })).toBeInTheDocument();
   expect(words()).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Send" })).toHaveAccessibleDescription("Write a few words to continue.");
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toHaveAccessibleDescription("Write a few words to continue.");
 });
 
 test("what will be sent shows the words, the reply address, the version, the system, the problem lines and the technical details, and nothing is sent before Send", async () => {
@@ -73,7 +73,7 @@ test("Send posts exactly the words, the address and the lines shown, once, says 
   await waitFor(() => expect(screen.getByLabelText(/Your email address/)).toHaveValue("own@example.com"));
   await screen.findByRole("checkbox", { name: "Include the recent problems (1)" });
   await user.type(words(), "It broke");
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   const [only] = sends(calls);
   expect(sends(calls)).toHaveLength(1);
@@ -90,18 +90,18 @@ test("a bad reply address is named and holds Send; a person with no address on r
   await user.type(words(), "It broke");
   const field = screen.getByLabelText(/Your email address/);
   expect(field).toHaveValue("");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
   await user.type(field, "not an address");
   expect(await screen.findByRole("status")).toHaveTextContent(/doesn't look like an email address/);
-  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toBeDisabled();
 });
 
 test("a report the form did not take says why in words, keeps the dialog and the text, and offers Try again and Copy the report", async () => {
   let answer: unknown = { ok: false, why: "offline" };
   const { calls, onClose, user } = open({ send: () => answer });
   await user.type(words(), "It broke");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("isn't connected to the internet. Nothing was sent.");
   expect(onClose).not.toHaveBeenCalled();
   expect(words()).toHaveValue("It broke");
@@ -121,8 +121,8 @@ test("a report the form did not take says why in words, keeps the dialog and the
 test("a server that cannot be reached at all is told as the form not answering", async () => {
   const { user } = open({ send: () => new Refuse(500, "boom") });
   await user.type(words(), "It broke");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("isn't answering right now");
 });
 
@@ -131,8 +131,8 @@ test("the technical details are on by default and sent as shown", async () => {
   await user.type(words(), "It broke");
   const box = await screen.findByRole("checkbox", { name: "Include technical details" });
   expect(box).toBeChecked();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(sends(calls)).toHaveLength(1));
   expect(sends(calls)[0].body).toMatchObject({ details: DETAILS, include_details: true });
 });
@@ -142,8 +142,8 @@ test("with the technical details taken out they are not shown and the send carri
   await user.type(words(), "It broke");
   await user.click(await screen.findByRole("checkbox", { name: "Include technical details" }));
   expect(detailsBox()).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(sends(calls)).toHaveLength(1));
   expect(sends(calls)[0].body).toMatchObject({ details: "", include_details: false });
 });
@@ -163,12 +163,12 @@ test("with the facts still loading, words are enough: Send works, and the previe
   const onClose = vi.fn();
   renderApp(<ReportProblem onClose={onClose} />);
   const user = userEvent.setup();
-  expect(screen.getByRole("button", { name: "Send" })).toHaveAccessibleDescription("Write a few words to continue.");
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toHaveAccessibleDescription("Write a few words to continue.");
   await user.type(words(), "It broke");
-  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Copy the report" })).toBeEnabled();
   expect(preview().value).toContain("App version: added when it is sent");
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(sends(calls)).toHaveLength(1);
   expect(sends(calls)[0].body).toMatchObject({ words: "It broke", include_details: true });
@@ -185,8 +185,8 @@ test("with the facts failed, the form says so in a line, and Send still works", 
   const user = userEvent.setup();
   await user.type(words(), "It broke");
   expect(await screen.findByText(/version and system couldn't be read just now/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(sends(calls)).toHaveLength(1);
 });
@@ -195,7 +195,7 @@ test("a bad reply address is the reason Send is held, not the missing words", as
   const { user } = open({ facts: { reply_to: "" } });
   await user.type(words(), "It broke");
   await user.type(screen.getByLabelText(/Your email address/), "not an address");
-  expect(screen.getByRole("button", { name: "Send" })).toHaveAccessibleDescription(/doesn't look like an email address/);
+  expect(screen.getByRole("button", { name: "Send to the makers" })).toHaveAccessibleDescription(/doesn't look like an email address/);
 });
 
 test("the preview has one visible heading", async () => {
@@ -206,6 +206,37 @@ test("the preview has one visible heading", async () => {
 
 const answerBox = () => screen.queryByLabelText("The assistant's last answer", { selector: "textarea" }) as HTMLTextAreaElement | null;
 const answerChoice = () => screen.queryByRole("checkbox", { name: "Include the assistant's last answer: it contains your material" });
+
+const SLOW = { fingerprint: "people@2026-12-14", screen: "people", name: "People", seconds: 4.2, title: "People is slow to open", text: "The People screen took 4.2 seconds to open, three times in a row." };
+const slowChoice = () => screen.queryByRole("checkbox", { name: "Include that People was slow to open (4.2 s)" });
+
+test("a slow screen is offered in the form, shown once in what will be sent, and sent by its fingerprint; left out, it is not sent", async () => {
+  const { calls, user } = open({ facts: { slow_screens: [SLOW, SLOW] } as Partial<typeof FACTS> });
+  const choice = await screen.findByRole("checkbox", { name: "Include that People was slow to open (4.2 s)" });
+  expect(choice).toBeChecked();
+  await user.type(words(), "It was slow");
+  expect(preview().value.split(SLOW.text)).toHaveLength(2); // one copy, however many times it was listed
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  expect(sends(calls)[0].body).toMatchObject({ slow: [SLOW.fingerprint] });
+  expect(String((sends(calls)[0].body as { problems: string }).problems)).not.toContain(SLOW.text);
+});
+
+test("a slow screen left out of the report is not sent and its words leave the preview", async () => {
+  const { calls, user } = open({ facts: { slow_screens: [SLOW] } as Partial<typeof FACTS> });
+  await user.click(await screen.findByRole("checkbox", { name: "Include that People was slow to open (4.2 s)" }));
+  await user.type(words(), "Something else");
+  expect(preview().value).not.toContain(SLOW.text);
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  expect(sends(calls)[0].body).toMatchObject({ slow: [] });
+});
+
+test("with no slow screen, nothing about one is offered", async () => {
+  open();
+  await screen.findByRole("checkbox", { name: "Include technical details" });
+  expect(slowChoice()).toBeNull();
+});
 
 test("with no kept answer the choice is not offered", async () => {
   open();
@@ -220,7 +251,7 @@ test("a kept answer is offered off: nothing of it is shown or sent until it is t
   expect(choice).not.toBeChecked();
   expect(answerBox()).toBeNull();
   await user.type(words(), "It stopped");
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(sends(calls)).toHaveLength(1));
   expect(sends(calls)[0].body).toMatchObject({ include_answer: false, answer_block: "" });
   expect(JSON.stringify(sends(calls)[0].body)).not.toContain("material");
@@ -234,7 +265,7 @@ test("turned on, the answer is previewed as plain text and the same text is sent
   expect(answerBox()).toHaveAttribute("readonly");
   expect(document.querySelector("b")).toBeNull(); // never rendered as markup
   await user.type(words(), "It stopped");
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(sends(calls)).toHaveLength(1));
   expect(sends(calls)[0].body).toMatchObject({ include_answer: true, answer_block: ANSWER });
 });
@@ -248,7 +279,7 @@ test("lines that may hold the person's material show as removed with a note, and
   await user.type(words(), "It broke");
   await waitFor(() => expect(detailsBox()?.value).toContain("[removed: may contain your material]"));
   expect(screen.getByText(/1 line is marked removed: it may contain your material/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
   await waitFor(() => expect(sends(calls)).toHaveLength(1));
   expect(sends(calls)[0].body).toMatchObject({ details: removed });
   expect(await screen.findByText(/1 line was left out because it may contain your material/)).toBeInTheDocument();

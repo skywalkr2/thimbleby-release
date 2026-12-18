@@ -80,12 +80,16 @@ def _at(stamp: Any) -> datetime | None:
 def review(view: Any, settings: KnowledgeSettings, now: datetime) -> RuleReview:
     """The rules to review at `now`, and the size of what is always sent."""
     start = now - timedelta(days=settings.rule_review_days)
+    # Runs are read newest first, only as far back as the window and the latest log need.
     runs = []
-    for run in view.list("run"):
+    for run in view.newest_first("run", "started_at"):
         log = run.data.get("knowledge")
         began = _at(run.data.get("started_at"))
         if log and began is not None:
             runs.append((began, log))
+        if runs and began is not None and began < start - timedelta(days=2):
+            break
+    runs.reverse()  # oldest first, as every run read in turn gives them
     counts: dict[str, list[int]] = {}
     for began, log in runs:
         if began < start or began > now:

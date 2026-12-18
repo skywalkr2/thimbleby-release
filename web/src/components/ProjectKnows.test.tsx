@@ -197,7 +197,7 @@ test("a load that fails says so with Try again", async () => {
 });
 
 test("the page says in one line which accounts read the project and whether anything leaves the computer", async () => {
-  show(knows({ area: true, reading: { state: "local", levels: ["private"], readers: [{ account: "localbox", name: "Local server", leaves: false }] } }));
+  show(knows({ area: true, reading: { state: "local", levels: ["private"], readers: [{ account: "localbox", name: "Local server", leaves: false, unknown: false }] } }));
   const line = (await screen.findByText("Who reads it:", { exact: false })).closest("p")!;
   expect(line).toHaveTextContent("Read by Local server, which runs on this computer: nothing leaves it.");
   expect(line).toHaveTextContent("Its material is marked private.");
@@ -208,8 +208,19 @@ test("the page says in one line which accounts read the project and whether anyt
 });
 
 test("an account that sends what it reads away is named as such, and no account at all says nothing is sent", async () => {
-  show(knows({ reading: { state: "away", levels: [], readers: [{ account: "hosted", name: "Hosted service", leaves: true }] } }));
+  show(knows({ reading: { state: "away", levels: [], readers: [{ account: "hosted", name: "Hosted service", leaves: true, unknown: false }] } }));
   expect(await screen.findByText("Read by Hosted service. What it reads is sent away from this computer.", { exact: false })).toBeInTheDocument();
+});
+
+test("an account whose path isn't known says it may send what it reads away, and a known one still says it is sent", async () => {
+  show(knows({ reading: { state: "away", levels: [], readers: [{ account: "prog", name: "A program", leaves: true, unknown: true }] } }));
+  expect(await screen.findByText("Read by A program. Where its model runs isn't known, so what it reads may be sent away from this computer.", { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText("What it reads is sent away from this computer.", { exact: false })).toBeNull();
+});
+
+test("with one known service among the readers, the line says what it reads is sent away", async () => {
+  show(knows({ reading: { state: "away", levels: [], readers: [{ account: "prog", name: "A program", leaves: true, unknown: true }, { account: "hosted", name: "Hosted service", leaves: true, unknown: false }] } }));
+  expect(await screen.findByText("What it reads is sent away from this computer.", { exact: false })).toBeInTheDocument();
 });
 
 test("when no account may read it, the page says nothing from it is sent anywhere", async () => {
@@ -219,7 +230,7 @@ test("when no account may read it, the page says nothing from it is sent anywher
 
 test("the reader line is always shown, as one quiet muted line that the screen reader gives a name", async () => {
   for (const state of ["local", "away", "none"] as const) {
-    const readers = state === "none" ? [] : [{ account: "acct", name: "Some account", leaves: state === "away" }];
+    const readers = state === "none" ? [] : [{ account: "acct", name: "Some account", leaves: state === "away", unknown: false }];
     show(knows({ reading: { state, levels: [], readers } }));
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>(`[data-reading="${state}"]`);
@@ -253,12 +264,12 @@ test("a fact from mail with a local address shows a short label, never the full 
 
 describe("the accounts that may read an area", () => {
   const choices: S["ReaderChoice"][] = [
-    { account: "localbox", name: "Local server", reads: true, leaves: false },
-    { account: "hosted", name: "Hosted service", reads: true, leaves: true },
-    { account: "stub", name: "Stand-in account", reads: false, leaves: true, locked: "parent" },
+    { account: "localbox", name: "Local server", reads: true, leaves: false, unknown: false },
+    { account: "hosted", name: "Hosted service", reads: true, leaves: true, unknown: false },
+    { account: "stub", name: "Stand-in account", reads: false, leaves: true, unknown: false, locked: "parent" },
   ];
   const area = (over: Partial<S["ProjectReading"]> = {}, choose = choices) =>
-    knows({ area: true, reading: { state: "away", levels: [], readers: [{ account: "localbox", name: "Local server", leaves: false }], choices: choose, ...over } });
+    knows({ area: true, reading: { state: "away", levels: [], readers: [{ account: "localbox", name: "Local server", leaves: false, unknown: false }], choices: choose, ...over } });
 
   test("each account is a box ticked when it may read the area, saying in words whether reading sends it away", async () => {
     show(area());
@@ -271,9 +282,16 @@ describe("the accounts that may read an area", () => {
     expect(within(group).getByText("kept out by the privacy of the project above this area")).toBeInTheDocument();
   });
 
+  test("an account whose path isn't known is offered as one that may send it away", async () => {
+    show(area({}, [...choices, { account: "prog", name: "A program", reads: true, leaves: true, unknown: true }]));
+    const group = await screen.findByRole("group", { name: "Accounts that may read this area" });
+    expect(within(group).getByRole("checkbox", { name: "A program: may send it away from this computer" })).toBeChecked();
+    expect(within(group).getByRole("checkbox", { name: "Hosted service: sends it away from this computer" })).toBeChecked();
+  });
+
   test("unticking an account saves who may read the area at once, and Undo asks for who read it before", async () => {
     const user = userEvent.setup();
-    const after: S["ProjectReading"] = { state: "local", levels: ["area-harbor"], readers: [{ account: "localbox", name: "Local server", leaves: false }], choices: choices.map((c) => (c.account === "hosted" ? { ...c, reads: false } : c)) };
+    const after: S["ProjectReading"] = { state: "local", levels: ["area-harbor"], readers: [{ account: "localbox", name: "Local server", leaves: false, unknown: false }], choices: choices.map((c) => (c.account === "hosted" ? { ...c, reads: false } : c)) };
     const calls = show(area(), { "POST projects/PRJ-1/readers": () => after });
     await user.click(await screen.findByRole("checkbox", { name: "Hosted service: sends it away from this computer" }));
     await waitFor(() => expect(calls.filter((c) => c.route === "POST projects/PRJ-1/readers")).toHaveLength(1));
@@ -300,7 +318,7 @@ describe("the accounts that may read an area", () => {
 
 test("an account whose name is only a host and a port is named as the person knows it, never by the address (X93)", async () => {
   fakeApi({
-    "GET projects/PRJ-1/knows": () => knows({ reading: { state: "local", levels: [], readers: [{ account: "other", name: "127.0.0.1:9355", leaves: false }] } }),
+    "GET projects/PRJ-1/knows": () => knows({ reading: { state: "local", levels: [], readers: [{ account: "other", name: "127.0.0.1:9355", leaves: false, unknown: false }] } }),
     "GET ai/accounts": () => [{ name: "other", kind: "custom", label: "Local model", used_for: [], backup_for: [], models: {} }],
     "GET ai/endpoints": () => [],
   });

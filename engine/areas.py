@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from engine import sides
+from engine.ai.data_path import UNKNOWN, of_account
 from engine.ai.router import accounts
-from engine.ai.smoke import where_of
 from engine.language_words import language_words
 
 
@@ -129,6 +129,8 @@ class Reader:
     account: str
     name: str
     leaves: bool
+    #: Where its model runs isn't known: it counts as leaving for every check, and is said to "may send" it away.
+    unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -164,7 +166,8 @@ def reading(view: Any, cfg: Any, project_id: str) -> Reading:
         provider = cfg.ai.providers[provider_name]
         if any(r.account == provider_name for r in readers):
             continue
-        readers.append(Reader(provider_name, provider.label or provider_name, where_of(provider) != "local"))
+        path = of_account(provider)
+        readers.append(Reader(provider_name, provider.label or provider_name, path.leaves, path.path == UNKNOWN))
     state = "none" if not readers else "away" if any(r.leaves for r in readers) else "local"
     return Reading(levels, tuple(readers), state)
 
@@ -204,10 +207,12 @@ class Offer:
 
 
 def _own_items(view: Any, cfg: Any, personal: str) -> list[tuple[str, str, int, str]]:
-    replaced = {f.data["supersedes"] for f in view.list("fact") if f.data.get("supersedes")}
+    # The facts are listed once: what replaces what, and which are the person's own, come from the same list.
+    facts = view.list("fact")
+    replaced = {f.data["supersedes"] for f in facts if f.data.get("supersedes")}
     found = []
     for kind, (field, open_statuses) in _ITEMS.items():
-        for record in view.list(kind):
+        for record in facts if kind == "fact" else view.list(kind):
             data = record.data
             if sides.projects_of(data) != [personal]:
                 continue
@@ -302,11 +307,14 @@ def offers(view: Any, cfg: Any) -> list[Offer]:
         return []
     names = {str(p.data["name"]).strip().lower() for p in view.list("project")}
     out: list[Offer] = []
+    # The person's own items are the same for every offer: worked out once, and only when an offer waits.
+    here: dict[str, tuple[str, str, int, str]] | None = None
     for record in sorted(view.list("area_offer"), key=lambda r: r.id):
         d = record.data
         if d["status"] != "offered" or d["name"].strip().lower() in names:
             continue
-        here = {i[1]: i for i in _own_items(view, cfg, personal)}
+        if here is None:
+            here = {i[1]: i for i in _own_items(view, cfg, personal)}
         standing = tuple(here[i["id"]] for i in d["items"] if i["id"] in here and here[i["id"]][0] == i["kind"])
         if len(standing) >= 2:
             out.append(Offer(record.id, d["name"], d["why"], standing))

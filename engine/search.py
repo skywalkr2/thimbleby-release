@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from engine import proposals
+from engine import proposals, provenance
 from engine.ai.router import LEVELS
 from engine.cleaning import normalize
 from engine.knowledge import KINDS as KNOWLEDGE_KINDS
@@ -368,7 +368,64 @@ def _rank(
     return hits
 
 
-def _docs(ws: Workspace | None, store: Store, kinds: Iterable[str], level: str, exclude: Iterable[str]) -> list[_Doc]:
+def _on_sides(store: Store, sides: frozenset[str] | None) -> Callable[[_Doc], bool] | None:
+    """A test for the docs a search on `sides` may return. A search on named sides keeps the records, facts and inputs
+    on those sides, and general knowledge (written for no project, or made to reach every side); a record whose side
+    isn't established yet is left out, since sitting on no side never makes it available to a side. An empty set (work
+    whose side could not be told) keeps only what sits on no side, and general knowledge. None (every doc stays) for
+    private oversight spanning every side, and a workspace with one side."""
+    cfg = getattr(getattr(store, "plugins", None), "cfg", None)
+    view = store.read()
+    if sides is None or cfg is None or not provenance.has_sides(view, cfg):
+        return None
+    scope = provenance.Scope(store, cfg, sides, unplaced=not sides)
+    seen: dict[tuple[str, str], bool] = {}
+
+    def keep(doc: _Doc) -> bool:
+        key = (doc.record_kind, doc.id)
+        if key not in seen:
+            stored = view.get(*key)
+            if stored is None:
+                seen[key] = True
+            elif doc.kind == "knowledge":
+                seen[key] = not scope.hides_knowledge(stored)
+            else:
+                theirs = provenance.sides_of_item(view, cfg, doc.record_kind, doc.id)
+                seen[key] = not sides if not theirs else bool(sides) and theirs <= sides
+        return seen[key]
+
+    return keep
+
+
+def _within(store: Store, ceiling: str) -> Callable[[_Doc], bool]:
+    """A test that a doc's level, counted the way a packet counts it (its sources, its sides, and for a lesson its
+    evidence), is at or under the ceiling. At the most private ceiling everything is."""
+    cfg = getattr(getattr(store, "plugins", None), "cfg", None)
+    if ceiling not in LEVELS or LEVELS.index(ceiling) == len(LEVELS) - 1 or cfg is None:
+        return lambda doc: True
+    view = store.read()
+    seen: dict[tuple[str, str], bool] = {}
+
+    def keep(doc: _Doc) -> bool:
+        key = (doc.record_kind, doc.id)
+        if key not in seen:
+            stored = view.get(*key) if doc.kind != "inputs" else None
+            seen[key] = stored is None or _allowed(
+                provenance.level_of_stored(store, cfg, doc.record_kind, stored), ceiling
+            )
+        return seen[key]
+
+    return keep
+
+
+def _docs(
+    ws: Workspace | None,
+    store: Store,
+    kinds: Iterable[str],
+    level: str,
+    exclude: Iterable[str],
+    sides: frozenset[str] | None = None,
+) -> list[_Doc]:
     view = store.read()
     docs: list[_Doc] = []
     for kind in kinds:
@@ -380,7 +437,9 @@ def _docs(ws: Workspace | None, store: Store, kinds: Iterable[str], level: str, 
             docs += _record_docs(store, view)
         elif kind == "inputs" and ws is not None:
             docs += _input_docs(ws, store, view, exclude)
-    return [d for d in docs if _allowed(d.level, level)]
+    on_sides = _on_sides(store, sides)
+    within = _within(store, level)
+    return [d for d in docs if _allowed(d.level, level) and within(d) and (on_sides is None or on_sides(d))]
 
 
 def search(
@@ -391,10 +450,12 @@ def search(
     limit: int,
     level: str = "restricted",
     exclude_sources: Iterable[str] = (),
+    sides: frozenset[str] | None = None,
 ) -> list[Hit]:
     """The best `limit` results for a query. Material above `level` is left out, and so are the inputs named in
-    `exclude_sources` (the one the run is reading already)."""
-    ranked = _rank(_docs(ws, store, query.kinds, level, exclude_sources), query)
+    `exclude_sources` (the one the run is reading already). A search for work on `sides` leaves out what is on other
+    sides (`_on_sides`); with none it looks across every side."""
+    ranked = _rank(_docs(ws, store, query.kinds, level, exclude_sources, sides), query)
     seen: set[tuple[str, str]] = set()
     results = []
     for hit in ranked:
@@ -416,11 +477,13 @@ def known_answer(
     level: str = "restricted",
     min_words: int = 2,
     asking_words: Iterable[str] = (),
+    sides: frozenset[str] | None = None,
 ) -> Hit | None:
     """The fact or active knowledge entry that already answers a subject, if one does: it holds at least `similarity`
     of the subject's weight, in at least `min_words` of its words. Words are compared in their folded form (plurals,
     "ing" and "ed"), and the `asking_words` that frame a question are left out of the subject first. A fact that was
-    replaced is not offered; the one that replaced it is searched instead."""
+    replaced is not offered; the one that replaced it is searched instead. For work on `sides`, what is on other sides
+    is never offered (a fact of one side is no answer for another's)."""
     leave_out = tuple(asking_words)
 
     def words(text: str) -> set[str]:
@@ -428,7 +491,7 @@ def known_answer(
 
     if len(words(subject)) < min_words:
         return None
-    docs = [d for d in _docs(None, store, ("facts", "knowledge"), level, ()) if d.replaced_by is None]
+    docs = [d for d in _docs(None, store, ("facts", "knowledge"), level, (), sides) if d.replaced_by is None]
     for hit in _rank(docs, Query(), subject=subject, words=words):
         if hit.matched >= min_words and hit.coverage >= similarity:
             return hit

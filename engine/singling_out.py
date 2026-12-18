@@ -26,8 +26,11 @@ def group_of(people: Any, written: Iterable[str]) -> list[str]:
 
 def group_of_message(people: Any, raw: str) -> list[str]:
     """The known people other than the person on a saved message's From, To and Cc lines: the group a reply to all of
-    them would reach."""
-    return [p for p in audience.people_of(raw, people) if p != people.pm and people.records.get(p) is not None]
+    them would reach. A name on those lines counts even beside an address nobody has: this check saves nothing, and
+    missing a member would let a draft blame them."""
+    return [
+        p for p in audience.people_of(raw, people, lenient=True) if p != people.pm and people.records.get(p) is not None
+    ]
 
 
 def singled_out(people: Any, text: str, group: Iterable[str], phrases: Iterable[str]) -> tuple[str, str] | None:

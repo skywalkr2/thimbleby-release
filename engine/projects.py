@@ -53,23 +53,30 @@ def language_for(view: Any, default: str, record: Any) -> str:
     return default
 
 
-def spent_on(store: Any, project_id: str) -> float:
-    """USD spent on AI work about this project, records in it and projects inside it."""
+def spent_by_project(store: Any) -> dict[str, float]:
+    """USD spent on AI work, for every project that has any: work about the project, records in it and projects inside
+    it. Only runs that name a cost are read, so the answer grows with the paid work, not with the history."""
     from engine.packet import target_of
 
     view = store.read()
-    total = 0.0
-    requests: dict[str, bool] = {}
-    for run in view.list("run"):
+    totals: dict[str, float] = {}
+    above: dict[str | None, list[str]] = {}
+    for run in view.runs_with_cost():
+        cost = run.data.get("cost_usd") or 0.0
         request_id = run.data.get("request")
-        if request_id not in requests:
+        if request_id not in above:
             request = view.get("request", request_id) if request_id else None
             about = target_of(store, request.data) if request else None
             record = view.get(*about) if about else None
-            requests[request_id] = any(p.id == project_id for p in chain(view, project_of(record)))
-        if requests[request_id]:
-            total += run.data.get("cost_usd") or 0.0
-    return total
+            above[request_id] = list(dict.fromkeys(p.id for p in chain(view, project_of(record))))
+        for project_id in above[request_id]:
+            totals[project_id] = totals.get(project_id, 0.0) + cost
+    return totals
+
+
+def spent_on(store: Any, project_id: str) -> float:
+    """USD spent on AI work about this project, records in it and projects inside it."""
+    return spent_by_project(store).get(project_id, 0.0)
 
 
 def budget_problem(store: Any, request: dict, estimate: float | None) -> str | None:

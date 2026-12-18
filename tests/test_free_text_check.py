@@ -125,3 +125,11 @@ def test_the_notes_on_actions_and_questions_are_declared_as_going_to_the_assista
         "POST /api/questions/{qid}/reply",
     ):
         assert ROUTES[route].kind == TO_ASSISTANT, route
+
+
+def test_the_instruction_that_turns_a_private_discussion_into_work_is_found_and_goes_to_the_assistant():
+    from api.openapi import build_schema
+
+    route = "POST /api/records/{kind}/{record_id}/conversation/work"
+    assert routes_with_free_text(build_schema())[route] == ["instruction"]
+    assert ROUTES[route].kind == TO_ASSISTANT

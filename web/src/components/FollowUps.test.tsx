@@ -1,12 +1,13 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
 import { nextMonday } from "../lib/dates";
 import { FILTER_BAR_MIN, setFilterBarMin } from "../lib/filterbar";
-import { besidePane, fakeApi, renderApp, snapshotOf } from "../test-utils";
+import { besidePane, fakeApi, Refuse, renderApp, snapshotOf } from "../test-utils";
 import { reveal } from "../lib/reveal";
+import { onPasteIt, type PasteIt } from "../lib/paste-it";
 import { DecisionRow, FollowUps } from "./FollowUps";
 
 // The window is wide, so a person's detail stands beside the list (design 7.13).
@@ -23,8 +24,22 @@ const findInPlace = async () => {
   await screen.findByRole("heading", { name: /./, level: 2 });
   return document.querySelector<HTMLElement>("[data-in-place]")!;
 };
+/** The exact-send check: every recipient and address read before Mark sent. */
+const tickCheck = async (user: ReturnType<typeof userEvent.setup>, within_?: HTMLElement) => {
+  const boxes = within_ ? within(within_).getAllByRole("checkbox", { name: "I checked every recipient and address" }) : await screen.findAllByRole("checkbox", { name: "I checked every recipient and address" });
+  // Idempotent: a message that is already checked stays checked.
+  if (!(boxes[0] as HTMLInputElement).checked) await user.click(boxes[0]);
+};
+
+const OWN = "Open your own commitments, decisions and questions";
+
 /** The Copy under the message box: the last of the identical buttons on the screen (the line's and the detail's come first). */
 const underBox = () => screen.getAllByRole("button", { name: "Copy message" }).at(-1)!;
+/** Copy waits for the exact-send check (S-0956): tick it for the words on screen, then press the Copy under the box. */
+const copyChecked = async (user: ReturnType<typeof userEvent.setup>) => {
+  await tickCheck(user);
+  await user.click(underBox());
+};
 
 /** Made-up addresses are built from this, so no address is written out whole. */
 const WEB = "https" + "://";
@@ -67,7 +82,7 @@ test("the time this screen is open and in view is counted as time spent looking 
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const calls = fakeApi({ "GET followups": () => sections, "GET people": () => [], "POST quality/review-time": () => ({ seconds: 30 }) });
   renderApp(<FollowUps />);
-  await screen.findByRole("link", { name: "Your own to-dos" });
+  await screen.findByRole("listitem", { name: "Robin Sample" });
   clock.mockReturnValue(start + 30_000);
   cleanup();
   clock.mockRestore();
@@ -86,18 +101,16 @@ test("the compact follow-ups on Today are part of Today and count nothing of the
   expect(calls.filter((c) => c.route === "POST quality/review-time")).toEqual([]);
 });
 
-test("the own to-dos line comes first, then each other person, and only the pane holds Copy", async () => {
+test("each other person is a row, and only the pane holds Copy", async () => {
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   renderApp(<FollowUps />);
-  const you = await screen.findByRole("link", { name: "Your own to-dos" });
-  const robin = screen.getByRole("listitem", { name: "Robin Sample" });
-  expect(you.compareDocumentPosition(robin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const robin = await screen.findByRole("listitem", { name: "Robin Sample" });
   // A line only opens the pane: the one Copy for the person is in the pane, so the same action is not in view twice.
   expect(within(robin).queryByRole("button", { name: "Copy message" })).toBeNull();
   expect(within(await findPane()).getAllByRole("button", { name: "Copy message" })).not.toHaveLength(0);
   expect(within(robin).getByText("2 to send")).toBeInTheDocument();
-  // The line about their own to-dos is plain text with a link, not a row of the list.
-  expect(you.closest("li")).toBeNull();
+  // The own to-dos line belongs under Waiting on them, not here.
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
 });
 
 const markSentRoutes = {
@@ -108,7 +121,9 @@ const markSentRoutes = {
 };
 const posts = (calls: { route: string }[]) => calls.filter((c) => c.route.startsWith("POST"));
 /** What Robin's message holds, as Mark sent hands it back: each item to send with its version, and the words as drafted. */
-const heldByRobin = { questions: [{ id: "Q-1", version: 0 }], actions: [{ id: "ACT-1", version: 0 }], message: sections[1].message, as_copied: false };
+const heldByRobin = { questions: [{ id: "Q-1", version: 0 }], actions: [{ id: "ACT-1", version: 0 }], message: sections[1].message, as_copied: false, copied_text: null, copy_basis: null };
+/** The same once the person copied `text`: Mark sent hands back those exact words, and what they were bound to. */
+const heldCopying = (text: string) => ({ ...heldByRobin, copied_text: text });
 /** The same follow-ups with the versions the server gives each item. */
 const versioned: S["FollowupSection"][] = [
   sections[0],
@@ -123,7 +138,7 @@ test("Copy puts the edited message on the clipboard and changes nothing on the s
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   const box = screen.getByRole("textbox", { name: /Message to Robin Sample/ });
   await user.type(box, " PS");
-  await user.click(underBox());
+  await copyChecked(user);
   expect(await navigator.clipboard.readText()).toBe(sections[1].message + " PS");
   expect(await screen.findByText("Copied. Nothing has been sent yet. Paste it into your email and send it there.")).toBeInTheDocument();
   expect(posts(calls)).toHaveLength(0);
@@ -142,6 +157,32 @@ test("a message that still names the assistant shows why it is held back and can
   expect(posts(calls)).toHaveLength(0);
 });
 
+test("a message whose questions use another side's information is withheld until the person ticks, then it can be copied", async () => {
+  const user = userEvent.setup();
+  const reason = "This uses information from Salt Orchard. Allow it first, or take it out of the draft.";
+  let allowed = false;
+  const blocked = { ...sections[1], message: "", withheld: reason, uses_sides: [{ id: "PRJ-1", name: "Salt Orchard" }], uses_unknown_side: false };
+  const calls = fakeApi({
+    ...markSentRoutes,
+    "GET followups": () => (allowed ? [sections[0], sections[1], sections[2]] : [sections[0], blocked, sections[2]]),
+    "POST followups/PER-2/allow-sides": () => {
+      allowed = true;
+      return { changeset: "CS-1" };
+    },
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  expect(await screen.findByText(reason)).toBeInTheDocument();
+  expect(underBox()).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Allow information from Salt Orchard in this message" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-2/allow-sides")).toHaveLength(1));
+  // Allowing it does not copy it: the recipient-and-address check is still the person's to tick (S-0956).
+  await waitFor(async () => {
+    await tickCheck(user);
+    expect(underBox()).toBeEnabled();
+  });
+});
+
 test("a message that only mentions the assistant's name shows a warning and can still be copied (H5-19)", async () => {
   const user = userEvent.setup();
   const warning = "This mentions Helper, your assistant's name. Check it means someone else before this goes out.";
@@ -149,6 +190,7 @@ test("a message that only mentions the assistant's name shows a warning and can 
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   expect((await screen.findByText(warning)).closest('[role="alert"]')).toBeNull();
+  await tickCheck(user);
   expect(underBox()).toBeEnabled();
   expect(posts(calls)).toHaveLength(0);
 });
@@ -211,7 +253,7 @@ test("Copy puts the message on the clipboard formatted and plain together, and w
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   const box = screen.getByRole("textbox", { name: /Message to Robin Sample/ });
   await user.type(box, " <b>PS</b>");
-  await user.click(underBox());
+  await copyChecked(user);
   const [item] = await rich.read();
   expect(item["text/plain"]).toBe(sections[1].message + " <b>PS</b>");
   expect(item["text/html"]).toContain("<p>Hi Robin,</p>");
@@ -226,6 +268,7 @@ test("the menu's Copy as plain text puts only the plain text on the clipboard, a
   const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "More actions for Robin Sample" }));
   await user.click(await screen.findByRole("menuitem", { name: "Copy as plain text" }));
   await waitFor(() => expect(plain).toHaveBeenCalledWith(sections[1].message));
@@ -234,10 +277,13 @@ test("the menu's Copy as plain text puts only the plain text on the clipboard, a
   expect(screen.getAllByRole("button", { name: "I've sent it" }).length).toBeGreaterThan(0);
 });
 
-test("the person's own to-dos are one plain line at the top that opens To-dos, with no You group and no list of them", async () => {
+
+test("the person's own to-dos are one plain line under Waiting on them that opens To-dos, with no You group and no list of them", async () => {
+  const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   renderApp(<FollowUps />);
-  const link = await screen.findByRole("link", { name: "Your own to-dos" });
+  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  const link = await screen.findByRole("link", { name: OWN });
   const line = link.closest("[data-own-todos]")!;
   expect(line).toHaveTextContent("1 to-do of yours");
   expect(link).toHaveAttribute("href", expect.stringMatching(/#work\/open$/));
@@ -246,6 +292,7 @@ test("the person's own to-dos are one plain line at the top that opens To-dos, w
   expect(screen.queryByRole("button", { name: /^You/ })).toBeNull();
   expect(screen.queryByText("Approve the proof")).toBeNull();
   expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "To send" }));
   // The list holds only the other people, and the pane opens on the first of them.
   expect(screen.getByRole("listitem", { name: "Robin Sample" })).toHaveAttribute("aria-current", "true");
 });
@@ -256,13 +303,14 @@ test("the own to-dos line counts decisions and questions put to the person too, 
   withAsks[0].questions = [ask("Q-7", "Ship the proof now?", "decision"), ask("Q-8", "Which cover do you prefer?", "question")];
   fakeApi({ "GET followups": () => withAsks, "GET people": () => [] });
   const first = renderApp(<FollowUps />);
-  expect((await screen.findByRole("link", { name: "Your own to-dos" })).closest("[data-own-todos]")).toHaveTextContent("1 decision · 1 question · 1 to-do of yours");
+  await userEvent.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  expect((await screen.findByRole("link", { name: OWN })).closest("[data-own-todos]")).toHaveTextContent("1 decision · 1 question · 1 to-do of yours");
   expect(screen.queryByText("Ship the proof now?")).toBeNull();
   first.unmount();
   fakeApi({ "GET followups": () => [sections[1], sections[2]], "GET people": () => [] });
   renderApp(<FollowUps />);
-  await screen.findByRole("listitem", { name: "Robin Sample" });
-  expect(screen.queryByRole("link", { name: "Your own to-dos" })).toBeNull();
+  await userEvent.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
 });
 
 test("what waits to go out is the first row chosen even when the messages are here before it", async () => {
@@ -294,7 +342,7 @@ test("a click on another person's line opens their message and copies nothing; t
   expect(screen.queryByText(/^Copied/)).toBeNull();
   expect(posts(calls)).toHaveLength(0);
   // Only the message on screen is copied, and then the card offers Mark sent.
-  await user.click(underBox());
+  await copyChecked(user);
   expect(await navigator.clipboard.readText()).toBe(more[3].message);
   expect(await screen.findByText("Copied. Nothing has been sent yet. Paste it into your email and send it there.")).toBeInTheDocument();
 });
@@ -304,6 +352,7 @@ test("after copying, the button under the box becomes Mark sent, and the line ha
   fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await tickCheck(user);
   await user.click(within(await findPane()).getAllByRole("button", { name: "Copy message" })[0]);
   // The button under the box says it now; the line holds none and the detail's top holds only its menu.
   expect(await screen.findAllByRole("button", { name: "I've sent it" })).toHaveLength(1);
@@ -311,13 +360,11 @@ test("after copying, the button under the box becomes Mark sent, and the line ha
   expect(within(await findPane()).queryByRole("button", { name: "Copy message" })).toBeNull();
 });
 
-test("the pane opens on the first person to message, and the own to-dos line is no choice in the list", async () => {
+test("the pane opens on the first person to message", async () => {
   fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
-  const you = await screen.findByRole("link", { name: "Your own to-dos" });
-  const robin = screen.getByRole("listitem", { name: "Robin Sample" });
+  const robin = await screen.findByRole("listitem", { name: "Robin Sample" });
   await waitFor(() => expect(robin).toHaveAttribute("aria-current", "true"));
-  expect(you).not.toHaveAttribute("aria-current");
   expect(await screen.findByRole("textbox", { name: /Message to Robin Sample/ })).toBeInTheDocument();
 });
 
@@ -327,10 +374,11 @@ test("Mark sent records the box's text and offers Undo", async () => {
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
-  await user.click(underBox());
+  await copyChecked(user);
+  await tickCheck(user);
   await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
-  expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toEqual({ text: sections[1].message + " PS", held: heldByRobin });
+  expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toEqual({ text: sections[1].message + " PS", held: heldCopying(sections[1].message + " PS") });
   expect(await screen.findByText("Marked as sent to Robin Sample")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() =>
@@ -347,26 +395,81 @@ test("a double click on Copy copies once and never marks the message sent", asyn
   const calls = fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await tickCheck(user);
   await user.dblClick(underBox());
   expect(await screen.findAllByRole("button", { name: "I've sent it" })).toHaveLength(1);
   expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(false);
   expect(screen.queryByText("Marked as sent to Robin Sample")).toBeNull();
   // A later, deliberate press is the next step.
+  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
 });
 
-test("the row menu's Mark sent works without copying", async () => {
+test("the row menu's Mark sent without a copy asks what was actually sent, and marks nothing until the person confirms those words", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(markSentRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   await user.click(await screen.findByRole("button", { name: "More actions for Robin Sample" }));
   await user.click(await screen.findByRole("menuitem", { name: "I've sent it" }));
+  // The box is prefilled with the draft, has the cursor, and nothing is sent to the server yet.
+  const box = await screen.findByRole("textbox", { name: /What you actually sent to Robin Sample/ });
+  expect(box).toHaveValue(sections[1].message);
+  expect(box).toHaveFocus();
+  expect(posts(calls)).toHaveLength(0);
+  await user.type(box, " (sent from my phone)");
+  await user.click(screen.getByRole("button", { name: "Mark as sent" }));
   await waitFor(() =>
-    expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")?.body).toEqual({ text: sections[1].message, held: heldByRobin }),
+    expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")?.body).toEqual({
+      text: sections[1].message + " (sent from my phone)",
+      held: heldByRobin,
+      reconciled: true,
+    }),
   );
   expect(await screen.findByText("Marked as sent to Robin Sample")).toBeInTheDocument();
+});
+
+// A Copy is bound to the exact words: once the box differs from what was copied, the primary is Copy again, and nothing is marked.
+test("after Copy, an edit to the message returns the primary to Copy and marks nothing sent", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi(markSentRoutes);
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await copyChecked(user);
+  expect(await screen.findAllByRole("button", { name: "I've sent it" })).toHaveLength(1);
+  await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
+  expect(await screen.findAllByRole("button", { name: "Copy message" })).not.toHaveLength(0);
+  expect(screen.queryAllByRole("button", { name: "I've sent it" })).toHaveLength(0);
+  expect(posts(calls)).toHaveLength(0);
+  // Copying again binds the new words, and Mark sent hands back exactly those.
+  await copyChecked(user);
+  await tickCheck(user);
+  await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
+  await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")?.body).toEqual({ text: sections[1].message + " PS", held: heldCopying(sections[1].message + " PS") }));
+});
+
+test("a refused Mark sent says the message changed since it was copied and offers Copy again, or saying what was sent", async () => {
+  const user = userEvent.setup();
+  const sentence = "This message has changed since you copied it. Copy the updated message before marking it sent.";
+  const calls = fakeApi({ ...markSentRoutes, "POST followups/PER-2/mark-sent": () => new Refuse(409, sentence, { "X-Cockpit-Needs": "copy-again" }) });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+  await copyChecked(user);
+  await tickCheck(user);
+  await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
+  const note = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-copy-voided]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(note).toHaveTextContent(sentence);
+  expect(screen.queryByText(/Marked as sent/)).toBeNull();
+  // The primary is Copy again, and the other way is saying what was actually sent.
+  expect(within(note).getByRole("button", { name: "Copy again" })).toBeInTheDocument();
+  await user.click(within(note).getByRole("button", { name: "I sent something else" }));
+  expect(await screen.findByRole("textbox", { name: /What you actually sent to Robin Sample/ })).toHaveValue(sections[1].message);
+  expect(calls.filter((c) => c.route === "POST followups/PER-2/mark-sent")).toHaveLength(1);
 });
 
 // H5-29 O2: between Copy and Mark sent the assistant may add to the person's message or change it. Mark sent says what the
@@ -377,7 +480,7 @@ test("Mark sent hands back what the message held when it was copied, not what it
   const calls = fakeApi({ ...markSentRoutes, "GET followups": () => now });
   const { client } = renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-  await user.click(underBox());
+  await copyChecked(user);
   expect(await navigator.clipboard.readText()).toBe(versioned[1].message);
   // A question arrives and the one that was copied is reworded, while the person is in their mail program.
   const later = { ...versioned[1].questions[0], id: "Q-7", version: 1, title: "Who signs off the cover?" };
@@ -385,11 +488,12 @@ test("Mark sent hands back what the message held when it was copied, not what it
   now = [versioned[0], { ...versioned[1], questions: [reworded, later], message: "Hi Robin,\n\nTwo things now.", to_send: 3 }, versioned[2]];
   await act(() => client.invalidateQueries());
   await screen.findByText("Who signs off the cover?");
+  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
   expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toEqual({
     text: versioned[1].message,
-    held: { questions: [{ id: "Q-1", version: 4 }], actions: [{ id: "ACT-1", version: 2 }], message: versioned[1].message, as_copied: false },
+    held: { questions: [{ id: "Q-1", version: 4 }], actions: [{ id: "ACT-1", version: 2 }], message: versioned[1].message, as_copied: false, copied_text: versioned[1].message, copy_basis: null },
   });
 });
 
@@ -402,7 +506,8 @@ test("an item that changed after the copy is asked about, and the answer marks i
   const calls = fakeApi({ ...markSentRoutes, "GET followups": () => versioned, "POST followups/PER-2/mark-sent": () => answers.shift() });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
-  await user.click(underBox());
+  await copyChecked(user);
+  await tickCheck(user);
   await user.click((await screen.findAllByRole("button", { name: "I've sent it" }))[0]);
   const asked = await waitFor(() => {
     const note = document.querySelector<HTMLElement>("[data-changed-since-copy]");
@@ -415,7 +520,7 @@ test("an item that changed after the copy is asked about, and the answer marks i
   await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-2/mark-sent")).toHaveLength(2));
   expect(calls.filter((c) => c.route === "POST followups/PER-2/mark-sent")[1].body).toEqual({
     text: versioned[1].message,
-    held: { questions: [{ id: "Q-1", version: 0 }], actions: [], message: null, as_copied: true },
+    held: { questions: [{ id: "Q-1", version: 0 }], actions: [], message: null, as_copied: true, copied_text: versioned[1].message, copy_basis: null },
   });
   await waitFor(() => expect(document.querySelector("[data-changed-since-copy]")).toBeNull());
 });
@@ -426,7 +531,7 @@ test("when the clipboard is blocked nothing is marked, the card keeps Copy, and 
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("blocked"));
-  await user.click(underBox());
+  await copyChecked(user);
   expect(await screen.findByText(/Copying was blocked/)).toBeInTheDocument();
   expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
   expect(screen.queryByText(/Marked as sent/)).toBeNull();
@@ -507,7 +612,7 @@ test("with nothing on any tab, By person, By project, To send, Later and Waiting
   // One line says what a follow-up is for and where to go: the people, whom a follow-up is for.
   expect(await screen.findByText("No follow-ups yet. They appear when someone else owes you an answer.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Go to People" })).toHaveAttribute("href", expect.stringMatching(/#records\/people$/));
-  expect(screen.queryByRole("link", { name: "Your own to-dos" })).toBeNull();
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
   for (const name of ["By person", "By project", "To send", "Later", "Waiting on them"]) expect(screen.queryByRole("button", { name })).toBeNull();
   empty.unmount();
   fakeApi({ "GET followups": () => sections, "GET people": () => [], "GET acts": () => [] });
@@ -516,16 +621,17 @@ test("with nothing on any tab, By person, By project, To send, Later and Waiting
   for (const name of ["To send", "Later", "Waiting on them"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
 });
 
-test("Waiting on them has its own empty state, and the own to-dos line stays under To send", async () => {
+test("Waiting on them has its own empty state, and the own to-dos line sits under it, not under To send", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   renderApp(<FollowUps />);
-  expect(await screen.findByRole("link", { name: "Your own to-dos" })).toBeInTheDocument();
+  await screen.findByRole("listitem", { name: "Robin Sample" });
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Waiting on them" }));
   expect(screen.getByText(/You're not waiting for any replies/)).toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Your own to-dos" })).toBeNull();
+  expect(screen.getByRole("link", { name: OWN })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "To send" }));
-  expect(screen.getByRole("link", { name: "Your own to-dos" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: OWN })).toBeNull();
 });
 
 test("a waiting question takes its reply right on its line", async () => {
@@ -719,6 +825,24 @@ test("Pause asks what it waits for with the cursor in the field, acts at once an
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/hold/restore")?.body).toEqual({ hold: null }));
 });
 
+test("Pause can take the day it comes back on, and sends it with the words", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET followups": () => waitingSections(),
+    "GET people": () => [],
+    "POST actions/ACT-1/hold": () => ({ ok: "ACT-1", previous: null }),
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  const row = screen.getByText("Send the index").closest("li") as HTMLElement;
+  await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
+  await user.type(within(row).getByRole("textbox", { name: "What is it waiting for?" }), "the holiday");
+  fireEvent.change(within(row).getByLabelText("Comes back on (optional)"), { target: { value: "2027-01-05" } });
+  await user.click(within(row).getByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/hold")?.body).toEqual({ waiting_for: "the holiday", until: "2027-01-05" }));
+});
+
 test("Drop on an action row asks why with the cursor in the field, acts at once and Undo takes it back", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
@@ -878,6 +1002,7 @@ test("Copy as table puts an HTML table on the clipboard and Copy for a spreadshe
   const calls = fakeApi(tableRoutes);
   renderApp(<FollowUps />);
   await showTable(user);
+  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "Copy for a spreadsheet" }));
   const sheet = await navigator.clipboard.readText();
   expect(sheet.split("\n")[0]).toBe("Project\tTo-do\tDue\tLink\tYour update");
@@ -912,6 +1037,7 @@ test("when the browser can't copy a table the person is told, and nothing is mar
   const calls = fakeApi(tableRoutes);
   renderApp(<FollowUps />);
   await showTable(user);
+  await tickCheck(user);
   await user.click(screen.getByRole("button", { name: "Copy as table" }));
   expect(await screen.findByText(/Copying was blocked/)).toBeInTheDocument();
   // The table is selected, so the toast is true: it can be copied by hand.
@@ -928,7 +1054,10 @@ test("the two copy buttons are named for where the table goes, with one hint, an
   const at = buttons.indexOf("Copy as table");
   expect(buttons.slice(at, at + 3)).toEqual(["Copy as table", "Copy for a spreadsheet", "I've sent it"]);
   expect(screen.getByText(/Copy for a spreadsheet to paste into cells/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Copy as table" }));
+  // Mark sent without a copy asks what was sent; after a copy of the table it marks the message as copied.
+  await tickCheck(user);
+  await user.click(screen.getByRole("button", { name: "Copy for a spreadsheet" }));
+  await tickCheck(user);
   await user.click(screen.getAllByRole("button", { name: "I've sent it" })[0]);
   await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
   expect(await screen.findByText("Marked as sent to Robin Sample")).toBeInTheDocument();
@@ -1014,11 +1143,19 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
   expect(within(card).getByText("1st follow-up")).toBeInTheDocument();
   // Copy puts the edited text on the clipboard and records nothing; Mark sent records the text as sent, with Undo.
   await user.type(box, " PS");
+  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "Copy" }));
   expect(await navigator.clipboard.readText()).toBe(nudgeText + " PS");
   expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
+  await tickCheck(user, card);
   await user.click(within(card).getByRole("button", { name: "I've sent it" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toEqual({ text: nudgeText + " PS", question_ids: ["Q-7"], action_ids: [] }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toEqual({
+    text: nudgeText + " PS",
+    question_ids: ["Q-7"],
+    action_ids: [],
+    held: { questions: [{ id: "Q-7", version: 0 }], actions: [], message: nudgeText, as_copied: false, copied_text: nudgeText + " PS", copy_basis: null },
+    reconciled: false,
+  }));
   expect(await screen.findByText(/Recorded your follow-up with Quinn/)).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() =>
@@ -1030,6 +1167,64 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
       signal_at: null,
     }),
   );
+});
+
+test("a nudge edited after Copy goes back to Copy and records nothing, and saying what was sent records those words as reconciled", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi(nudgeRoutes);
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
+  const card = box.closest("[data-nudge]") as HTMLElement;
+  await user.click(within(card).getByRole("button", { name: "Copy" }));
+  // Copied: the primary is Mark sent. An edit makes the box differ from the words copied, so it is Copy again.
+  expect(await within(card).findByRole("button", { name: "I've sent it" })).toBeInTheDocument();
+  await user.type(box, " PS");
+  expect(await within(card).findByRole("button", { name: "Copy" })).toBeInTheDocument();
+  expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
+  // Marking it sent anyway asks what was actually sent, prefilled with the box, and records those words as reconciled.
+  await tickCheck(user, card);
+  await user.click(within(card).getByRole("button", { name: "I've sent it" }));
+  const sent = await within(card).findByRole("textbox", { name: /What you actually sent to Quinn Sample/ });
+  expect(sent).toHaveValue(nudgeText + " PS");
+  expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
+  await user.click(within(card).getByRole("button", { name: "Mark as sent" }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toEqual({
+      text: nudgeText + " PS",
+      question_ids: ["Q-7"],
+      action_ids: [],
+      held: { questions: [{ id: "Q-7", version: 0 }], actions: [], message: nudgeText, as_copied: false, copied_text: null, copy_basis: null },
+      reconciled: true,
+    }),
+  );
+});
+
+test("a nudge whose question changed since it was allowed is withheld until the person ticks again, then it can be sent", async () => {
+  const user = userEvent.setup();
+  const reason = "This uses information from Salt Orchard. Allow it first, or take it out of the draft.";
+  let allowed = false;
+  const blocked = nudgeSection({
+    nudge: { text: "", round: 1, question_ids: ["Q-7"], action_ids: [], withheld: reason, uses_sides: [{ id: "PRJ-1", name: "Salt Orchard" }] },
+  });
+  const calls = fakeApi({
+    ...nudgeRoutes,
+    "GET followups": () => [allowed ? nudgeSection() : blocked],
+    "POST followups/PER-4/allow-sides": () => {
+      allowed = true;
+      return { changeset: "CS-2" };
+    },
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  expect(await screen.findByText(reason)).toBeInTheDocument();
+  const card = screen.getByRole("button", { name: "I've sent it" }).closest("[data-nudge]") as HTMLElement;
+  expect(within(card).getByRole("button", { name: "I've sent it" })).toBeDisabled();
+  await user.click(within(card).getByRole("button", { name: "Allow information from Salt Orchard in this message" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-4/allow-sides")).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "I've sent it" })).toBeEnabled());
 });
 
 test("a second nudge says which follow-up it is, and an item chased before shows when", async () => {
@@ -1091,7 +1286,7 @@ test("Later lists the questions held for a meeting or a day, per person, and To 
   expect(screen.queryByRole("button", { name: /Copy/ })).toBeNull();
 });
 
-test("Later says so when nothing is held, and Send now brings a question back with Undo", async () => {
+test("Later says so when nothing is held, and Bring back to send brings a question back with Undo", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET followups": () => sections, "GET people": () => [] });
   const { unmount } = renderApp(<FollowUps />);
@@ -1107,7 +1302,7 @@ test("Later says so when nothing is held, and Send now brings a question back wi
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: "Later" }));
   await user.click(await screen.findByRole("button", { name: "More actions for Is the index final?" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Send now" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Bring back to send" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/held-for")?.body).toEqual({ held_for: null }));
   expect(await screen.findByText("Brought back to what is left to send.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
@@ -1130,7 +1325,7 @@ test("Hold for later on a card holds a question for a day, with the cursor in th
   expect(choice).toHaveFocus();
   const save = screen.getByRole("button", { name: "Hold for later" });
   expect(save).toBeDisabled();
-  await user.type(screen.getByLabelText("Send it on"), "2099-01-05");
+  await user.type(screen.getByLabelText("On this day"), "2099-01-05");
   expect(save).toBeEnabled();
   await user.click(save);
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/held-for")?.body).toEqual({ held_for: { on: "2099-01-05" } }));
@@ -1153,7 +1348,7 @@ test("Hold for later has one choice for next Monday: a day hold for the coming M
   await user.click(await screen.findByRole("menuitem", { name: "Hold for later…" }));
   const choice = screen.getByRole("combobox", { name: "Hold it for" });
   await user.selectOptions(choice, within(await snapshotOf(choice)).getByRole("option", { name: /^Until next Monday, / }));
-  expect(screen.queryByLabelText("Send it on")).toBeNull();
+  expect(screen.queryByLabelText("On this day")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Hold for later" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/held-for")?.body).toEqual({ held_for: { on: nextMonday(new Date()) } }));
   const [y, m, d] = nextMonday(new Date()).split("-").map(Number);
@@ -1184,7 +1379,7 @@ test("Hold for later offers the meetings the calendar keeps entries for, a serie
   expect(within(await snapshotOf(choice)).getByRole("option", { name: /^One-off review, / })).toBeTruthy();
   expect(within(await snapshotOf(choice)).queryByRole("option", { name: /No entry|Called off/ })).toBeNull();
   await user.selectOptions(choice, "series:SER-1");
-  expect(screen.queryByLabelText("Send it on")).toBeNull();
+  expect(screen.queryByLabelText("On this day")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Hold for later" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/held-for")?.body).toEqual({ held_for: { series: "SER-1" } }));
 });
@@ -1221,7 +1416,7 @@ test("a message with several questions can be held whole: one choice, with the c
   expect(screen.getByRole("combobox", { name: "Hold it for" })).toHaveFocus();
   const save = screen.getByRole("button", { name: "Hold for later" });
   expect(save).toBeDisabled();
-  await user.type(screen.getByLabelText("Send it on"), "2099-01-05");
+  await user.type(screen.getByLabelText("On this day"), "2099-01-05");
   await user.click(save);
   await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-2/held-for")?.body).toEqual({ held_for: { on: "2099-01-05" } }));
   expect(calls.some((c) => c.route.startsWith("POST questions/"))).toBe(false);
@@ -1542,7 +1737,7 @@ test("a person chosen while what waits to go out is still loading stays chosen w
   await userEvent.click(within(robin).getByRole("button", { name: /^Robin Sample/ }));
   expect(await screen.findByRole("complementary", { name: "Robin Sample" })).toBeInTheDocument();
   await act(async () => release({ acts: [] }));
-  await waitFor(() => expect(screen.queryByRole("complementary", { name: "Your own to-dos" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("complementary", { name: OWN })).toBeNull());
   expect(screen.getByRole("complementary", { name: "Robin Sample" })).toBeInTheDocument();
 });
 
@@ -1711,4 +1906,313 @@ test("a to-do's Nudge opens the person's group with the drafted message, ready t
   const box = await screen.findByRole("textbox", { name: /Message to Quinn Sample/ });
   expect(box).toHaveValue(nudgeText);
   expect(calls.some((c) => c.route === "POST followups/PER-4/followed-up")).toBe(false);
+});
+
+test("a question that came back open because the answer points at something not read says so on its card, as Today shows it, and Paste it opens Hand in (S-0936)", async () => {
+  const heard: PasteIt[] = [];
+  const stop = onPasteIt((request) => heard.push(request));
+  const gone = `${WEB}example.com/pages/never-saved`;
+  const question = (id: string, title: string, pointed: S["PointedView"] | null) => ({ id, title, text: "", links: [], kind: "question", status: "open", sent: null, waiting_days: null, chase_due: false, chases: 0, about: null, options: [], from_outside: false, pointed });
+  fakeApi({ "GET people": () => [] });
+  renderApp(
+    <ol>
+      <DecisionRow question={question("Q-5", "Which proof day?", { read: [], unread: [{ words: gone, reason: "unreadable", limit: null, choices: [] }], side: null, project: "PRJ-1" }) as S["FollowupQuestion"]} reveal={0} inLine />
+      <DecisionRow question={question("Q-6", "Book the room?", null) as S["FollowupQuestion"]} reveal={0} inLine />
+    </ol>,
+  );
+  const rows = await screen.findAllByRole("listitem");
+  const [kept, plain] = rows.filter((r) => r.hasAttribute("data-item"));
+  expect(within(kept).getByText("Your answer points at something that couldn't be read here, so this question stays open.")).toBeInTheDocument();
+  expect(within(kept).getByText(`“${gone}”`)).toBeInTheDocument();
+  expect(within(kept).getByText("couldn't be read here")).toBeInTheDocument();
+  await userEvent.setup().click(within(kept).getByRole("button", { name: `Paste it: ${gone}` }));
+  expect(heard).toEqual([{ project: "PRJ-1", words: gone }]);
+  expect(within(plain).queryByText(/couldn't be read here/)).toBeNull();
+  stop();
+});
+
+test("opened from Today, a decision whose row had to shorten its title says the whole original title, and a short one says it only once", async () => {
+  const wall = `Confirm ${"the venue, the catering, the seating and the late arrivals for the autumn launch ".repeat(6).trim()}?`;
+  const question = (id: string, title: string) => ({ id, title, text: "", links: [], kind: "decision", status: "open", sent: null, waiting_days: null, chase_due: false, chases: 0, about: null, options: [], from_outside: false });
+  fakeApi({ "GET people": () => [] });
+  const { unmount } = renderApp(
+    <ol>
+      <DecisionRow question={question("Q-7", wall) as S["FollowupQuestion"]} reveal={0} inLine />
+    </ol>,
+  );
+  expect(await screen.findByText(wall)).toHaveAttribute("data-full-title");
+  unmount();
+  renderApp(
+    <ol>
+      <DecisionRow question={question("Q-6", "Book the room?") as S["FollowupQuestion"]} reveal={0} inLine />
+    </ol>,
+  );
+  await screen.findByRole("listitem");
+  expect(document.querySelector("[data-full-title]")).toBeNull();
+});
+
+// ---- B6a: waiting rows by person and side, the exact-send check, nudge wording -----------------------------------------
+
+describe("a waiting row names person and side, and keeps the waiting age and the last verified contact apart", () => {
+  const goWaiting = async (user: ReturnType<typeof userEvent.setup>, q: Partial<S["FollowupQuestion"]>, extra: Partial<S["FollowupSection"]> = {}) => {
+    fakeApi({ "GET followups": () => [nudgeSection({ nudge: undefined, questions: [waitingQuestion(q)], ...extra })], "GET people": () => [] });
+    renderApp(<FollowUps />);
+    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    return (await screen.findByText("Do we have written permission for the epigraph?")).closest("li") as HTMLElement;
+  };
+
+  test("the first send and the last verified contact are two lines, the person is named with their side, and the next step is said", async () => {
+    const row = await goWaiting(userEvent.setup(), {
+      person_name: "Quinn Sample",
+      person_where: "Example Works",
+      waiting_since: "2026-10-01",
+      waiting_since_days: 15,
+      last_contact: "2026-10-12",
+      last_contact_days: 4,
+      next_step: "Follow up now",
+    });
+    expect(within(row).getByText("Quinn Sample · Example Works")).toBeInTheDocument();
+    expect(within(row).getByText(/^Waiting since .* \(15 days\)$/)).toBeInTheDocument();
+    expect(within(row).getByText(/^Last verified contact: .* \(4 days ago\)$/)).toBeInTheDocument();
+    expect(within(row).getByText("Next: Follow up now")).toBeInTheDocument();
+  });
+
+  test("a row with no recorded contact says so and writes no date it does not have", async () => {
+    const row = await goWaiting(userEvent.setup(), { waiting_since: null, waiting_since_days: null, last_contact: null, last_contact_days: null });
+    expect(within(row).getByText("No verified contact date")).toBeInTheDocument();
+    expect(within(row).queryByText(/Waiting since/)).toBeNull();
+    expect(within(row).queryByText(/Last verified contact/)).toBeNull();
+  });
+
+  test("the row links to the message sent, what it holds up, and the record page", async () => {
+    const row = await goWaiting(userEvent.setup(), {
+      sent_message: { kind: "source", source: "SRC-1" },
+      holds_up: [{ id: "ACT-9", text: "Print the proofs" }],
+    });
+    expect(within(row).getByText("The message you sent")).toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "Holds up your own to-do: Print the proofs" })).toHaveAttribute("href", expect.stringMatching(/#records\/action\/ACT-9$/));
+    expect(within(row).getByRole("link", { name: "Open the record" })).toHaveAttribute("href", expect.stringMatching(/#records\/question\/Q-7$/));
+  });
+});
+
+describe("the exact-send check on a Follow-ups message", () => {
+  const person: Partial<S["FollowupSection"]> = { reach: ["robin@example.com"], side: "SIDE-B", side_name: "Example Works", attachments: [] };
+  const show = () => {
+    const calls = fakeApi({ ...markSentRoutes, "GET followups": () => [sections[0], { ...sections[1], ...person }, sections[2]] });
+    renderApp(<FollowUps />);
+    return calls;
+  };
+
+  test("it names the recipient, the address and the side, says there are no attachments, and Copy and Mark sent wait for the tick", async () => {
+    const user = userEvent.setup();
+    const calls = show();
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    const pane = await findPane();
+    expect(within(pane).getByText("robin@example.com", { exact: false })).toBeInTheDocument();
+    expect(within(pane).getByText("For the side: Example Works")).toBeInTheDocument();
+    expect(within(pane).getByText("Attachments: none")).toBeInTheDocument();
+    // Copy waits for the check (S-0956); once it has copied, Mark sent holds for the check too.
+    expect(underBox()).toBeDisabled();
+    await copyChecked(user);
+    const sent = within(pane).getAllByRole("button", { name: "I've sent it" })[0];
+    expect(sent).toBeEnabled();
+    await user.click(screen.getByRole("checkbox", { name: "I checked every recipient and address" }));
+    expect(sent).toBeDisabled();
+    await tickCheck(user);
+    expect(sent).toBeEnabled();
+    await user.click(sent);
+    await waitFor(() => expect(calls.some((c) => c.route === "POST followups/PER-2/mark-sent")).toBe(true));
+    // The request is for the side the person saw.
+    expect(calls.find((c) => c.route === "POST followups/PER-2/mark-sent")!.body).toMatchObject({ scope: { side: "SIDE-B" } });
+  });
+
+  test("an edit to the words after the tick takes the tick back", async () => {
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    await copyChecked(user);
+    await tickCheck(user);
+    const box = await screen.findByRole("checkbox", { name: "I checked every recipient and address" });
+    expect(box).toBeChecked();
+    await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
+    expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
+  });
+
+  // S-0956: Copy waits for the same recipient-and-address check as Waiting to go out, with the same reason.
+  const REASON = "Tick that you checked every recipient and address first.";
+  test("Copy is blocked before the tick, on the button and in the menu, and copies nothing", async () => {
+    const user = userEvent.setup();
+    const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const calls = show();
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    await findPane();
+    expect(underBox()).toBeDisabled();
+    expect(underBox()).toHaveAccessibleDescription(REASON);
+    await user.click(screen.getByRole("button", { name: "More actions for Robin Sample" }));
+    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).toHaveAttribute("aria-disabled", "true");
+    expect(plain).not.toHaveBeenCalled();
+    expect(posts(calls)).toHaveLength(0);
+  });
+
+  test("after the tick Copy copies, and a change to the words takes the tick back and Copy is blocked again", async () => {
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    await tickCheck(user);
+    expect(underBox()).toBeEnabled();
+    await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
+    expect(underBox()).toBeDisabled();
+    await tickCheck(user);
+    await user.click(underBox());
+    expect(await navigator.clipboard.readText()).toBe(sections[1].message + " PS");
+  });
+
+  // With the panel left open, Copy holds the tick against the message as the server has it now before it writes to the clipboard.
+  const CHECK = "I checked every recipient and address";
+  const openRobin = async (user: ReturnType<typeof userEvent.setup>, extra: Record<string, (b: unknown) => unknown> = {}) => {
+    let section: S["FollowupSection"] = { ...sections[1], ...person };
+    let failing = false;
+    const calls = fakeApi({
+      ...markSentRoutes,
+      "GET followups": () => (failing ? new Refuse(503, "unavailable") : [sections[0], section, sections[2]]),
+      ...extra,
+    });
+    renderApp(<FollowUps />);
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    await findPane();
+    return {
+      calls,
+      change: (patch: Partial<S["FollowupSection"]>) => (section = { ...section, ...patch }),
+      fail: () => (failing = true),
+      reads: () => calls.filter((c) => c.route === "GET followups").length,
+    };
+  };
+
+  test("with the panel left open, an address changed elsewhere copies nothing: the panel shows the new address unticked and nothing is recorded", async () => {
+    const user = userEvent.setup();
+    const robin = await openRobin(user);
+    await tickCheck(user);
+    // The address changes on the server; the screen is not read again, reloaded or reopened.
+    robin.change({ reach: ["robin.new@example.com"] });
+    await user.click(underBox());
+    expect(await screen.findByText(/Nothing was copied: the message to Robin Sample, its recipient or its address changed/)).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe("");
+    const pane = await findPane();
+    expect(within(pane).getByText("robin.new@example.com", { exact: false })).toBeInTheDocument();
+    const check = within(pane).getByRole("checkbox", { name: CHECK });
+    expect(check).not.toBeChecked();
+    await waitFor(() => expect(check).toHaveFocus());
+    expect(posts(robin.calls)).toHaveLength(0);
+    // A fresh check on the new address, then Copy: the words are copied and the ask stays open.
+    await user.click(check);
+    await user.click(underBox());
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(sections[1].message));
+    expect(posts(robin.calls)).toHaveLength(0);
+  });
+
+  test("with the panel left open, a fresh read that fails copies nothing and records nothing", async () => {
+    const user = userEvent.setup();
+    const robin = await openRobin(user);
+    await tickCheck(user);
+    robin.fail();
+    await user.click(underBox());
+    expect(await screen.findByText("Nothing was copied: the recipient and address couldn't be checked just now. Try Copy again.")).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe("");
+    expect(posts(robin.calls)).toHaveLength(0);
+    // The screen keeps what it showed: the message and its review are still there to try again.
+    expect(within(await findPane()).getByRole("textbox", { name: /Message to Robin Sample/ })).toHaveValue(sections[1].message);
+  });
+
+  test("when the review still matches, Copy reads it again and copies the words on screen, the person's own edit included", async () => {
+    const user = userEvent.setup();
+    const robin = await openRobin(user);
+    await user.type(screen.getByRole("textbox", { name: /Message to Robin Sample/ }), " PS");
+    await tickCheck(user);
+    const before = robin.reads();
+    await user.click(underBox());
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${sections[1].message} PS`));
+    expect(robin.reads()).toBeGreaterThan(before);
+    expect(posts(robin.calls)).toHaveLength(0);
+  });
+
+  test("editing the words and restoring them leaves the recipient check cleared, and Copy waits for a fresh tick", async () => {
+    const user = userEvent.setup();
+    await openRobin(user);
+    await tickCheck(user);
+    const box = screen.getByRole("textbox", { name: /Message to Robin Sample/ });
+    await user.type(box, " PS");
+    await user.type(box, "{Backspace}{Backspace}{Backspace}");
+    expect(box).toHaveValue(sections[1].message);
+    expect(screen.getByRole("checkbox", { name: CHECK })).not.toBeChecked();
+    expect(underBox()).toBeDisabled();
+    expect(await navigator.clipboard.readText()).toBe("");
+  });
+
+  test("a different address or side is a different draft: the tick is gone and Copy is blocked", async () => {
+    const user = userEvent.setup();
+    let section = { ...sections[1], ...person };
+    fakeApi({ ...markSentRoutes, "GET followups": () => [sections[0], section, sections[2]] });
+    const view = renderApp(<FollowUps />);
+    await user.click(await screen.findByRole("button", { name: /^Robin Sample/ }));
+    await tickCheck(user);
+    expect(underBox()).toBeEnabled();
+    section = { ...section, reach: ["other@example.com"] };
+    await act(() => view.client.invalidateQueries());
+    await waitFor(() => expect(underBox()).toBeDisabled());
+    expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
+    await tickCheck(user);
+    expect(underBox()).toBeEnabled();
+    section = { ...section, side: "SIDE-A", side_name: "Another Side" };
+    await act(() => view.client.invalidateQueries());
+    await waitFor(() => expect(underBox()).toBeDisabled());
+  });
+
+  test("a nudge's Copy waits for the tick too, and a change to its words takes the tick back", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi({ ...nudgeRoutes, "GET followups": () => [nudgeSection({ reach: ["quinn@example.com"], attachments: [] })] });
+    const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    renderApp(<FollowUps />);
+    await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+    await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+    const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
+    const copy = () => within(card).getByRole("button", { name: "Copy" });
+    expect(copy()).toBeDisabled();
+    expect(copy()).toHaveAccessibleDescription(REASON);
+    await user.click(within(card).getByRole("button", { name: "More actions for Quinn Sample" }));
+    expect(await screen.findByRole("menuitem", { name: /Copy as plain text/ })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    expect(plain).not.toHaveBeenCalled();
+    await tickCheck(user, card);
+    expect(copy()).toBeEnabled();
+    await user.type(within(card).getByRole("textbox", { name: /Message to Quinn Sample/ }), " PS");
+    expect(copy()).toBeDisabled();
+    await tickCheck(user, card);
+    await user.click(copy());
+    await waitFor(() => expect(plain).toHaveBeenCalledWith(nudgeText + " PS"));
+    expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
+  });
+});
+
+test("a nudge asks for the check too: Mark sent waits for it, and the request carries the side", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    ...nudgeRoutes,
+    "GET followups": () => [nudgeSection({ side: "SIDE-B", side_name: "Example Works", reach: ["quinn@example.com"], attachments: [] })],
+    "POST followups/PER-4/followed-up": () => ({ questions: 1, actions: 0, question_ids: ["Q-7"], action_ids: [], on: "2026-10-16", previous_told: {}, signal_at: null }),
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: "Waiting on them" }));
+  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
+  expect(within(card).getByText("Attachments: none")).toBeInTheDocument();
+  // Copy waits for the check (S-0956), and so does Mark sent.
+  expect(within(card).getByRole("button", { name: "Copy" })).toBeDisabled();
+  await tickCheck(user, card);
+  await user.click(within(card).getByRole("button", { name: "Copy" }));
+  expect(within(card).getByRole("button", { name: "I've sent it" })).toBeEnabled();
+  await user.click(within(card).getByRole("checkbox", { name: "I checked every recipient and address" }));
+  expect(within(card).getByRole("button", { name: "I've sent it" })).toBeDisabled();
+  await tickCheck(user, card);
+  await user.click(within(card).getByRole("button", { name: "I've sent it" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST followups/PER-4/followed-up")?.body).toMatchObject({ scope: { side: "SIDE-B" } }));
 });

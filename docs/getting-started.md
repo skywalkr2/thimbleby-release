@@ -1,8 +1,9 @@
 # Getting started
 
 This page takes you from a computer with nothing on it to your first result: the assistant has read your mail and
-turned it into actions and questions you can look over. It takes about 10 to 20 minutes of your time. The assistant spends nothing
-on your own material until you press **Start** on Today's Start line at the very end, and you see the estimate first. The one thing before that
+turned it into actions and questions you can look over. It takes about 10 to 20 minutes of your time. Connecting a source starts reading
+its first window (7 days of mail by default, never more than 14 days or 500 messages) within the spending limits, even
+when the price of that work isn't known; the assistant's first run of work still waits for **Start** on Today's Start line at the very end, and you see the estimate first. The one thing before that
 which costs anything is the check of your AI account, which you start yourself and which shows its cost beforehand (in the walkthrough's AI account step).
 
 You do three things in order: install the app, open it (which starts your own workspace), and follow the setup
@@ -79,7 +80,7 @@ Nothing is spent so far, and nothing has left your computer.
 
 The first time you open a new workspace, the walkthrough opens by itself on **Welcome**: *About 10–20 minutes. You can stop
 and come back.* It says what you will need (an AI account, your mail and calendar if you want them read, a place for
-backups) and that nothing is read or spent until you say so. Press **Start**. The steps are Welcome, You, What it's for,
+backups) and that you choose what is connected. Press **Start**. The steps are Welcome, You, What it's for,
 Your AI account, Mail and calendar, Backups, People and Done, one screen at a time, in the order you need
 them. Every step says why it matters and can be skipped and done later. **Finish later** closes it; it then stays closed until
 you open it again from the **Setup** line on Today, from **Help**, or from **Settings**. It remembers where you were, also
@@ -141,14 +142,18 @@ The screen lists the services you can connect, each with what it reads, who made
 
 After you sign in, the screen lists the accounts being read (your inbox and your main calendar) and asks who each is for:
 you, or a job or business you named. Newsletters, sales and mailing lists are set aside by default; **Change** turns
-that off. **What it holds waits for your Start on Today**, so you see a result without a surprise on the bill.
+that off. **Connecting an account starts reading its first window**: your last 7 days of mail by default, never more than 14 days or
+500 messages, within the spending limits, even when the price of the work isn't known (the app then says the price isn't
+known; it never counts it as free). **Reading further back is its own choice** with its cost shown, and **From now on**
+reads nothing older than the moment the account is first read. The app's daily and monthly limits are its own limits on
+what it starts, from its estimates; they are not limits on what a service bills.
 **Connect another account** adds a second one. You can choose other folders or calendars later from Settings, under
 Connections.
 
 If your mail service is not in the list, press **Add mail, calendar or folder**. That adds a mail folder from any mail
 server (with an app password) or a calendar's private address.
 
-*Cost: nothing here.* Reading costs nothing; the AI only works on what was read after your Start.
+*Cost:* reading the first window is AI work and has a cost, shown as an estimate; the connection itself costs nothing.
 *If it fails:*
 - If the install is refused, the row shows the app's own words (a release that does not match its checksum, or one that
   cannot be reached). Try again, or press **How to get it** for the add-on's instructions.
@@ -191,9 +196,9 @@ what it did. You can keep any change, change it, send it back with a note, or un
 until you approve the exact words, and the app never sends anything by itself.
 
 **What it costs:** the estimate on that line, shown before you press Start. A model whose price the app doesn't know is never
-counted as free: its runs wait for your go every time, unless you say its account costs nothing more per run. After the first Start, the amount you set under
+counted as free: the app says the price isn't known. A source's first window starts when you connect it, within the limits; any other run with no known price waits for your go every time, unless you say its account costs nothing more per run. After the first Start, the amount you set under
 *What it may spend* applies: a run estimated above it asks you first, and a run below it starts on its own. The daily limit
-stops new runs for the day.
+stops the app starting new runs for the day; it is the app's own limit, from its estimates, not a limit on what a service bills.
 
 You can also press **Hand something in** (or the `n` key) at any time to paste an email, minutes or a note.
 
@@ -213,5 +218,3 @@ You can also press **Hand something in** (or the `n` key) at any time to paste a
 - **You want to start over:** from the command line, make a new workspace with `thimbleby init` in another folder. The old one is untouched.
 - **The page says you're not signed in (a browser on a command-line install):** with the app running, `thimbleby open` opens it again, signed in.
 - **You want everything gone:** on the command line, `thimbleby erase` lists exactly what a workspace holds (its records, history and backups) and deletes it after you confirm.
-- **You want to try an add-on on made-up data first:** on the command line, `thimbleby demo` makes a sandbox of made-up people and projects. It is
-  a place to try things, not a place to start your real work.

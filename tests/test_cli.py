@@ -82,6 +82,9 @@ def test_evaluate_with_a_missing_key_fails_and_says_so(tmp_path, capsys):
     ai = yaml.safe_load((DEMO_B / "config" / "ai.yaml").read_text())
     real, model, _ = add_example_account(ai)
     ai["providers"][real]["auth"] = "env:COCKPIT_TEST_KEY_THAT_IS_NOT_SET"
+    # The case's input is on no side in a workspace with several sides, so it is restricted; the account may see it,
+    # and the missing key is what stops the run.
+    ai["providers"][real]["allowed_data"] = ["open", "internal", "restricted"]
     path = tmp_path / "ai.yaml"
     path.write_text(yaml.safe_dump(ai))
     args = ["evaluate", "--from", str(DEMO_B), "--account", f"{real}/{model}", "--ai-config", str(path), "--runs", "1"]
@@ -308,6 +311,27 @@ def test_a_workspace_in_a_temporary_folder_is_never_the_one_cockpit_reopens(tmp_
     # One remembered before this rule (a test run's) is passed over as well.
     (tmp_path / "home" / cli.LAST_FILE).parent.mkdir(parents=True)
     (tmp_path / "home" / cli.LAST_FILE).write_text(str(throwaway) + "\n")
+    assert main([]) == 0
+    assert served == [tmp_path / "home" / DEFAULT_FOLDER]
+
+
+def test_a_demo_workspace_is_never_the_one_thimbleby_on_its_own_reopens(tmp_path, monkeypatch):
+    """`thimbleby` on its own opens the person's own workspace, never the sandbox of made-up data, even right after the
+    demo was started (the owner typed `thimbleby` and got the demo)."""
+    from engine.workspace import Workspace, init_workspace
+
+    served = _start_without_serving(monkeypatch, tmp_path)
+    import engine.cli as cli
+
+    sandbox = init_workspace(tmp_path / "sandbox", git=False).root
+    settings = sandbox / "config" / "workspace.yaml"
+    settings.write_text(settings.read_text(encoding="utf-8") + "demo: true\n", encoding="utf-8")
+    assert Workspace(sandbox).config().workspace.demo
+    cli.remember_workspace(sandbox)
+    assert not (tmp_path / "home" / cli.LAST_FILE).exists()
+    # One remembered before this rule is passed over as well.
+    (tmp_path / "home" / cli.LAST_FILE).parent.mkdir(parents=True)
+    (tmp_path / "home" / cli.LAST_FILE).write_text(str(sandbox) + "\n")
     assert main([]) == 0
     assert served == [tmp_path / "home" / DEFAULT_FOLDER]
 

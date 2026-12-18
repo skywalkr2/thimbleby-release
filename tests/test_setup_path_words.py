@@ -90,7 +90,7 @@ def settings_on_the_path(tmp_path: Path, demo: Path):
         store.close()
 
 
-@pytest.mark.parametrize("demo", [DEMO_A, DEMO_B], ids=["demo-a", "demo-b"])
+@pytest.mark.parametrize("demo", [DEMO_A, DEMO_B], ids=["made-up-a", "made-up-b"])
 def test_no_setting_label_or_description_off_the_advanced_path_names_a_technical_thing(tmp_path, demo):
     leaks = [
         f"{where}: {text!r} {problems}"
@@ -142,7 +142,7 @@ def test_the_source_kinds_a_person_picks_are_worded_without_technical_names():
 # ---- add-on manifests -----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("demo", [DEMO_A, DEMO_B], ids=["demo-a", "demo-b"])
+@pytest.mark.parametrize("demo", [DEMO_A, DEMO_B], ids=["made-up-a", "made-up-b"])
 def test_an_add_ons_own_words_on_the_setup_path_are_plain(tmp_path, demo):
     ws, cfg, store = a_workspace(tmp_path, demo)
     try:

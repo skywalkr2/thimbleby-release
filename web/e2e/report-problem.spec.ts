@@ -41,7 +41,7 @@ test.describe("Report a problem", () => {
     // The cursor is in the first field.
     const words = dialog.getByLabel("What happened?");
     await expect(words).toBeFocused();
-    await expect(dialog.getByRole("button", { name: "Send" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Send to the makers" })).toBeDisabled();
     await words.fill("Today stayed empty after I connected my mail");
 
     const preview = dialog.locator("textarea[readonly]").first();
@@ -58,7 +58,7 @@ test.describe("Report a problem", () => {
     // Everything is on screen and nothing has left.
     expect((await reports(page)).received).toHaveLength(before);
 
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     await expect(dialog).toHaveCount(0);
     const { received } = await reports(page);
@@ -82,7 +82,7 @@ test.describe("Report a problem", () => {
     await expect(dialog.getByLabel("Technical details", { exact: true })).toBeVisible();
     await dialog.getByRole("checkbox", { name: "Include technical details" }).uncheck();
     await expect(dialog.getByLabel("Technical details", { exact: true })).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     const got = (await reports(page)).received[before];
     expect(got.words).toBe("Mail stopped arriving");
@@ -101,7 +101,7 @@ test.describe("Report a problem", () => {
     await dialog.getByLabel("What happened?").fill("The request stopped");
     await expect(dialog.getByRole("checkbox", { name: choice })).not.toBeChecked();
     await expect(dialog.getByLabel("The assistant's last answer", { exact: true })).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     let got = (await reports(page)).received[before];
     expect(JSON.stringify(got)).not.toContain(seeded.stopped_answer);
@@ -117,7 +117,7 @@ test.describe("Report a problem", () => {
     await checkAccessibility(page);
     expect((await reports(page)).received).toHaveLength(before);
     const text = await shown.inputValue();
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     got = (await reports(page)).received[before];
     expect(got.details).toContain(text);
@@ -130,7 +130,7 @@ test.describe("Report a problem", () => {
     await answerWith(page, 503);
     const dialog = await openReport(page);
     await dialog.getByLabel("What happened?").fill("The schedule would not load");
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(dialog.getByRole("alert")).toContainText("isn't answering right now. Nothing was sent.");
     await expect(dialog.getByLabel("What happened?")).toHaveValue("The schedule would not load");
     await expect(dialog.getByRole("button", { name: "Copy the report" })).toBeVisible();
@@ -186,7 +186,7 @@ test.describe("Report a problem", () => {
     const shown = await preview.inputValue();
     expect((await reports(page)).received).toHaveLength(before);
 
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await dialog.getByRole("button", { name: "Send to the makers" }).click();
     await expect(page.getByText("Sent. Thank you: the makers have your report.")).toBeVisible();
     const { received } = await reports(page);
     expect(received).toHaveLength(before + 1);

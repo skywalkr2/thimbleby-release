@@ -13,7 +13,7 @@ import { skippedWords } from "../lib/skipped";
 import { onceEach, stopWords } from "../lib/olderRead";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { costWords, headWords } from "./LookBack";
+import { atMost, costWords, headWords } from "./LookBack";
 import { Select } from "../ui/Select";
 import styles from "./FullReadChoice.module.css";
 
@@ -21,6 +21,12 @@ type Source = S["WatchSourceView"];
 type Option = S["FullReadOptionView"];
 
 const NOT_NOW = 0;
+/** The pick that reads nothing older than the source's first read (no number of days). */
+const FROM_NOW = -1;
+
+/** One reach summed over the sources that offer it. `partial` is true when some source's count is unknown or still being
+ * asked, so the count is only what the others hold. */
+type Reach = Omit<Option, "reaches"> & { partial: boolean };
 
 /** A reach in the person's words: whole weeks under four, whole months where they divide, else days. */
 export function reachWords(days: number, tn: (key: string, n: number) => string): string {
@@ -29,24 +35,42 @@ export function reachWords(days: number, tn: (key: string, n: number) => string)
   return tn("walkthrough.mail.full_read.days", days);
 }
 
-/** What one reach would take in and cost, summed over the sources the account has open. */
-function summed(views: S["FullReadView"][]): Option[] {
-  const first = views[0]?.options ?? [];
-  return first.map((o, i) => {
-    const same = views.map((v) => v.options[i]).filter((x): x is Option => x !== undefined);
+/** What each reach would take in and cost, summed over the sources the account has open. Reaches are matched by their days (the
+ * union over every source), never by their place in a list. The count is the sum of the counts that are known; a source whose
+ * count is unknown, or not asked yet (`counting`), makes the total partial. */
+export function summed(views: S["FullReadView"][], counting = false): Reach[] {
+  const days = [...new Set(views.flatMap((v) => v.options.map((o) => o.days)))].sort((a, b) => a - b);
+  return days.map((d) => {
+    const same = views.flatMap((v) => v.options.filter((o) => o.days === d));
     const priced = same.filter((x) => x.estimate_usd != null);
     return {
-      days: o.days,
+      days: d,
       count: same.reduce((n, x) => n + x.count, 0),
       estimate_usd: priced.length > 0 ? priced.reduce((n, x) => n + (x.estimate_usd ?? 0), 0) : null,
       estimate_max_usd: priced.length > 0 ? priced.reduce((n, x) => n + (x.estimate_max_usd ?? x.estimate_usd ?? 0), 0) : null,
-      unpriced: same.reduce((n, x) => n + x.unpriced, 0),
-      reaches: same.every((x) => x.reaches),
+      // A source with a count but no price, or a priced one with some work unpriced, leaves part of the work with no known price.
+      unpriced: same.reduce((n, x) => n + x.unpriced, 0) + same.filter((x) => x.count > 0 && x.estimate_usd == null).length,
       capped: same.some((x) => x.capped),
       estimate: same.some((x) => x.estimate),
       unknown: same.some((x) => x.unknown),
+      partial: counting || same.some((x) => x.unknown),
     };
   });
+}
+
+type T = (key: string, vars?: Record<string, string | number>) => string;
+
+/** What a reach would cost, in words. A price that isn't known is said so (never free, zero or covered); a total with an unknown
+ * part is the known part plus that some work has no known price; the daily limit is the app's own limit on what it starts. */
+export function reachCost(o: Reach, estimate: (usd: number | null | undefined) => string | null, t: T, money: (usd: number) => string, dayStop: number): string {
+  const amount = estimate(o.estimate_usd);
+  if (amount === null) return t("walkthrough.mail.full_read.cost.unknown");
+  if (o.unpriced > 0) return t("walkthrough.mail.full_read.cost.partly", { cost: amount });
+  const most = atMost(o, money);
+  if (most !== null && dayStop > 0 && o.estimate_max_usd != null && o.estimate_max_usd > dayStop) {
+    return t("walkthrough.mail.full_read.cost.max_day", { cost: amount, most, stop: money(dayStop) });
+  }
+  return costWords({ ...o, capped: o.capped || o.partial }, estimate, t, money);
 }
 
 export function FullReadChoice(props: { sources: Source[]; account: string }) {
@@ -63,7 +87,7 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
   // or finished changes the key), never again on window focus or on a change to something else.
   const views = useQueries({
     queries: open.map((s) => ({
-      queryKey: ["full-read", s.id, s.looked_back_to ?? null, s.older_read?.at ?? null],
+      queryKey: ["full-read", s.id, s.looked_back_to ?? null, s.older_read?.at ?? null, s.full_read_choices ?? []],
       queryFn: () => api.fullRead(s.id),
       staleTime: Infinity,
       refetchOnWindowFocus: false,
@@ -79,7 +103,8 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
   const ready = answered.length > 0;
   const counting = answered.length < views.length;
   const dayStop = ready ? Math.max(...answered.map((d) => d.day_stop_usd ?? 0)) : 0;
-  const options = ready ? summed(answered) : [];
+  const options = ready ? summed(answered, counting) : [];
+  const fromNow = answered.some((d) => d.can_start_from_now);
   // What the read did for one source, in words: what is being taken in, then what it skipped (nothing is said of skipping when
   // none was), then, when the service gave far fewer than it said it held, how many it gave of how many.
   const readWords = (r: S["LookBackView"], source: string): string => {
@@ -97,9 +122,13 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
     setBusy(true);
     const said: string[] = [];
     // A source that fails does not stop the others: each is answered, the failure is shown by its own toast, and what the others did is said.
-    for (const s of open) {
-      const done = await act(() => api.answerFullRead(s.id, picked), undefined, undefined, { once: `full-read:${s.id}` });
-      if (done !== undefined && picked !== NOT_NOW) said.push(readWords(done, s.label));
+    for (const [i, s] of open.entries()) {
+      // From now on is for a source not read yet; one already read has nothing older to skip, so it is answered Not now.
+      const now = picked === FROM_NOW;
+      const startNow = now && views[i]?.data?.can_start_from_now === true;
+      const days = now ? NOT_NOW : picked;
+      const done = await act(() => api.answerFullRead(s.id, days, startNow), undefined, undefined, { once: `full-read:${s.id}` });
+      if (done !== undefined && days !== NOT_NOW) said.push(readWords(done, s.label));
     }
     // Sources that did the same say the same words: each line is said once.
     if (said.length > 0) push({ message: onceEach(said).join(" ") });
@@ -121,18 +150,26 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
           <Select className={styles.pick} aria-label={t("walkthrough.mail.full_read.name", { account: props.account })} value={picked === null ? "" : String(picked)} disabled={busy} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))}>
             <option value="">{t("walkthrough.mail.full_read.choose")}</option>
             {options.map((o) => {
-              const cost = o.count === 0 ? "" : costWords(o, estimate, t, money, dayStop);
-              const found = o.unknown && o.count === 0 ? t("walkthrough.mail.full_read.found_unknown") : o.count === 0 ? t("walkthrough.mail.full_read.covered") : tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", o.count, { cost });
+              const cost = o.count === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
+              const found =
+                o.count === 0
+                  ? o.partial
+                    ? t("walkthrough.mail.full_read.found_unknown")
+                    : t("walkthrough.mail.full_read.covered")
+                  : o.partial
+                    ? tn("walkthrough.mail.full_read.found_some", o.count, { cost })
+                    : tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", o.count, { cost });
               return (
                 <option key={o.days} value={String(o.days)}>
                   {reachWords(o.days, tn)}: {found}
                 </option>
               );
             })}
+            {fromNow && <option value={String(FROM_NOW)}>{t("walkthrough.mail.full_read.from_now")}</option>}
             <option value={String(NOT_NOW)}>{t("walkthrough.mail.full_read.not_now")}</option>
           </Select>
           <Button variant="primary" size="sm" disabled={picked === null} loading={busy} onClick={() => void confirm()}>
-            {t(picked === NOT_NOW ? "walkthrough.mail.full_read.skip" : "walkthrough.mail.full_read.go")}
+            {t(picked === NOT_NOW ? "walkthrough.mail.full_read.skip" : picked === FROM_NOW ? "walkthrough.mail.full_read.from_now_go" : "walkthrough.mail.full_read.go")}
           </Button>
           {counting && (
             <span className="hint" role="status">

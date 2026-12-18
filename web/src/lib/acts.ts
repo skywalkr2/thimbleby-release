@@ -127,6 +127,12 @@ const vars = (a: Act, t: T) => ({
   event: (a.about ?? []).find((x) => x.kind === "event")?.title ?? "",
 });
 
+/** The part of the sheet's approve and confirm words that says what a yes on this act does: an answer to an invitation is
+ * told to its organizer, so it is its own, and the rest follow the act's kind. */
+export function actWordsKind(a: Act): "message" | "mailbox" | "calendar" | "file" | "answer" {
+  return a.kind === "calendar" && a.action === "answer" ? "answer" : a.kind;
+}
+
 const REPLIES = ["reply", "reply_all", "forward"];
 const MAIL_CHANGES = ["archive", "move", "label", "mark_read"];
 
@@ -163,7 +169,7 @@ export function messageLine(about: S["ActAboutView"], t: T): string {
 
 /** What about it is different now, in words ("who it goes to and what will be sent"), from what the yes covered. */
 export function changedWords(a: Act, t: T): string {
-  const known = (a.why ?? []).filter((code) => ["channel", "target", "about", "account", "content", "template"].includes(code));
+  const known = (a.why ?? []).filter((code) => ["channel", "target", "about", "account", "content", "template", "sides"].includes(code));
   return known.length > 0 ? list(known.map((code) => t(`outgoing.changed.${code}`))) : t("outgoing.changed.unknown");
 }
 
@@ -202,6 +208,26 @@ export function partLabel(name: string, t: T, has: (key: string) => boolean): st
   if (has(key)) return t(key);
   const plain = name.replace(/[-_]+/g, " ").trim();
   return plain.charAt(0).toUpperCase() + plain.slice(1);
+}
+
+/** Whether the act uses information from a side other than its own, which the person must tick before a yes. */
+export const usesOtherSides = (a: Act): boolean => (a.uses_sides ?? []).length > 0 || a.uses_unknown_side === true;
+
+/** The sides an act uses information from, by the person's own names for them (and a side that could not be told). */
+export function sidesNamed(a: Act, t: T): string {
+  const names = (a.uses_sides ?? []).map((s) => s.name);
+  if (a.uses_unknown_side) names.push(t("outgoing.sides.unknown_name"));
+  return list(names);
+}
+
+/** The person's yes on exactly what the screen shows. An act that uses other sides gets the person's tick first, which the
+ * server records (and which changes what a yes covers), so the yes names the fingerprint that holds both. The tick names the
+ * fingerprint the screen showed: an act that changed since (its content, recipients or addresses) is refused, so nothing is
+ * allowed or approved on it. */
+async function say(a: Act, acknowledged: string[]): Promise<Act> {
+  const at = usesOtherSides(a) && !a.sides_allowed ? await api.allowActSides(a.id, true, a.fingerprint) : a;
+  if (a.status !== "approved") await api.approveAct(a.id, { fingerprint: at.fingerprint, acknowledged });
+  return at;
 }
 
 /** The recipients the person must acknowledge by name before their yes. */
@@ -292,9 +318,8 @@ export function useOutgoing() {
     (a: Act, acknowledged: string[]) =>
       run(
         async () => {
-          const body = { fingerprint: a.fingerprint, acknowledged };
-          if (a.status !== "approved") await api.approveAct(a.id, body);
-          const result = await api.sendAct(a.id, body);
+          const at = await say(a, acknowledged);
+          const result = await api.sendAct(a.id, { fingerprint: at.fingerprint, acknowledged });
           const fresh = result.status === "sent" ? await api.readAct(a.id).catch(() => null) : null;
           return { result, undoable: !!fresh?.undoable };
         },
@@ -303,19 +328,30 @@ export function useOutgoing() {
     [run, said, takeBack],
   );
 
-  /** Copy: the yes (when not given yet), then the exact content on the clipboard, for an act the person sends themselves. */
+  /** Copy: the yes (when not given yet), then the yes read back as it stands now, then the exact content on the clipboard, for
+   * an act the person sends themselves. A panel left open keeps the act as it was drawn: the read back is what tells whether a
+   * recipient or an address changed since, and a yes that no longer covers the act copies nothing and shows it as it is now.
+   * The person's own tick for other sides changes the fingerprint, so the read back is compared with the fingerprint the yes
+   * named, not the one drawn. */
   const copy = useCallback(
     async (a: Act, acknowledged: string[]): Promise<CopyResult | undefined> => {
-      const approved = await run(async () => {
-        if (a.status !== "approved") await api.approveAct(a.id, { fingerprint: a.fingerprint, acknowledged });
-        return true;
+      const read = await run(async () => {
+        const at = await say(a, acknowledged);
+        return { at, now: await api.readAct(a.id) };
       });
-      if (!approved) return undefined;
+      if (!read) return undefined;
+      const { at, now } = read;
+      if (now.status !== "approved" || now.fingerprint !== at.fingerprint) {
+        await client.invalidateQueries({ queryKey: ["acts"] });
+        push({ message: t("outgoing.toast.copy_stale", { what: actPhrase(a, t) }), tone: "warn" });
+        return undefined;
+      }
+      // The yes still covers the act as the screen shows it: the words on screen are the ones copied.
       const result = await copyMessage(copyText(a, t));
       push({ message: t(result === "blocked" ? "outgoing.toast.copy_blocked" : "outgoing.toast.copied"), tone: result === "blocked" ? "warn" : undefined });
       return result;
     },
-    [run, push, t],
+    [run, push, t, client],
   );
 
   /** "It was sent" (and Mark sent for one the person carried out): Undo takes it back. */

@@ -16,6 +16,7 @@ from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from engine.written_dates import day_words
 from tests.conftest import DEMO_B, fixture_records
+from tests.followup_copy import chase_of
 
 NOW = datetime(2026, 10, 9, 14, 0, tzinfo=UTC)
 _WRITE = WriteContext(actor="pm", trust="trusted", op="test")
@@ -212,10 +213,7 @@ def test_the_api_offers_the_nudge_records_it_and_takes_it_back(tmp_path):
         nudge = found["nudge"]
         assert nudge["round"] == 1 and nudge["question_ids"] and nudge["text"]
         assert all(q["chases"] == 0 and q["followed_up"] is None for q in found["questions"])
-        done = client.post(
-            f"/api/followups/{editor_id()}/followed-up",
-            json={"text": nudge["text"], "question_ids": nudge["question_ids"], "action_ids": nudge["action_ids"]},
-        )
+        done = client.post(f"/api/followups/{editor_id()}/followed-up", json=chase_of(found))
         assert done.status_code == 200 and done.json()["questions"] == len(nudge["question_ids"])
         after = next(s for s in client.get("/api/followups").json() if s["person"] == editor_id())
         assert after["nudge"] is None

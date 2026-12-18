@@ -277,6 +277,8 @@ def process(
     reading = result.text.strip()
     if not reading:
         return needs_you(store, request_id, "No words or other meaningful content could be read in this picture.")
+    if req.data.get("for_message"):
+        return _keep_for_message(ws, store, req.data, stored, reading, request_id, now)
     handed = hand_in_words(
         ws,
         store,
@@ -289,6 +291,40 @@ def process(
     )
     _set(store, request_id, state="done", waiting=_TURNED)
     return handed.request
+
+
+def _keep_for_message(
+    ws: Workspace, store: Store, data: dict[str, Any], stored: Any, reading: str, request_id: str, now: datetime
+) -> None:
+    """A picture attached to a conversation's message: its reading is kept as an input on the conversation's side and
+    named by the message, which then runs with it as outside text. No request is made from the reading itself."""
+    from engine.dispatcher import _set
+    from engine.intake import save_pasted
+
+    name = stored.data["name"]
+    message = data["for_message"]
+    project = data.get("project")
+    with store.transaction() as tx:
+        source = save_pasted(
+            ws,
+            tx,
+            f"Attached picture: {name}\n{reading}\nEnd of attached picture: {name}",
+            now=now,
+            data_level=data.get("sensitivity") or stored.data.get("sensitivity"),
+            projects=[project] if project else None,
+            title=name,
+        )
+        asked = tx.get("request", message)
+        if asked is not None:
+            tx.update(
+                "request",
+                message,
+                {"attached": [*asked.data.get("attached", []), source]},
+                _PERSON,
+                read_version=asked.version,
+            )
+    _set(store, request_id, state="done", waiting=_TURNED)
+    return None
 
 
 def is_image_reading(request: dict[str, Any]) -> bool:

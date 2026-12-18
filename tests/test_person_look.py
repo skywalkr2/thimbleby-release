@@ -429,6 +429,9 @@ def test_its_own_budget_stops_a_look_once_the_days_amount_is_spent(env):
     from engine.config.schema import Price
 
     cfg.ai.prices[use] = Price(input_per_million=1.0, output_per_million=1.0)
+    # A spent limit stops only further charges, never flat-plan work (S-1134): the stand-in account is flat, so this
+    # test says it charges.
+    cfg.ai.providers[use.partition("/")[0]].flat_rate = False
     request = person_look.queue(store, cfg, NOW)
     process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
     held = store.read().get("request", request).data
@@ -903,3 +906,58 @@ def test_the_real_models_answers_pass_through_the_guard_unchanged(env):
         found = body["people"] if "people" in body else [p for op in body["ops"] for p in op["people"]]
         for person in found:
             assert person_look.plain_reason(person["why"], store.read(), cfg) == person["why"], path.name
+
+
+def test_the_check_for_a_look_parses_no_request_for_other_work(tmp_path, monkeypatch):
+    import engine.storage.store as store_mod
+    from engine.storage import Store
+    from engine.workspace import init_workspace
+    from tests.conftest import DEMO_B
+
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={})
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        with store.transaction() as tx:
+            look = tx.create(
+                "request",
+                {
+                    "task": person_look.TASK,
+                    "state": "done",
+                    "asked_about": ["a@example.com"],
+                    "created_at": NOW.isoformat(),
+                    "origin": "schedule",
+                    "waiting": "",
+                },
+                person_look._ENGINE,
+            )
+            for n in range(40):
+                tx.create(
+                    "request",
+                    {
+                        "task": "summarize",
+                        "state": "done",
+                        "created_at": NOW.isoformat(),
+                        "origin": "schedule",
+                        "waiting": "",
+                        "note": "x" * 200 + str(n),
+                    },
+                    person_look._ENGINE,
+                )
+        parsed = []
+        real = store_mod._stored
+
+        def counted(row):
+            record = real(row)
+            if record.kind == "request" and record.data["task"] != person_look.TASK:
+                parsed.append(record.id)
+            return record
+
+        monkeypatch.setattr(store_mod, "_stored", counted)
+        view = store.read()
+        assert person_look.last_look(view) == NOW
+        assert person_look._asked_before(view, None) == {("a@example.com", None)}
+        person_look.due(store, cfg, NOW, ws)
+        assert look.id and parsed == []  # none of the 40 requests for other work was read
+    finally:
+        store.close()

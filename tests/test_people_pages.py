@@ -159,3 +159,23 @@ def test_a_business_counts_the_people_who_are_on_its_side_as_well_as_those_who_n
     _person(client, "Pia Vale", sides=[business])
     org = next(o for o in client.get("/api/organizations").json() if o["side"] == business)
     assert org["people"] == 1
+
+
+def test_s0926_a_setup_email_is_how_to_reach_them_and_a_later_message_from_it_is_them(
+    sided,
+):
+    from engine.names import People
+
+    client, store, cfg, seeded = sided
+    personal = seeded["sides"]["personal"]["id"]
+    before = len(client.get("/api/people").json())
+    who = _person(client, "Lee Kin", sides=[personal], how_to_reach={"email": "lee@example.com"})
+    assert _view(client, who)["how_to_reach"] == {"email": ["lee@example.com"]}
+    # A later message from that address, under any name, is the same person and makes no second record.
+    people = People.for_input(store, cfg, "no-such-request")
+    assert people.match_entries(["Someone Else <LEE@example.com>"]) == {who}
+    assert len(client.get("/api/people").json()) == before + 1
+    # The same address given for another person is refused, never held twice.
+    again = client.post("/api/people", json={"full_name": "Lea Kin", "how_to_reach": {"email": "lee@example.com"}})
+    assert again.status_code == 409
+    assert len(client.get("/api/people").json()) == before + 1

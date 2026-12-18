@@ -1,6 +1,6 @@
 // The people step of the walkthrough (design 7.8): the real people the person writes to are suggested from their mail,
 // one row each with a tick box, then once, under the list, where the ticked people belong (Personal unless another side
-// is picked) and one "Add these". One add row serves the whole step: a name, who they are (how they relate to the person, or their part at a
+// is picked) and one "Add these". One add row serves the whole step: a name, an optional email, who they are (how they relate to the person, or their part at a
 // business or job), the side when there is one, and Add; "Paste a list" is a link under it. The people already added
 // are listed under their side with the relation still to set. It adds people through the same records the People screen
 // shows; no organizations, teams or ids are asked.
@@ -284,6 +284,8 @@ function PasteList(props: { place: Place; sided: boolean }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [result, setResult] = useState("");
+  // The person's answer for each line the preview asked about, keyed by the line's position.
+  const [answers, setAnswers] = useState<Record<string, "same" | "someone_else">>({});
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (open && !preview) field.current?.focus();
@@ -293,6 +295,7 @@ function PasteList(props: { place: Place; sided: boolean }) {
     setBusy(true);
     setProblem("");
     setResult("");
+    setAnswers({});
     try {
       setPreview(await api.previewPaste({ text, ...where }));
     } catch (err) {
@@ -306,9 +309,17 @@ function PasteList(props: { place: Place; sided: boolean }) {
     setProblem("");
     const pasted = text;
     try {
-      const done = await api.pastePeople({ text, ...where });
+      const done = await api.pastePeople({ text, ...where, answers });
       const added = done.added.length > 0 ? tn("walkthrough.people.paste.added", done.added.length) : t("walkthrough.people.paste.none");
-      setResult([added, done.skipped.length > 0 ? t("walkthrough.people.paste.skipped", { names: done.skipped.join(", ") }) : ""].filter(Boolean).join(" "));
+      setResult(
+        [
+          added,
+          done.skipped.length > 0 ? t("walkthrough.people.paste.skipped", { names: done.skipped.join(", ") }) : "",
+          done.asked.length > 0 ? t("walkthrough.people.paste.asked", { names: done.asked.join(", ") }) : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
       // The preview is of what was just added, and the text can't be changed while it shows: it closes, so the same names are never
       // offered twice. Text typed since stays.
       clearIfUnchanged(setText, pasted);
@@ -322,8 +333,11 @@ function PasteList(props: { place: Place; sided: boolean }) {
       setBusy(false);
     }
   };
-  const fresh = preview?.people.filter((p) => !p.on_file) ?? [];
-  const known = preview?.people.filter((p) => p.on_file) ?? [];
+  const fresh = preview?.people.filter((p) => p.kind === "new") ?? [];
+  const known = preview?.people.filter((p) => p.kind === "on_file") ?? [];
+  const asks = (preview?.people ?? []).flatMap((p, at) => (p.kind === "ask" ? [{ at, p }] : []));
+  const toAdd = fresh.length + asks.filter(({ at }) => answers[String(at)] === "someone_else").length;
+  const answered = asks.filter(({ at }) => answers[String(at)] !== undefined).length;
   return (
     <FormBlock data-paste-list="">
       {!open && (
@@ -349,7 +363,7 @@ function PasteList(props: { place: Place; sided: boolean }) {
       {open && preview && (
         <section aria-labelledby="walkthrough-people-preview-title" data-paste-preview="">
           <h3 id="walkthrough-people-preview-title">{t("walkthrough.people.paste.preview_title")}</h3>
-          {fresh.length === 0 ? (
+          {fresh.length === 0 && asks.length === 0 ? (
             <p className="hint">{t("walkthrough.people.paste.none")}</p>
           ) : (
             <ul>
@@ -361,6 +375,40 @@ function PasteList(props: { place: Place; sided: boolean }) {
               ))}
             </ul>
           )}
+          {asks.length > 0 && (
+            <>
+              <h4>{t("walkthrough.people.paste.ask_title")}</h4>
+              <ul>
+                {asks.map(({ at, p }) => {
+                  const id = `walkthrough-people-ask-${at}`;
+                  const match = p.matches.map((m) => `${m.name} (${m.address ?? m.sides.join(", ")})`).join(", ");
+                  return (
+                    <li key={at}>
+                      <label htmlFor={id}>{t("walkthrough.people.paste.ask", { name: p.name, match })}</label>
+                      <Select
+                        id={id}
+                        value={answers[String(at)] ?? ""}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setAnswers((a) => {
+                            const next = { ...a };
+                            if (v === "same" || v === "someone_else") next[String(at)] = v;
+                            else delete next[String(at)];
+                            return next;
+                          });
+                        }}
+                      >
+                        <option value="">{t("walkthrough.people.paste.ask_pick")}</option>
+                        <option value="same">{t("walkthrough.people.paste.ask_same")}</option>
+                        <option value="someone_else">{t("walkthrough.people.paste.ask_else")}</option>
+                      </Select>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
           {known.length > 0 && <p className="hint">{t("walkthrough.people.paste.skipped", { names: known.map((p) => p.name).join(", ") })}</p>}
           {preview.left_out.length > 0 && (
             <p className="hint">{t("walkthrough.people.paste.left_out", { lines: preview.left_out.join(", ") })}</p>
@@ -369,8 +417,8 @@ function PasteList(props: { place: Place; sided: boolean }) {
             <Button disabled={busy} onClick={() => setPreview(null)}>
               {t("walkthrough.people.paste.change")}
             </Button>
-            <Button variant="primary" loading={busy} disabled={fresh.length === 0} onClick={() => void add()}>
-              {tn("walkthrough.people.paste.add_n", fresh.length)}
+            <Button variant="primary" loading={busy} disabled={toAdd === 0 && answered === 0} onClick={() => void add()}>
+              {tn("walkthrough.people.paste.add_n", toAdd)}
             </Button>
           </Actions>
         </section>
@@ -436,6 +484,8 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
   const options: readonly string[] = personal ? RELATIONS : ROLES[props.place.whose.kind as "job" | "business"];
   const group = personal ? "relation" : "role";
   const [name, setName] = useDraftState("people", "name", "");
+  const [email, setEmail] = useState("");
+  const [emailProblem, setEmailProblem] = useState("");
   // How people relate to the person, or their part at work, starts empty, so nobody is filed under one nobody chose.
   const [pick, setPick] = useState<string>(NONE);
   const [other, setOther] = useState("");
@@ -455,8 +505,17 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
   const add = async () => {
     setBusy(true);
     setProblem("");
+    setEmailProblem("");
     const typedName = name;
     const typedOther = other;
+    const typedEmail = email;
+    const mail = typedEmail.trim();
+    // An address is kept only when it reads as one; the box may stay empty.
+    if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
+      setEmailProblem(t("walkthrough.people.email_invalid"));
+      document.getElementById(`${id}-email`)?.focus();
+      return;
+    }
     try {
       // The one rule for a typed or pasted name lives on the server: a first and a last name, no company, not all capitals.
       const read = await api.previewPaste({ text: name.trim().replace(/[,;]+/g, " "), ...placementFor([props.place], props.sided) });
@@ -470,8 +529,10 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
         aliases: [],
         ...placementFor([props.place], props.sided),
         ...(personal ? { relation: how || null } : { role: how || null }),
+        ...(mail ? { how_to_reach: { email: [mail] } } : {}),
       });
       clearIfUnchanged(setName, typedName);
+      clearIfUnchanged(setEmail, typedEmail);
       clearIfUnchanged(setOther, typedOther);
       if (nameField.current?.value === typedName) setPick(NONE);
       await client.invalidateQueries({ queryKey: ["people"] });
@@ -490,6 +551,7 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
   return (
     <form
       aria-label={t("walkthrough.people.add_title")}
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         if (ready && !busy) void add();
@@ -501,6 +563,22 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
           {problem && (
             <p className="problem-note" id={`${id}-problem`} role="alert">
               {problem}
+            </p>
+          )}
+        </FormField>
+        <FormField id={`${id}-email`} label={t("walkthrough.people.email")} optional>
+          <input
+            id={`${id}-email`}
+            type="email"
+            value={email}
+            autoComplete="off"
+            aria-invalid={emailProblem ? true : undefined}
+            aria-describedby={emailProblem ? `${id}-email-problem` : undefined}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+          {emailProblem && (
+            <p className="problem-note" id={`${id}-email-problem`} role="alert">
+              {emailProblem}
             </p>
           )}
         </FormField>

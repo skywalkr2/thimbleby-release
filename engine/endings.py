@@ -103,8 +103,10 @@ def suggestion(op: Any, ctx: Any) -> str | None:
                 f"The quote '{said}' reads as no longer needed rather than done: if so, answer with action.drop and "
                 "the reason; if it was done, keep the close."
             )
+        from engine.provenance import sides_of_item
+
         meeting = (
-            moved_into(quote, ctx)
+            moved_into(quote, ctx, sides_of_item(ctx.store.read(), ctx.cfg, "action", op.id))
             if getattr(op, "event", None) is None and getattr(op, "series", None) is None
             else None
         )
@@ -146,21 +148,23 @@ def _today(ctx: Any) -> date:
     return datetime.now(zone(ctx.cfg)).date()
 
 
-def moved_into(quote: str, ctx: Any) -> dict[str, str] | None:
+def moved_into(quote: str, ctx: Any, sides: frozenset[str] | None = None) -> dict[str, str] | None:
     """The meeting a call-off's words move an action into, as the `event` or `series` field of the drop, or None: the
     words must hold one of the meeting words and name a meeting the workspace knows (a calendar entry still ahead,
-    else a series), exactly one."""
+    else a series), exactly one. With the action's `sides`, a meeting on a known side other than its own is never the
+    one named."""
     from engine.agenda import named_meeting
 
     if not _has(quote, language_words(ctx.cfg.language, "meeting_words")):
         return None
-    found = named_meeting(ctx.store.read(), quote, _today(ctx), zone_of(ctx.cfg))
+    found = named_meeting(ctx.store.read(), quote, _today(ctx), zone_of(ctx.cfg), sides, ctx.cfg)
     return {"series" if found[0] == "series" else "event": found[1]} if found is not None else None
 
 
 def told_people(view: Any, cfg: Any, pm: str | None, action: Any) -> list[str]:
     """The people an action was already sent to, in the order they were reached: told or chased, never the person and
     never anyone they only watch or report to."""
+    from engine import person_facts
     from engine.followups import UNTOLD_STANCES
     from engine.scope import stance_of
 
@@ -169,7 +173,7 @@ def told_people(view: Any, cfg: Any, pm: str | None, action: Any) -> list[str]:
     return [
         person
         for person in dict.fromkeys(reached)
-        if person != pm and stance_of(view, cfg.steward, person) not in UNTOLD_STANCES
+        if person != pm and stance_of(view, cfg.steward, person, person_facts.side_of(view, data)) not in UNTOLD_STANCES
     ]
 
 
@@ -180,7 +184,7 @@ def called_off_line(cfg: Any, action: Any) -> str:
 
 
 def told_names(view: Any, cfg: Any, people: Any, action: Any) -> list[str]:
-    """The names, as shown, of the people an action reached (`told_people`): who "Drop it and tell them" writes to."""
+    """The names, as shown, of the people an action reached (`told_people`): who the drop's note is drafted to."""
     data = action.data
     if not (data.get("told") or data.get("followed_up")):
         return []

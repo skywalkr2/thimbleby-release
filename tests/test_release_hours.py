@@ -27,6 +27,8 @@ HOURS = {
     "COCKPIT__STEWARD__REMINDERS__QUIET_START": "21:00",
     "COCKPIT__STEWARD__REMINDERS__QUIET_END": "07:00",
     "COCKPIT__STEWARD__REMINDERS__LATE_AFTER_MINUTES": "5",
+    # The cases below test working hours; the workspace's own life keeps them only when told to (design 6.35).
+    "COCKPIT__WORKSPACE__PROJECT__PERSONAL_HOURS": "working",
 }
 
 MONDAY = datetime(2026, 10, 19, tzinfo=UTC)
@@ -353,3 +355,202 @@ def test_nothing_is_counted_held_in_working_hours_or_with_holding_off(env, tmp_p
         assert held_for_hours(off_ws, off_store, off_cfg, at(MONDAY, 23, 30)) == (0, None)
     finally:
         off_store.close()
+
+
+# ---- each side keeps its own hours (S-1119) ---------------------------------------------------------
+
+
+def _side_workspace(tmp_path, *, work_hours: str | None = None, personal_hours: str | None = None):
+    """A workspace with Personal and one work side, and a question on each raised at the same moment."""
+    import json
+
+    ws = init_workspace(tmp_path / "ws", git=False, you=fixture_records(DEMO_B, "person")[0]["full_name"])
+    cfg = ws.config(env={**ZONE, **HOURS})
+    store = Store(ws.db_path, cfg=cfg)
+    personal = cfg.workspace.project.personal
+    with store.transaction() as tx:
+        work = tx.create("project", {"name": "Work side", "status": "Active"}, _TEST).id
+    entry = {"project": work, "kind": "job", **({"hours": work_hours} if work_hours else {})}
+    env = {**ZONE, **HOURS, "COCKPIT__WORKSPACE__PROJECT__SIDES": json.dumps([entry])}
+    env["COCKPIT__WORKSPACE__PROJECT__PERSONAL_HOURS"] = personal_hours or "any"
+    cfg = ws.config(env=env)
+    store.close()
+    store = Store(ws.db_path, cfg=cfg)
+    return ws, cfg, store, personal, work
+
+
+def _ask_on(store, cfg, project: str, title: str, received: datetime) -> str:
+    origin = source(store, received)
+    with store.transaction() as tx:
+        return tx.create(
+            "question",
+            {
+                "to": cfg.workspace.user.person,
+                "title": title,
+                "text": title,
+                "kind": "decision",
+                "source": origin,
+                "projects": [project],
+            },
+            _TEST,
+        ).id
+
+
+def test_a_personal_line_caused_on_a_friday_evening_shows_at_once_and_a_work_sides_waits_until_monday(tmp_path):
+    ws, cfg, store, personal, work = _side_workspace(tmp_path)
+    try:
+        caused = at(FRIDAY, 19)  # the owner's case: a weekend ahead, outside the working hours
+        mine = _ask_on(store, cfg, personal, "Which holiday?", caused)
+        theirs = _ask_on(store, cfg, work, "Which printer?", caused)
+        shown = {x.key for x in queue(ws, store, cfg, at(FRIDAY, 19, 30))}
+        assert f"question:{mine}" in shown and f"question:{theirs}" not in shown
+        monday = FRIDAY + timedelta(days=3)
+        assert f"question:{theirs}" not in {x.key for x in queue(ws, store, cfg, at(monday, 8, 59))}
+        assert f"question:{theirs}" in {x.key for x in queue(ws, store, cfg, at(monday, 9, 1))}
+    finally:
+        store.close()
+
+
+def test_both_sides_still_wait_through_quiet_hours(tmp_path):
+    ws, cfg, store, personal, work = _side_workspace(tmp_path, work_hours="any")
+    try:
+        caused = at(FRIDAY, 22)  # inside quiet hours (21:00 to 07:00)
+        mine = _ask_on(store, cfg, personal, "Which holiday?", caused)
+        theirs = _ask_on(store, cfg, work, "Which printer?", caused)
+        for now in (at(FRIDAY, 22, 30), at(FRIDAY + timedelta(days=1), 6, 59)):
+            assert not {f"question:{mine}", f"question:{theirs}"} & {x.key for x in queue(ws, store, cfg, now)}
+        later = {x.key for x in queue(ws, store, cfg, at(FRIDAY + timedelta(days=1), 7, 1))}
+        assert {f"question:{mine}", f"question:{theirs}"} <= later
+    finally:
+        store.close()
+
+
+def test_a_work_side_set_to_any_time_shows_at_once_and_personal_set_to_working_hours_waits(tmp_path):
+    ws, cfg, store, personal, work = _side_workspace(tmp_path, work_hours="any", personal_hours="working")
+    try:
+        caused = at(FRIDAY, 19)
+        mine = _ask_on(store, cfg, personal, "Which holiday?", caused)
+        theirs = _ask_on(store, cfg, work, "Which printer?", caused)
+        shown = {x.key for x in queue(ws, store, cfg, at(FRIDAY, 19, 30))}
+        assert f"question:{theirs}" in shown and f"question:{mine}" not in shown
+    finally:
+        store.close()
+
+
+def _ask_on_no_side(store, cfg, title: str, received: datetime) -> str:
+    origin = source(store, received)
+    with store.transaction() as tx:
+        return tx.create(
+            "question",
+            {"to": cfg.workspace.user.person, "title": title, "text": title, "kind": "decision", "source": origin},
+            _TEST,
+        ).id
+
+
+def test_a_line_with_no_side_follows_personals_hours_when_personal_is_the_only_side_and_the_workspaces_hours_otherwise(
+    tmp_path,
+):
+    """With no work side, a line with no side shows at once on a Friday evening; with a work side
+    it waits for the workspace's working hours, as before."""
+    ws = init_workspace(tmp_path / "only", git=False, you=fixture_records(DEMO_B, "person")[0]["full_name"])
+    cfg = ws.config(env={**ZONE, **HOURS, "COCKPIT__WORKSPACE__PROJECT__PERSONAL_HOURS": "any"})
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        assert cfg.workspace.project.sides == []
+        loose = _ask_on_no_side(store, cfg, "Which holiday?", at(FRIDAY, 19))
+        assert f"question:{loose}" in {x.key for x in queue(ws, store, cfg, at(FRIDAY, 19, 30))}
+    finally:
+        store.close()
+    ws2, cfg2, store2, _personal, _work = _side_workspace(tmp_path / "both")
+    try:
+        loose2 = _ask_on_no_side(store2, cfg2, "Which printer?", at(FRIDAY, 19))
+        assert f"question:{loose2}" not in {x.key for x in queue(ws2, store2, cfg2, at(FRIDAY, 19, 30))}
+        monday = FRIDAY + timedelta(days=3)
+        assert f"question:{loose2}" in {x.key for x in queue(ws2, store2, cfg2, at(monday, 9, 1))}
+    finally:
+        store2.close()
+
+
+def test_what_is_held_is_counted_by_side_with_the_sides_name(tmp_path):
+    from engine.today_queue import held_by_side
+
+    ws, cfg, store, personal, work = _side_workspace(tmp_path)
+    try:
+        caused = at(FRIDAY, 19)
+        _ask_on(store, cfg, personal, "Which holiday?", caused)
+        _ask_on(store, cfg, work, "Which printer?", caused)
+        _ask_on(store, cfg, work, "Which paper?", caused)
+        monday = FRIDAY + timedelta(days=3)
+        assert held_by_side(ws, store, cfg, at(FRIDAY, 19, 30)) == [(work, 2, at(monday, 9))]
+    finally:
+        store.close()
+
+
+def test_the_side_hours_setting_is_saved_for_personal_and_for_a_work_side_and_undone(tmp_path):
+    from engine import settings as config_screens
+    from engine import sides as side_rules
+
+    ws, _, store, personal, work = _side_workspace(tmp_path)
+    cfg = ws.config(env=ZONE)
+    try:
+        config_screens.save(
+            ws,
+            cfg,
+            store,
+            changes={"workspace.project.sides": [{"project": work, "kind": "job"}]},
+            reset=[],
+            read_fingerprint=config_screens.fingerprint(ws.config_dir),
+            env=ZONE,
+            allow=("workspace.project.sides",),
+        )
+        cfg = ws.config(env=ZONE)
+        assert cfg.workspace.project.sides[0].hours == "working" and cfg.workspace.project.personal_hours == "any"
+        saved = side_rules.set_hours(ws, store, cfg, work, "any", env=ZONE)
+        assert [c["key"] for c in saved.changes] == ["workspace.project.sides"]
+        cfg = ws.config(env=ZONE)
+        assert cfg.workspace.project.sides[0].hours == "any" and cfg.workspace.project.sides[0].kind == "job"
+        change = saved.changes[0]
+        config_screens.save(
+            ws,
+            cfg,
+            store,
+            changes={change["key"]: change["before"]},
+            reset=[],
+            read_fingerprint=saved.fingerprint,
+            env=ZONE,
+            allow=("workspace.project.sides",),
+        )
+        assert ws.config(env=ZONE).workspace.project.sides[0].hours == "working"
+        kept = side_rules.set_hours(ws, store, ws.config(env=ZONE), personal, "working", env=ZONE)
+        assert [c["key"] for c in kept.changes] == ["workspace.project.personal_hours"]
+        assert ws.config(env=ZONE).workspace.project.personal_hours == "working"
+    finally:
+        store.close()
+
+
+def test_asking_only_for_what_is_held_gives_what_the_whole_queue_holds_and_leaves_out_the_parts_that_cannot_hold(
+    env, monkeypatch
+):
+    """The held lines are read without the parts of the queue whose lines are never held (S-1182): the same moments and
+    sides as the whole queue's, and those parts are not run."""
+    from engine import today_queue
+    from engine.today_queue import _everything, held_by_side, held_for_hours
+
+    ws, cfg, store = env
+    asks_go(store, at(MONDAY, 23))
+    asks_question(store, cfg, at(MONDAY, 22), "Which printer?")
+    asks_go(store, at(MONDAY, 10), origin="pm")
+    now = at(MONDAY, 23, 30)
+    held: list = []
+    sides_of: list = []
+    _everything(ws, store, cfg, now, held_out=held, held_sides=sides_of)
+    assert len(held) == 2
+    for name in ("_day_lines", "_tie_lines", "_guest_lines", "_same_lines", "_attention_lines"):
+        monkeypatch.setattr(today_queue, name, lambda *a, **k: pytest.fail("a part that cannot hold was run"))
+    monkeypatch.setattr(today_queue, "sections", lambda *a, **k: pytest.fail("the follow-ups were read"))
+    monkeypatch.setattr(today_queue.dated_facts, "coming", lambda *a, **k: pytest.fail("the dated facts were read"))
+    count, until = held_for_hours(ws, store, cfg, now)
+    assert (count, until) == (len(held), min(held))
+    groups = held_by_side(ws, store, cfg, now)
+    assert sum(n for _, n, _ in groups) == len(held)
+    assert min(first for _, _, first in groups) == min(held)

@@ -1,9 +1,10 @@
 // Organizations (design 5.1, 7.13): the companies and bodies people work for, a table with one row each, how many people work there
 // and the other names it goes by. Adding
 // and renaming happen in a drawer; removing acts at once with Undo, and an organization people still work for can't be removed.
+import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, type S } from "../lib/api";
+import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useFirstField } from "../lib/focus";
 import { recordView, viewHref } from "../lib/views";
@@ -56,6 +57,7 @@ export function Organizations() {
     },
   ];
   const selected = rows.find((o) => o.id === chosen) ?? null;
+  useRestoredRow(rows.map((o) => o.id), setChosen);
   const columns: TableColumn<S["OrganizationView"]>[] = [
     { id: "people", header: t("orgs.col.people"), rank: 1, core: true, numeric: true, cell: (o) => (o.people > 0 ? o.people : "") },
     { id: "side", header: t("orgs.col.side"), rank: 1, core: true, cell: (o) => (o.side ? t(o.side_kind === "job" ? "orgs.side.job" : "orgs.side.business") : "") },
@@ -102,8 +104,8 @@ export function Organizations() {
                 name={{
                   header: t("orgs.col.name"),
                   title: (o) => o.name,
-                  cell: (o, open) => (
-                    <a href={viewHref(recordView("organization", o.id))} onClick={open}>
+                  cell: (o) => (
+                    <a href={viewHref(recordView("organization", o.id))}>
                       {o.name}
                     </a>
                   ),
@@ -136,21 +138,30 @@ function OrganizationDrawer(props: { org?: S["OrganizationView"]; onClose: () =>
   const o = props.org;
   const [name, setName] = useState(o?.name ?? "");
   const [busy, setBusy] = useState(false);
+  // What the server asked when another organization already has the name: nothing is saved until the person answers.
+  const [asking, setAsking] = useState<{ text: string; ask: boolean } | null>(null);
   const first = useFirstField<HTMLFormElement>();
   const formId = `organization-form-${o?.id ?? "new"}`;
-  const save = async () => {
+  const save = async (distinct = false) => {
     const wanted = name.trim();
     if (!wanted || busy) return;
     if (o && wanted === o.name) return props.onClose();
     setBusy(true);
+    setAsking(null);
+    const question = (err: unknown) => {
+      const detail = err instanceof ApiError ? err.detail : "";
+      setAsking({ text: err instanceof ApiError && err.needs === "same-name" ? detail : t("error.failed", { detail }), ask: err instanceof ApiError && err.needs === "same-name" });
+    };
     const done = o
       ? await act(
-          () => api.editOrganization(o.id, { name: wanted }),
-          () => ({ message: t("toast.renamed", { name: wanted }), undo: () => api.editOrganization(o.id, { name: o.name }) }),
+          () => api.editOrganization(o.id, { name: wanted, distinct }),
+          () => ({ message: t("toast.renamed", { name: wanted }), undo: () => api.editOrganization(o.id, { name: o.name, distinct: true }) }),
+          distinct ? undefined : question,
         )
       : await act(
-          () => api.addOrganization({ name: wanted }),
+          () => api.addOrganization({ name: wanted, distinct }),
           (created) => ({ message: t("toast.added", { name: wanted }), undo: () => api.removeOrganization(created.id) }),
+          distinct ? undefined : question,
         );
     setBusy(false);
     if (done) props.onClose();
@@ -179,7 +190,26 @@ function OrganizationDrawer(props: { org?: S["OrganizationView"]; onClose: () =>
           void save();
         }}
       >
-        <Field id={`org-${o?.id ?? "new"}`} label={t("setup.organization_name")} value={name} onChange={setName} required />
+        <Field
+          id={`org-${o?.id ?? "new"}`}
+          label={t("setup.organization_name")}
+          value={name}
+          onChange={(value) => {
+            setName(value);
+            setAsking(null);
+          }}
+          required
+        />
+        {asking && (
+          <div role="alert" className="note">
+            <p>{asking.text}</p>
+            {asking.ask && (
+              <Button onClick={() => void save(true)} disabled={busy}>
+                {t("organization.same_name_yes")}
+              </Button>
+            )}
+          </div>
+        )}
       </form>
     </Drawer>
   );

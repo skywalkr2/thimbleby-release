@@ -37,6 +37,7 @@ from api.schemas import (
     QuestionRewordIn,
     QuestionSentIn,
 )
+from api.scoped import read_scoped
 from engine import answer_hold, not_mine
 from engine.applier import apply_as_person, fold_unowned
 from engine.config import Config, load_config
@@ -52,13 +53,14 @@ from engine.next_steps import (
     not_a_project,
 )
 from engine.origin import origins
+from engine.route_words import said
 from engine.storage import Store, StoreError
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
 
 
 def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def guard(fn: Any) -> Any:
         try:
@@ -68,7 +70,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
 
     def need(kind: str, record_id: str) -> None:
         if store.read().get(kind, record_id) is None:
-            raise HTTPException(status_code=404, detail=f"{kind} {record_id} doesn't exist")
+            raise HTTPException(status_code=404, detail=said("routes.no_such_record", kind=kind, record_id=record_id))
 
     def person_op(op: dict[str, Any], summary: str) -> Applied:
         cs_id = guard(lambda: apply_as_person(store, cfg, [op], summary))
@@ -114,7 +116,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         and the source's other open items are dropped with the person's words, and the source becomes one that is only
         read to understand. Applied at once, with a read-back and one Undo (POST /api/not-mine/undo)."""
         if kind not in ("action", "question"):
-            raise HTTPException(status_code=404, detail="Only a to-do or a question can be set aside this way.")
+            raise HTTPException(status_code=404, detail=said("routes.only_a_todo_or_a_question_can"))
         need(kind, item_id)
         env = dict(os.environ)
         done = guard(
@@ -255,7 +257,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         is now."""
         record_kind = CHANGEABLE.get(kind)
         if record_kind is None:
-            raise HTTPException(status_code=404, detail=f"A change can't be asked for on a {kind}.")
+            raise HTTPException(status_code=404, detail=said("routes.a_change_cant_be_asked_for_on", kind=kind))
         need(record_kind, id)
         if record_kind == "question" and guard(lambda: answer_hold.hold(store, cfg, id, body.note)) is not None:
             # Words that put a question off to a later day hold it there: no correction, no run, no second to-do.
@@ -273,7 +275,7 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         correction for them and hands the words in as their own note, marked as a miss, so the run adds what was
         missed. The request's own changes have their own Undo."""
         if not body.text.strip():
-            raise HTTPException(status_code=400, detail="Say what the assistant missed.")
+            raise HTTPException(status_code=400, detail=said("routes.say_what_the_assistant_missed"))
         request, signal_id = guard(lambda: missed_one(ws, store, cfg, body.text))
         worker.poke()
         events.changed()

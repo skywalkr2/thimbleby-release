@@ -46,15 +46,21 @@ def test_invalid_tags(tag):
 @pytest.mark.parametrize("root", [PurePosixPath("/fictional/repo"), PureWindowsPath(r"C:\fictional\repo")])
 def test_data_folder_layout(root):
     result = bundled_data(root)
-    assert tuple(destination for _, destination in result) == BUNDLED_FOLDERS
-    assert all(source == str(root / destination) for source, destination in result)
+    folders = tuple(destination for _, destination in result)
+    assert folders[: len(BUNDLED_FOLDERS)] == BUNDLED_FOLDERS
+    assert all(source == str(root / destination) for source, destination in result[: len(BUNDLED_FOLDERS)])
+    # The rest is the evaluation corpus's allowlist (tests/test_evaluation_corpus.py), under the internal resources.
+    assert all(f.startswith("engine/_shipped/evaluation-corpus/") for f in folders[len(BUNDLED_FOLDERS) :])
 
 
 def test_every_bundled_folder_is_in_the_repository_and_nothing_made_up_is_bundled():
     for folder in BUNDLED_FOLDERS:
         if folder != "web/dist":  # built before a freeze
             assert (REPO / folder).is_dir() and any((REPO / folder).rglob("*")), folder
+    # Only the allowlisted evaluation corpus is bundled from a fictional workspace, as internal resources and not as a
+    # workspace (`evaluation_corpus.yaml`, tests/test_evaluation_corpus.py).
     assert not any(f.startswith(("workspaces", "plugins/example")) for f in BUNDLED_FOLDERS)
+    assert not any(d.startswith("workspaces") for _, d in bundled_data(REPO))
     # No add-on is bundled but the kit's templates: the carriers and the arrival-day lookup are the core's own.
     assert not any(f.startswith("plugins/parcels") for f in BUNDLED_FOLDERS)
     # The folders of non-code files inside `engine/` are all there, so no data file is missing in a frozen app.
@@ -74,8 +80,15 @@ def test_opened_with_nothing_typed_the_frozen_entry_starts_the_app_and_with_argu
     desktop = types.ModuleType("engine.desktop")
     cli.main = lambda: calls.append("command") or 37
     desktop.main = lambda: calls.append("desktop") or 0
-    engine.cli, engine.desktop = cli, desktop
-    for name, module in (("engine", engine), ("engine.cli", cli), ("engine.desktop", desktop)):
+    made_up = types.ModuleType("engine.made_up")
+    made_up.hide_made_up = lambda: calls.append("made_up_hidden")
+    engine.cli, engine.desktop, engine.made_up = cli, desktop, made_up
+    for name, module in (
+        ("engine", engine),
+        ("engine.cli", cli),
+        ("engine.desktop", desktop),
+        ("engine.made_up", made_up),
+    ):
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr("multiprocessing.freeze_support", lambda: calls.append("freeze_support"))
     for argv, code, ran in (
@@ -88,7 +101,7 @@ def test_opened_with_nothing_typed_the_frozen_entry_starts_the_app_and_with_argu
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as result:
             runpy.run_path(str(BUILD / "launcher.py"), run_name="__main__")
-        assert result.value.code == code and calls == ["freeze_support", ran]
+        assert result.value.code == code and calls == ["freeze_support", "made_up_hidden", ran]
 
 
 @pytest.mark.parametrize("filename,system", [("thimbleby_macos.spec", "darwin"), ("thimbleby_windows.spec", "win32")])
@@ -280,14 +293,22 @@ def test_a_build_by_hand_takes_its_version_from_the_package_and_a_tag_from_the_t
     env_file = tmp_path / "github-env"
     monkeypatch.setenv("GITHUB_ENV", str(env_file))
     monkeypatch.setattr(sys, "argv", ["release_tools.py", "prepare"])
+    # The stamp goes where this test can see it, never into the repository's own catalog, where a source run would
+    # read it as a build's.
+    stamped: list[tuple[Path, str]] = []
+    monkeypatch.setattr(release_tools, "write_build_stamp", lambda path, env, maker="": stamped.append((path, maker)))
+    maker = release_tools.read_maker()
+    publisher = f"APP_PUBLISHER={maker['maker']}\nAPP_COPYRIGHT={maker['copyright']}\n"
     own = importlib.metadata.version("thimbleby")
     monkeypatch.delenv("RELEASE_TAG", raising=False)
     release_tools.main()
     assert env_file.read_text().startswith(f"APP_VERSION={own}\n")
+    assert env_file.read_text().endswith(publisher)
     env_file.write_text("")
     monkeypatch.setenv("RELEASE_TAG", "v1.2.3rc1")
     release_tools.main()
-    assert env_file.read_text() == "APP_VERSION=1.2.3rc1\nWINDOWS_VERSION=1.2.3\n"
+    assert env_file.read_text() == "APP_VERSION=1.2.3rc1\nWINDOWS_VERSION=1.2.3\n" + publisher
+    assert [(path.name, name) for path, name in stamped] == [("build.yaml", maker["maker"])] * 2
 
 
 CHANGELOG = """# Changelog
@@ -719,3 +740,12 @@ def test_the_update_check_makes_the_installed_copy_an_older_version_so_the_new_o
     script = (BUILD / "update_check.py").read_text()
     assert "serve_feed(Path(installer), system, feed_port, built)" in script
     assert "THIMBLEBY__UPDATES__TRUSTED_KEYS" in script
+
+
+def test_the_linux_proofs_stand_in_window_carries_the_script_folder_the_freeze_requires():
+    """The freeze refuses a window library with no script files (`freeze_common.py`); the Linux proof's stand-in once
+    had none, so the documented proof build failed until a scratch copy added one."""
+    stand_in = REPO / "deploy" / "desktop" / "proof" / "stub" / "webview"
+    assert (stand_in / "__init__.py").is_file()
+    assert any(p.is_file() for p in (stand_in / "js").rglob("*"))
+    assert "window library's script files" in (REPO / "deploy/desktop/build_support/freeze_common.py").read_text()

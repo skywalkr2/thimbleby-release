@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { ToastProvider } from "./lib/toasts";
 import { WordingProvider } from "./lib/wording";
 import { OwnRequestsProvider } from "./components/HandIn";
+import { listClosed, openList } from "./test-lists";
 
 /** A route's handler gets the request's body and its query. A route written without a query answers the same path with one. */
 export type Routes = Record<string, (body: unknown, query?: URLSearchParams) => unknown>;
@@ -31,6 +32,15 @@ export function fakeApi(routes: Routes) {
     calls.push({ route, body, headers: init?.headers });
     const [bare, query] = path.split("?");
     const handler = routes[route] ?? (query !== undefined ? routes[`${init?.method ?? "GET"} ${bare}`] : undefined);
+    // A test that is not about the line before work starts still gets one, so a start control it presses is not held waiting for it.
+    if (!handler && bare === "disclosure" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(taskDisclosure({ kind: "ask", task: null })), { status: 200, headers: { "content-type": "application/json" } });
+    // The compact account-health read says of each source what the source list says of it (proven by the server's tests), so a test that
+    // answers only the list gets the compact read made from it.
+    if (!handler && bare === "watch/account-health" && (init?.method ?? "GET") === "GET" && routes["GET watch"]) {
+      const list = (await routes["GET watch"](undefined, new URLSearchParams())) as S["WatchSourceView"][];
+      const compact = list.map((x) => ({ id: x.id, label: x.label, connector: x.connector, connector_label: x.connector_label, reads: x.reads, enabled: x.enabled, account: x.account, account_state: x.account_state, sides: x.sides, last: x.last ? { outcome: x.last.outcome, error_kind: x.last.error_kind, started_at: x.last.started_at, retry_at: x.last.retry_at } : null, read_at: x.read_at }));
+      return new Response(JSON.stringify(compact), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (!handler) return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
     // A handler may answer later (a promise), to stand for a slow server.
     const answer = await handler(body, new URLSearchParams(query ?? ""));
@@ -59,10 +69,10 @@ export function renderApp(ui: ReactNode, overrides: Record<string, string> = {},
 /** A status answer with nothing wrong, for tests to change a part of. */
 export function statusFixture(over: Partial<S["Status"]> = {}, parts: { backup?: Partial<S["BackupStatus"]>; spend?: Partial<S["SpendStatus"]>; ai?: S["AiState"]; assistant?: Partial<S["AssistantStatus"]> } = {}): S["Status"] {
   return {
-    backup: { configured: false, last_success: null, age_hours: null, needs_attention: false, last_error: null, encrypted: false, folder: parts.backup?.configured ? "/mnt/drive" : "", newest_hours: null, newest_at: null, problem: null, ...parts.backup },
+    backup: { configured: false, last_success: null, age_hours: null, needs_attention: false, last_error: null, encrypted: false, folder: parts.backup?.configured ? "/mnt/drive" : "", newest_hours: null, newest_at: null, problem: null, key_pending: false, place_asked: false, ...parts.backup },
     ai: parts.ai ?? { state: "ok", detail: null },
-    assistant: { last_run_at: null, last_run_failed: false, runs_today: [], queued: 0, oldest_queued_since: null, chains: [], paused: [], working_count: 0, loop_restarted_at: null, loop_stuck_since: null, ...parts.assistant },
-    spend: { today_usd: 0, month_usd: 0, per_day_usd: 2, per_month_usd: 30, warn: false, warn_today: false, warn_month: false, maybe_today_usd: 0, maybe_month_usd: 0, day_state: "normal", month_state: "normal", day_resets_at: "", month_resets_at: "", ...parts.spend },
+    assistant: { last_run_at: null, last_run_failed: false, runs_today: [], queued: 0, oldest_queued_since: null, chains: [], paused: [], working_count: 0, older_waiting: 0, older_held: 0, new_waiting: 0, loop_restarted_at: null, loop_stuck_since: null, ...parts.assistant },
+    spend: { today_usd: 0, month_usd: 0, per_day_usd: 2, per_month_usd: 30, warn: false, warn_today: false, warn_month: false, maybe_today_usd: 0, maybe_month_usd: 0, equivalent_today_usd: 0, equivalent_month_usd: 0, day_state: "normal", month_state: "normal", day_resets_at: "", month_resets_at: "", ...parts.spend },
     requests: { queued: 0, running: 0, review: 0, needs_you: 0 },
     version: 1,
     has_stages: false,
@@ -192,18 +202,14 @@ export function besidePane(options: { room?: boolean } = {}): void {
  */
 export async function snapshotOf(select: HTMLElement): Promise<HTMLElement> {
   const user = userEvent.setup();
-  const open = select.getAttribute("aria-expanded") === "true";
-  if (!open) await user.click(select);
-  // The panel draws after the click's own render, which on a busy machine can be a moment later.
-  const list = await waitFor(() => {
-    const found = document.getElementById(select.getAttribute("aria-controls") ?? "");
-    if (!found) throw new Error("The list did not open.");
-    return found;
-  }, { timeout: 10000 });
+  const list = await openList(user, select);
   const copy = list.cloneNode(true) as HTMLElement;
   // In a fragment of its own, so the names that point at other parts of the list (a group's heading) can be found.
   document.createDocumentFragment().appendChild(copy);
   await user.keyboard("{Escape}");
+  // The panel closes a moment after the key, on a busy machine as much as any: the list is settled shut before the test acts again,
+  // so its next click opens it afresh and never lands on the panel that is still going away.
+  await listClosed(select, list.id);
   return copy;
 }
 
@@ -267,3 +273,23 @@ export async function findThingRows(list: HTMLElement): Promise<HTMLElement[]> {
     return rows;
   });
 }
+
+/** The line shown before an add-on's kind of work starts: the account, its data path and the price state. */
+export const taskDisclosure = (over: Partial<S["DisclosureView"]> = {}): S["DisclosureView"] => ({
+  kind: "task",
+  task: "demo/polish",
+  side: null,
+  side_name: null,
+  spans_every_side: false,
+  record: null,
+  account: "main",
+  data_path: "remote",
+  price_state: "priced",
+  confirm_above_usd: 0.5,
+  go_needed: false,
+  level: "internal",
+  blocked_accounts: [],
+  history_results: 0,
+  parts: 0,
+  ...over,
+});

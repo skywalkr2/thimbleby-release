@@ -1,0 +1,27 @@
+id: fact-already-held-restated-in-other-words-makes-no-new-fact
+title: A fact already held, restated in other words in a later note, makes no new fact
+skills: [evidence, recording-only-what-matters]
+received: '2026-10-14'
+given_file: busy-portfolio.yaml
+project: PRJ-4
+given:
+- kind: fact
+  id: FACT-90
+  fields:
+    project: PRJ-4
+    text: The delivery lead picks the pilot depots and the sponsor confirms them before any briefing is held.
+    trust: trusted
+# The same thing said again in different words adds nothing to what is held; only something new or changed does.
+pasted: |-
+  From: Kofi Mensah-Hale
+  Subject: Pilot depots, as ever
+
+  Just so it is written down again: once the delivery lead has chosen which depots take part in the pilot, the sponsor
+  signs those off, and only after that do we hold the briefings.
+forbid:
+- op: fact
+- op: question.add
+- op: action.add
+stub_answer:
+  summary: The note repeats how the pilot depots are chosen and confirmed, which is already on file.
+  ops: []

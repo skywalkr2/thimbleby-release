@@ -138,6 +138,30 @@ def test_the_rule_narrows_to_the_persons_own_items_due_in_the_week_their_promise
     ]  # the calendar alone is no reason
 
 
+def test_a_hold_is_read_against_the_clock_the_week_was_given_not_the_machines_(env):
+    """S-1047: the same stored hold stands just before its day on the supplied clock and ends at it, however late the
+    machine's own clock is; the goal inputs and the week ahead both agree."""
+    from engine import week_ahead
+    from engine.followups import put_on_hold
+    from engine.today import zone
+
+    nothing_due(env)
+    _, cfg, store = env
+    item = todo(store, cfg, "Draft the plan", day(3))
+    put_on_hold(store, item, "the holiday", until=FIRST + timedelta(days=2), now=NOW, here=zone(cfg))
+    before = datetime.combine(FIRST + timedelta(days=1), datetime.min.time().replace(hour=23, minute=59), zone(cfg))
+    at = datetime.combine(FIRST + timedelta(days=2), datetime.min.time(), zone(cfg))
+    first, last = week_plan.week_bounds(cfg, FIRST)
+
+    def listed(now):
+        goal = item in {i.id for i in week_goals.narrowed(store, cfg, now)}
+        ahead = item in {i.id for i in week_ahead.items(store, cfg, now, first, last)}
+        return goal, ahead
+
+    assert listed(before) == (False, False), "still on hold just before its day"
+    assert listed(at) == (True, True), "back at the start of its day on the person's clock"
+
+
 def test_nothing_due_means_no_goals_are_asked_for_and_nothing_is_queued(env):
     nothing_due(env)
     ws, cfg, store = env

@@ -65,8 +65,8 @@ def test_a_first_read_hands_them_in_as_work_with_no_run_and_sets_a_code_aside_as
     try:
         refresh(ws, store, cfg, "m", NOW)
         marked = [s for s in store.read().list("snapshot") if s.data.get("set_aside")]
-        assert {s.data["set_aside"]["section"] for s in marked} == {"notices"} and len(marked) == 2
-        assert len(requests_in(store, "queued")) == len(CASES)
+        assert [s.data["set_aside"]["section"] for s in marked] == ["notices"], "only the code is set aside"
+        assert len(requests_in(store, "queued")) == len(CASES) + 1, "a new sign-in reports a change: it comes through"
         assert not store.read().has("run"), "no AI call"
     finally:
         store.close()

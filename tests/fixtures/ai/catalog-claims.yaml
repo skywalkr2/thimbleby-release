@@ -36,6 +36,8 @@ lockdown:
     - ["--sandbox", "read-only"]
     - ["--ignore-user-config"]
     - ["--ignore-rules"]
+    - ["-c", "features.shell_tool=false"]
+    - ["-c", "web_search=\"disabled\""]
 no_tool_denial_documented: {entry: gemini-cli, claim: "can't use"}
 # Messages the program prints, with what each means.
 program_messages:

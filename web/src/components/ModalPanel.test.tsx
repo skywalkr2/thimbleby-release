@@ -59,3 +59,24 @@ test("a dialog opens with the cursor in its first field, or on its heading when 
   );
   await waitFor(() => expect(screen.getByRole("heading", { name: "Short question" })).toHaveFocus());
 });
+
+test("putting focus back never takes it from a control the cursor was put on while it waited", async () => {
+  render(
+    <>
+      <div data-testid="page" inert>
+        <button type="button">The meeting</button>
+      </div>
+      <button type="button">The to-do</button>
+    </>,
+  );
+  const page = screen.getByTestId("page");
+  // The page is still inert after a dialog closed, so the meeting can't take focus yet and the helper waits.
+  restoreFocus(() => screen.getByRole("button", { name: "The meeting", hidden: true }));
+  await new Promise((done) => window.requestAnimationFrame(() => done(null)));
+  // Meanwhile the cursor is put on the to-do; then the page stops being inert.
+  screen.getByRole("button", { name: "The to-do" }).focus();
+  page.removeAttribute("inert");
+  for (let n = 0; n < 5; n += 1) await new Promise((done) => window.requestAnimationFrame(() => done(null)));
+  expect(screen.getByRole("button", { name: "The to-do" })).toHaveFocus();
+});
+

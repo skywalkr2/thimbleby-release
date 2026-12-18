@@ -8,7 +8,12 @@ Undo, or Keep and Decline for one held for the person). The conversation is kept
 it, oldest first. Nothing here writes knowledge or sends anything; the ask's own path does.
 
 What the assistant is sent about the conversation: the record's own fields (`steward.conversation.record_chars`), the
-latest `steward.conversation.recent_turns` exchanges word for word, and each older one as a single short line.
+latest `steward.conversation.recent_turns` exchanges word for word, and each older one as a single short line. An
+exchange in which the assistant asked the person something, and the person's reply, always stay word for word.
+
+A quick ask the person chose to continue becomes the first turn of a conversation: on the record it was opened from, or,
+with none, a thread of asks kept in Ask (`thread` names the first ask). Continuing creates no request and prices
+nothing.
 """
 
 from __future__ import annotations
@@ -47,13 +52,49 @@ _PERSON = re.compile(r"^[A-Z]+-\d+$")
 ANSWER_CHARS = 600
 
 
-def say(store: Any, kind: str, record_id: str, message: str) -> str:
-    """Queue the person's message about a record as an ask; returns the request's id."""
+def say(
+    store: Any,
+    kind: str,
+    record_id: str,
+    message: str,
+    *,
+    cfg: Any | None = None,
+    attached: list[str] | None = None,
+    pictures: list[str] | None = None,
+    unused: list[dict[str, str]] | None = None,
+) -> str:
+    """Queue the person's message about a record as an ask; returns the request's id.
+
+    A message may come with files and pictures the person added (`engine.conversation_attach`): `attached` are the
+    saved inputs made from files that were read, which must be on the conversation's side; `pictures` are kept files
+    whose reading is queued as the message's own first piece of work, which the message waits for; `unused` are those
+    that couldn't be used, each as {name, reason}, named under the message while it still goes."""
     words = message.strip()
     if not words:
         raise StoreError("Say something to ask.")
     if kind not in KINDS:
         raise StoreError("A conversation can be about a record that has a page of its own.")
+    attached, pictures = list(dict.fromkeys(attached or [])), list(dict.fromkeys(pictures or []))
+    place = None
+    if attached or pictures:
+        from engine import conversation_attach, conversation_sources, provenance, sides
+
+        if cfg is None:
+            raise ValueError("a message with attachments needs the workspace's settings")
+        view = store.read()
+        mine = conversation_sources.side_of(view, cfg, kind, record_id)
+        # Each must sit where this conversation's own attachments are saved: on its side, or on none when it has none.
+        expected = frozenset({mine}) if mine is not None else None
+        refused = StoreError("One of those attachments isn't one this conversation can use.")
+        for source_id in attached:
+            if view.get("source", source_id) is None or provenance.sides_of_source(view, cfg, source_id) != expected:
+                raise refused
+        for file_id in pictures:
+            kept = view.get("file", file_id)
+            if kept is None or sides.side_of_project(view, cfg, kept.data.get("project")) != mine:
+                raise refused
+        place = conversation_attach.place_of(store, cfg, kind, record_id)
+    now = store.clock()
     with store.transaction() as tx:
         if tx.get(kind, record_id) is None:
             raise StoreError(f"There is no {kind} {record_id}.")
@@ -65,12 +106,27 @@ def say(store: Any, kind: str, record_id: str, message: str) -> str:
                 "note": words,
                 "origin": "pm",
                 "state": "queued",
-                "waiting": "With the assistant, starting now",
-                "created_at": store.clock(),
+                "waiting": "Reading the picture first" if pictures else "With the assistant, starting now",
+                "created_at": now,
+                **({"attached": attached} if attached else {}),
+                **({"not_attached": [{"name": u["name"], "reason": u["reason"]} for u in unused]} if unused else {}),
             },
             _ASK,
         )
+        if pictures and place is not None:
+            from engine import conversation_attach
+
+            for file in pictures:
+                conversation_attach.queue_picture_reading(
+                    tx, made.id, file, project=place[0], level=place[1], now=_moment(now)
+                )
     return made.id
+
+
+def _moment(stamp: str) -> Any:
+    from datetime import datetime
+
+    return datetime.fromisoformat(stamp)
 
 
 def about(request: Any) -> tuple[str, str] | None:
@@ -81,10 +137,16 @@ def about(request: Any) -> tuple[str, str] | None:
     return None
 
 
+def _asks(view: Any) -> list[Any]:
+    """Every ask, matched in the database: a conversation and a thread are only ever asks, and the requests for other
+    work are never parsed."""
+    return view.find("request", {"task": "ask"})
+
+
 def turns(view: Any, kind: str, record_id: str, *, before: str | None = None) -> list[Any]:
     """The requests of a conversation on a record, oldest first, each one a message and what came of it; with `before`,
     only those made before the request with that id."""
-    found = [r for r in view.list("request") if about(r) == (kind, record_id) and not r.data.get("dismissed")]
+    found = [r for r in _asks(view) if about(r) == (kind, record_id) and not r.data.get("dismissed")]
     found.sort(key=lambda r: (str(r.data.get("created_at", "")), _number(r.id)))
     if before is not None:
         found = [r for r in found if _number(r.id) < _number(before)]
@@ -96,9 +158,94 @@ def _number(request_id: str) -> int:
     return int(tail) if tail.isdigit() else 0
 
 
+def thread_of(request: Any) -> str | None:
+    """The id of the first ask of the thread an ask belongs to, or None for an ask that is not in a thread."""
+    found = request.data.get("thread")
+    return str(found) if request.data.get("task") == "ask" and found else None
+
+
+def thread_turns(view: Any, head: str, *, before: str | None = None) -> list[Any]:
+    """The asks of a thread kept in Ask, oldest first; with `before`, only those made before the ask with that id."""
+    # Reading an answer marks its ask dismissed (its Today line is done); that never takes a message out of its thread.
+    found = [r for r in _asks(view) if thread_of(r) == head]
+    found.sort(key=lambda r: (str(r.data.get("created_at", "")), _number(r.id)))
+    if before is not None:
+        found = [r for r in found if _number(r.id) < _number(before)]
+    return found
+
+
+def _before(view: Any, request: Any) -> list[Any]:
+    """The asks that came before this one in its conversation: on its record, or in its thread."""
+    place = about(request)
+    if place is not None:
+        return turns(view, place[0], place[1], before=request.id)
+    head = thread_of(request)
+    return thread_turns(view, head, before=request.id) if head else []
+
+
 def _answer_of(view: Any, request_id: str) -> str:
     answers = view.find("answer", {"request": request_id})
     return str(answers[-1].data["text"]) if answers else ""
+
+
+def _asks_of(view: Any, request_id: str) -> str:
+    """What the assistant's answer asked the person, or empty."""
+    answers = view.find("answer", {"request": request_id})
+    return str(answers[-1].data.get("asks") or "") if answers else ""
+
+
+def carried_ids(view: Any, request: Any) -> list[str]:
+    """The saved inputs the conversation's first ask read or cited, which the person chose to carry on, in order.
+    Whether the request may read each is decided again when the packet is built."""
+    found: list[str] = []
+    for r in _before(view, request):
+        for source in r.data.get("carries") or []:
+            if source not in found:
+                found.append(str(source))
+    return found
+
+
+def continue_ask(ws: Any, store: Any, cfg: Any, request_id: str) -> tuple[str, str] | None:
+    """The person chose Continue in a conversation on an answered ask. The ask becomes the first turn of a conversation:
+    on the record it was opened from (returns that record), or, with none, of a thread kept in Ask (returns None). It
+    carries the saved inputs the ask read or cited that the conversation may read, never one from another side. No
+    request is made and nothing is priced; continuing again changes nothing."""
+    from engine import pointed_parts
+
+    view = store.read()
+    found = view.get("request", request_id)
+    if found is None or found.data.get("task") != "ask" or not view.find("answer", {"request": request_id}):
+        raise StoreError("There is no answer to carry on from.")
+    if (placed := about(found)) is not None:
+        return placed
+    if thread_of(found):
+        return None
+    opened = found.data.get("opened_from") or {}
+    place = (str(opened["kind"]), str(opened["id"])) if opened.get("kind") in KINDS and opened.get("id") else None
+    if place is not None and view.get(*place) is None:
+        place = None
+    answers = view.find("answer", {"request": request_id})
+    cited = [str(c["source"]) for c in answers[-1].data.get("cites", []) if c.get("source")]
+    read = [str(p["source"]) for p in (found.data.get("pointed") or {}).get("read", [])]
+    wanted = [s for s in dict.fromkeys([*read, *cited]) if view.get("source", s) is not None]
+    # What the conversation may read is what a message there may read: on the record, its side; in Ask, the ask's own.
+    stand_in = (
+        {**{k: v for k, v in found.data.items() if k != "side"}, "about": {"kind": place[0], "id": place[1]}}
+        if place
+        else dict(found.data)
+    )
+    allowed = [r.source for r in pointed_parts.carried(ws, store, cfg, stand_in, wanted).read]
+    with store.transaction() as tx:
+        cur = tx.get("request", request_id)
+        changes: dict[str, Any] = {"carries": allowed}
+        if place is not None:
+            # Reading the answer in Ask marked the ask dismissed; as a turn of a record's conversation it shows again.
+            changes["about"] = {"kind": place[0], "id": place[1]}
+            changes["dismissed"] = False
+        else:
+            changes["thread"] = request_id
+        tx.update("request", request_id, changes, _ASK, read_version=cur.version)
+    return place
 
 
 def _short(text: str, chars: int) -> str:
@@ -217,20 +364,30 @@ def _cut(text: str, chars: int) -> str:
 
 
 def earlier(store: Any, cfg: Any, request: Any) -> str:
-    """The conversation before this message: the latest exchanges word for word and each older one as a short line.
-    Empty for the first message."""
-    place = about(request)
-    if place is None:
-        return ""
+    """The conversation before this message: the latest exchanges word for word and each older one as a short line,
+    except that a question the assistant put to the person, with the person's reply, is always word for word. Empty for
+    the first message, and for an ask that is in no conversation."""
     view = store.read()
     rules = cfg.steward.conversation
-    before = turns(view, place[0], place[1], before=request.id)
+    before = _before(view, request)
     if not before:
         return ""
     split = len(before) - rules.recent_turns if rules.recent_turns else len(before)
-    older, recent = before[: max(split, 0)], before[max(split, 0) :]
-    parts = [f"- You were asked earlier: {_short(r.data.get('note') or '', rules.older_turn_chars)}" for r in older]
-    for r in recent:
+    split = max(split, 0)
+    asked_back = {i for i, r in enumerate(before) if _asks_of(view, r.id)}
+    whole = set(range(split, len(before))) | asked_back | {i + 1 for i in asked_back}
+    parts = []
+    for i, r in enumerate(before):
+        words = r.data.get("note") or ""
+        if i not in whole:
+            parts.append(f"- You were asked earlier: {_short(words, rules.older_turn_chars)}")
+            continue
         said = _answer_of(view, r.id) or "(no answer was given)"
-        parts.append(f"- Asked: {r.data.get('note') or ''}\n  You answered: {_short(said, ANSWER_CHARS)}")
+        lead = "Their reply to your question" if i - 1 in asked_back else "Asked"
+        lines = [f"- {lead}: {words}", f"  You answered: {_short(said, ANSWER_CHARS)}"]
+        if i in asked_back:
+            lines.append(f"  You asked them: {_asks_of(view, r.id)}")
+        parts.append("\n".join(lines))
+    if len(before) - 1 in asked_back:
+        parts.append("- The message below is their reply to your last question.")
     return "\n".join(parts)

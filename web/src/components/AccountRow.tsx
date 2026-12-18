@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "../lib/api";
-import type { AccountState } from "../lib/connections";
+import type { AccountSource, AccountState } from "../lib/connections";
 import { whenWords } from "../lib/coverage";
 import { useSignInWindow } from "../lib/sign-in-window";
 import { useToasts } from "../lib/toasts";
@@ -17,7 +17,7 @@ import { addonOfSignIn } from "./SignIns";
 import { refreshEverything } from "../lib/write";
 
 /** The words an account's state is said in. */
-export function useAccountWords(): (account: AccountState) => string {
+export function useAccountWords(): (account: AccountState<AccountSource>) => string {
   const { t } = useWords();
   return (account) => {
     const when = (iso: string) => whenWords(iso, new Date(), t);
@@ -33,7 +33,7 @@ export function useAccountWords(): (account: AccountState) => string {
 /** Signing in again to one account: the sign-in that renews it (its add-on's), the window that opens, and how it went. The
  * window is opened for that account's address, so another account signing in is refused rather than added. When the window has
  * finished, every list is read again and the person is told. */
-export function useSignInAgain(account: AccountState) {
+export function useSignInAgain(account: AccountState<AccountSource>) {
   const { t } = useWords();
   const client = useQueryClient();
   const { push } = useToasts();

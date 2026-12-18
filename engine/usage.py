@@ -23,6 +23,9 @@ class Spend:
     #: Of the totals, the estimates of calls that got no answer and may have been charged.
     maybe_today_usd: float = 0.0
     maybe_month_usd: float = 0.0
+    #: What the calls on flat-plan accounts would have cost on a key: estimates, never part of the totals or the limits.
+    equivalent_today_usd: float = 0.0
+    equivalent_month_usd: float = 0.0
     #: One of normal, approaching, reached, exceeded.
     day_state: str = "normal"
     month_state: str = "normal"
@@ -49,6 +52,7 @@ def spend(store: Store, cfg: Config, now: datetime | None = None) -> Spend:
     now = now or datetime.now(UTC)
     day, month = spending.totals(store, now)
     maybe_day, maybe_month = spending.may_have_been_charged(store, now)
+    equivalent_day, equivalent_month = spending.equivalent(store, now)
     budgets = cfg.ai.budgets
     return Spend(
         today_usd=day,
@@ -59,6 +63,8 @@ def spend(store: Store, cfg: Config, now: datetime | None = None) -> Spend:
         warn_month=month > 0 and month >= budgets.warn_at * budgets.per_month_usd,
         maybe_today_usd=maybe_day,
         maybe_month_usd=maybe_month,
+        equivalent_today_usd=equivalent_day,
+        equivalent_month_usd=equivalent_month,
         day_state=budget_state(day, budgets.per_day_usd, budgets.warn_at),
         month_state=budget_state(month, budgets.per_month_usd, budgets.warn_at),
         day_resets_at=(now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat(),

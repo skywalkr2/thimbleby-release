@@ -16,10 +16,12 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date
 from typing import Any, NamedTuple
 
+from engine import person_facts, sides
 from engine.config.schema import KnowledgeSettings
 from engine.language_words import language_words, shipped
 from engine.local_day import day_of
-from engine.records import Scope
+from engine.packet_bound import NO_MATCH, OVER_BUDGET, Chosen, Focus, Match, choose
+from engine.records import Scope, SectionBound
 from engine.untrusted import neutralize, outside_block, quoted_attribute
 
 HEADINGS = {
@@ -28,6 +30,7 @@ HEADINGS = {
     "glossary": "# Glossary",
     "input_rules": "# Standing rules for this input",
     "input_lessons": "# Lessons for this input",
+    "ranked_lessons": "# More lessons that match this input",
     "guesses": "# Learned from the user's corrections, not yet kept\n"
     "Apply these as guesses unless the input names someone else for the work.",
     "routing": "# Who answers what",
@@ -51,6 +54,7 @@ class PerInput(NamedTuple):
     left_out_by_scope: list[str]
     facts_left_out: int
     facts_chars: int = 0  # how many characters of `text` are the facts section
+    sections: list[SectionBound] = []  # what each section chosen within a budget looked at, kept and left out
 
 
 # ---- reading the records ---------------------------------------------------------------------------------------------
@@ -67,11 +71,65 @@ def _key(stored: Any) -> tuple[str, int, str]:
 
 
 def _active(view: Any, kind: str) -> list[Any]:
+    return _all_active(view, kind)
+
+
+def _all_active(view: Any, kind: str) -> list[Any]:
     return sorted((s for s in view.list(kind) if s.data.get("status") == "active"), key=_key)
 
 
 def _scope(stored: Any) -> Scope:
     return Scope.model_validate(stored.data.get("applies_to") or {})
+
+
+# ---- what is always kept, and the lessons chosen within a budget -----------------------------------------------------
+
+
+def is_correction(stored: Any) -> bool:
+    """Whether an entry came from one of the person's own corrections: it names the correction it was learned from, was
+    kept from one without a Keep, or is a guess waiting for one."""
+    data = stored.data
+    return bool(data.get("signal")) or data.get("activated") == "correction" or bool(data.get("guess_until_kept"))
+
+
+def recent_correction(stored: Any, today: date | None, days: int) -> bool:
+    """A correction made in the last `days` days (`knowledge.correction_days`): never left out of a run it fits."""
+    if today is None or not is_correction(stored):
+        return False
+    stamp = stored.data.get("kept_at") or stored.data.get("learned_at")
+    if not stamp:
+        return False
+    try:
+        return (today - day_of(stamp, UTC)).days <= days
+    except ValueError:
+        return False
+
+
+def _size(stored: Any, text_key: str = "text") -> int:
+    """About how many characters an entry's line takes, read without writing the line."""
+    return len(str(stored.data.get(text_key) or "")) + len(stored.id) + 8
+
+
+def _newest(stored: Any) -> str:
+    return str(stored.data.get("kept_at") or stored.data.get("learned_at") or "")
+
+
+def _lesson_match(focus: Focus, stored: Any) -> Match:
+    scope = _scope(stored)
+    return focus.match(str(stored.data.get("text") or ""), scope.people, scope.projects)
+
+
+def _workspace_lessons(view: Any, task_kind: str, keep: Callable[[Any], bool] | None) -> list[Any]:
+    """The active lessons that apply to the whole workspace for this task kind, by id."""
+    return [
+        s
+        for s in _all_active(view, "lesson")
+        if (keep is None or keep(s)) and _whole_workspace(_scope(s)) and _covers_task(_scope(s), task_kind)
+    ]
+
+
+def _over_budget(lessons: list[Any], settings: KnowledgeSettings) -> bool:
+    return sum(_size(s) for s in lessons) > settings.lessons_budget
 
 
 def _covers_task(scope: Scope, task_kind: str) -> bool:
@@ -146,7 +204,7 @@ def _said_as_names(
     return found
 
 
-def projects_named_in(view: Any, text: str, cfg: Any = None) -> list[str]:
+def projects_named_in(view: Any, text: str, cfg: Any = None, sides: frozenset[str] | None = None) -> list[str]:
     """The projects an input names in its own words: by name or alias as a whole phrase, or by a short form, the last
     word of the name (four letters or more) when no other project's name holds it, read as a name where it follows a
     leading word (`language.project_name_leads`: "the gala" for "Volunteer Gala"), is written with a capital in the
@@ -154,7 +212,9 @@ def projects_named_in(view: Any, text: str, cfg: Any = None) -> list[str]:
     short_form_object_leads`: "Gala tickets sold out"), plurals folded, case ignored. A word that only describes the
     project ("office" of "Office Move") and a capitalized word beside another capitalized word the name doesn't hold
     ("Office Depot", "Kitchen Aid") are never it. It leans toward naming: a project named by mistake sends a few lines
-    of what was learned for it, and one missed makes the person repeat a correction."""
+    of what was learned for it, and one missed makes the person repeat a correction. Two projects of the same name on
+    different sides are told apart by `sides` (the sides of what the words are about): the one on those sides is the one
+    named, and the same-named one on another side is not."""
     said = " ".join((text or "").casefold().split())
     if not said:
         return []
@@ -186,7 +246,20 @@ def projects_named_in(view: Any, text: str, cfg: Any = None) -> list[str]:
             for words, beside, need in places
         ):
             found.append(project.id)
-    return found
+    return _on_own_side(view, cfg, found, sides, names_of)
+
+
+def _on_own_side(view: Any, cfg: Any, found: list[str], sides: frozenset[str] | None, names_of: Any) -> list[str]:
+    """The projects named, without any that shares its name with a project on the words' own sides and is itself on
+    another side. With no sides known (or no configuration to place a project), nothing is dropped."""
+    if not sides or cfg is None or len(found) < 2:
+        return found
+    from engine import sides as sides_module
+
+    placed = {p: sides_module.side_of_project(view, cfg, p) for p in found}
+    forms = {p: {" ".join(n.casefold().split()) for n in names_of(view.get("project", p)) if n.strip()} for p in found}
+    own = [p for p in found if placed[p] in sides]
+    return [p for p in found if placed[p] in sides or not any(forms[p] & forms[o] for o in own) or placed[p] is None]
 
 
 def with_ancestors(view: Any, projects: Iterable[str]) -> list[str]:
@@ -301,14 +374,31 @@ def _leaves_first(rule: Any, scope: Scope, task_kind: str) -> int:
     return 2 if rule.data.get("origin") == "person" else 1
 
 
-def stable_section(view: Any, task_kind: str, settings: KnowledgeSettings) -> Stable:
+def stable_section(
+    view: Any,
+    task_kind: str,
+    settings: KnowledgeSettings,
+    keep: Callable[[Any], bool] | None = None,
+    today: date | None = None,
+) -> Stable:
     """The knowledge every run of this task kind is sent: active rules for the whole workspace, active lessons for
     the task kind, then the whole glossary while it has fewer terms than `glossary_all_below`. By id, with no dates or
     counts. A rule a stage check enforces is there as its one line only. Past `stable_budget`, rules leave one by one,
-    narrowest first, and are returned in `moved` for the per-input part to carry."""
+    narrowest first, and are returned in `moved` for the per-input part to carry. `keep` is false for an entry a bound
+    packet leaves out (one tied to another side, `engine.provenance`). When the workspace's lessons are past
+    `lessons_budget`, only those that came from a correction in the last `correction_days` (from `today`) are here and
+    the others are chosen for each input."""
+
+    def _active(view: Any, kind: str) -> list[Any]:
+        return [s for s in _all_active(view, kind) if keep is None or keep(s)]
+
     rules = [(r, _scope(r)) for r in _active(view, "rule")]
     rules = [(r, s) for r, s in rules if _stable_rule(s, task_kind)]
-    lessons = [s for s in _active(view, "lesson") if _whole_workspace(_scope(s)) and _covers_task(_scope(s), task_kind)]
+    lessons = _workspace_lessons(view, task_kind, keep)
+    if _over_budget(lessons, settings):
+        # Past the lessons budget the always-sent part keeps only the recent corrections, which every run is given; the
+        # rest are chosen for each input (`per_input_section`).
+        lessons = [s for s in lessons if recent_correction(s, today, settings.correction_days)]
     terms = [
         s
         for s in _active(view, "glossary_entry")
@@ -346,18 +436,68 @@ def stable_section(view: Any, task_kind: str, settings: KnowledgeSettings) -> St
     return Stable(text, ids, sorted(moved, key=_id_key))
 
 
-def lessons_for(view: Any, task_kind: str) -> tuple[str, list[str]]:
+def lessons_for(
+    view: Any,
+    task_kind: str,
+    hide: Callable[[Any], bool] | None = None,
+    reaches: Callable[[Any], bool] | None = None,
+    *,
+    focus: Focus | None = None,
+    settings: KnowledgeSettings | None = None,
+    today: date | None = None,
+    record: list[SectionBound] | None = None,
+) -> tuple[str, list[str]]:
     """Only the active lessons that cover this task kind, for a run whose packet carries no rules or glossary: the
-    section's text (empty when there are none) and the ids it holds."""
-    lessons = [s for s in _active(view, "lesson") if _whole_workspace(_scope(s)) and _covers_task(_scope(s), task_kind)]
+    section's text (empty when there are none) and the ids it holds. `hide` leaves out a lesson tied to a side the run
+    is not on (`provenance.knowledge_hider`); `reaches` lets in one the person kept for the run's own side
+    (`provenance.side_reach`), which names that side instead of the whole workspace."""
+    lessons = [
+        s
+        for s in _active(view, "lesson")
+        if (_whole_workspace(_scope(s)) or (reaches is not None and reaches(s)))
+        and _covers_task(_scope(s), task_kind)
+        and not (hide is not None and hide(s))
+    ]
+    if focus is not None and settings is not None:
+        chosen = _chosen_lessons(lessons, focus, settings, today)
+        lessons = chosen.kept
+        if record is not None:
+            record.append(chosen.bound)
     return _section(view, HEADINGS["lessons"], [(s, _entry_line(s)) for s in lessons]), [s.id for s in lessons]
 
 
-def all_guidance(view: Any) -> tuple[str, list[str], list[str]]:
+def _chosen_lessons(lessons: list[Any], focus: Focus, settings: KnowledgeSettings, today: date | None) -> Chosen[Any]:
+    """Lessons within `lessons_budget`: the recent corrections always, then the closest matches to the input."""
+    return choose(
+        "lessons",
+        lessons,
+        budget=settings.lessons_budget,
+        size=_size,
+        ident=lambda s: s.id,
+        match=lambda s: _lesson_match(focus, s),
+        newest=_newest,
+        always=lambda s: recent_correction(s, today, settings.correction_days),
+    )
+
+
+def all_guidance(
+    view: Any,
+    *,
+    focus: Focus | None = None,
+    settings: KnowledgeSettings | None = None,
+    today: date | None = None,
+    record: list[SectionBound] | None = None,
+) -> tuple[str, list[str], list[str]]:
     """Every active rule and lesson, whatever it applies to, for work that judges the guidance itself: the text (rules
-    first, then lessons, by id, with no dates or counts), the ids it holds, and the ids of the rules among them."""
+    first, then lessons, by id, with no dates or counts), the ids it holds, and the ids of the rules among them. With a
+    `focus` and `settings`, every rule is given and the lessons are chosen within `lessons_budget`."""
     rules = _active(view, "rule")
     lessons = _active(view, "lesson")
+    if focus is not None and settings is not None:
+        chosen = _chosen_lessons(lessons, focus, settings, today)
+        lessons = chosen.kept
+        if record is not None:
+            record.append(chosen.bound)
     text = "\n\n".join(
         part
         for part in (
@@ -419,6 +559,7 @@ def per_input_section(
     scope_projects: Iterable[str] | None = None,
     hide: Callable[[Mapping[str, Any]], bool] | None = None,
     about: Iterable[str] = (),
+    keep: Callable[[Any], bool] | None = None,
 ) -> PerInput:
     """The knowledge that depends on the input: rules narrowed to some projects or task kinds that cover it, rules a
     stage check enforces (in full) and rules that moved out of the stable part; lessons for its projects or people;
@@ -431,6 +572,10 @@ def per_input_section(
     (one made from a message the draft's reader may not see) is never shown. `about` names the records the run works
     on: the facts recorded about them (a fact's `about`) go with the projects' facts, under the same budget."""
     project_set, people_set, moved_set = set(projects), set(people), set(moved)
+
+    def _active(view: Any, kind: str) -> list[Any]:
+        return [s for s in _all_active(view, kind) if keep is None or keep(s)]
+
     scoped = set(scope_projects) if scope_projects is not None else project_set
     ids: list[str] = []
     left_out: set[str] = set()
@@ -458,6 +603,8 @@ def per_input_section(
             data = entry.data
             if data.get("status") != "proposed" or not data.get("guess_until_kept"):
                 continue
+            if keep is not None and not keep(entry):
+                continue
             scope = _scope(entry)
             if passes(entry, scope) and (_whole_workspace(scope) or bool(set(scope.projects) & scoped) or people_set):
                 guesses.append((entry, _guess_line(entry, view)))
@@ -472,6 +619,31 @@ def per_input_section(
             rules.append((rule, _rule_line(rule)))
     add(HEADINGS["input_rules"], rules)
 
+    bounds: list[SectionBound] = []
+    workspace = _workspace_lessons(view, task_kind, keep)
+    if _over_budget(workspace, settings):
+        # The workspace's lessons are past their budget: the recent corrections went with the always-sent part, and the
+        # rest are chosen for this input, the closest matches first.
+        recent = [s for s in workspace if recent_correction(s, today, settings.correction_days)]
+        room = max(0, settings.lessons_budget - sum(_size(s) for s in recent))
+        others = [s for s in workspace if s not in recent]
+        focus = Focus.of(people_set, scoped, text)
+        chosen = choose(
+            "lessons",
+            others,
+            budget=room,
+            size=_size,
+            ident=lambda s: s.id,
+            match=lambda s: _lesson_match(focus, s),
+            newest=_newest,
+        )
+        add(HEADINGS["ranked_lessons"], [(s, _entry_line(s)) for s in chosen.kept])
+        bounds.append(
+            chosen.bound.model_copy(
+                update={"candidates": len(workspace), "kept": chosen.bound.kept + len(recent)},
+            )
+        )
+
     lessons = []
     for lesson in _active(view, "lesson"):
         scope = _scope(lesson)
@@ -479,8 +651,14 @@ def per_input_section(
             lessons.append((lesson, _entry_line(lesson)))
     add(HEADINGS["input_lessons"], lessons)
 
+    # A person's team is read on the side the input is on (the one side its projects share), never another side's.
+    input_sides = {top for p in project_set if (top := sides.top_of(view, p))}
+    input_side = next(iter(input_sides)) if len(input_sides) == 1 else None
     teams = {
-        t for pid in people_set if (person := view.get("person", pid)) is not None and (t := person.data.get("team"))
+        t
+        for pid in people_set
+        if (person := view.get("person", pid)) is not None
+        and (t := person_facts.value(person.data, "team", input_side))
     }
     routing = []
     for entry in _active(view, "routing_entry"):
@@ -530,15 +708,17 @@ def per_input_section(
             terms.append((entry, _term_line(entry)))
     add(HEADINGS["input_glossary"], terms)
 
-    fact_text, fact_ids, cut = (
+    fact_text, fact_ids, cut, fact_bound = (
         _facts_section(view, project_set, text, today, settings.facts_budget, scoped, hide, set(about))
         if facts
-        else ("", [], 0)
+        else ("", [], 0, None)
     )
     if fact_text:
         sections.append(fact_text)
         ids.extend(fact_ids)
-    return PerInput("\n\n".join(sections), ids, sorted(left_out, key=_id_key), cut, len(fact_text))
+    if fact_bound is not None:
+        bounds.append(fact_bound)
+    return PerInput("\n\n".join(sections), ids, sorted(left_out, key=_id_key), cut, len(fact_text), bounds)
 
 
 def _facts_section(
@@ -550,7 +730,7 @@ def _facts_section(
     scoped: set[str] | None = None,
     hide: Callable[[Mapping[str, Any]], bool] | None = None,
     about: set[str] | None = None,
-) -> tuple[str, list[str], int]:
+) -> tuple[str, list[str], int, SectionBound | None]:
     """The input's projects' facts that no newer fact replaces, key facts first, then by how many of the input's words
     and ids they share, then newest; cut at `budget` characters with the count of those left out said. A fact of a
     project above them (`scoped` holds the projects and their ancestors) goes too when it is marked as reaching the
@@ -558,9 +738,9 @@ def _facts_section(
     works on (`about`) goes with them."""
     from engine.facts import replaced_ids
 
-    facts = view.list("fact")
-    replaced = replaced_ids(facts, hide)
     above = (scoped or projects) - projects
+    facts, replacing = _fact_candidates(view, projects | above, about or set())
+    replaced = replaced_ids(replacing, hide)
     mine = [
         f
         for f in facts
@@ -573,7 +753,7 @@ def _facts_section(
         )
     ]
     if not mine:
-        return "", [], 0
+        return "", [], 0, None
     words = _overlap_words(text)
 
     def when(fact: Any) -> date | None:
@@ -610,8 +790,54 @@ def _facts_section(
         shown.append((fact, rendered))
         used += len(rendered) + 1
     cut = len(mine) - len(shown)
+    left = [f for f in mine if f.id not in {k.id for k, _ in shown}]
+    why: dict[str, int] = {}
+    for f in left:
+        reason = OVER_BUDGET if words & _overlap_words(f.data["text"]) or f.data.get("key") else NO_MATCH
+        why[reason] = why.get(reason, 0) + 1
+    bound = SectionBound(
+        section="facts",
+        candidates=len(mine),
+        kept=len(shown),
+        left_out=cut,
+        why=why,
+        left_out_ids=[f.id for f in left[:100]],
+    )
     lines = [HEADINGS["facts"], *(rendered for _, rendered in shown)]
     if cut:
         on = "this work" if about else "this project" if len(projects) == 1 else "these projects"
         lines.append(f"- {cut} more {'fact' if cut == 1 else 'facts'} on {on}; ask to search for them")
-    return "\n".join(lines), [f.id for f, _ in shown], cut
+    return "\n".join(lines), [f.id for f, _ in shown], cut, bound
+
+
+def _fact_candidates(view: Any, projects: set[str], about: set[str]) -> tuple[list[Any], list[Any]]:
+    """The facts that can be for these projects or about these records, and the facts that replace another one (which
+    decide what is replaced). Read by their project and record in the database, not by reading every fact, where the
+    view can; a view that can't gives every fact for both."""
+    if not hasattr(view, "sql") or not hasattr(view, "get_many"):
+        every = view.list("fact")
+        return every, every
+    ids: set[str] = set()
+    for field, wanted in (("project", sorted(projects)), ("about", sorted(about))):
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            ids.update(
+                row[0]
+                for row in view.sql(
+                    f"SELECT id FROM records WHERE kind='fact' AND deleted=0 AND json_extract(data, '$.{field}') "
+                    f"IN ({marks})",
+                    tuple(chunk),
+                )
+            )
+    replacing = {
+        row[0]
+        for row in view.sql(
+            "SELECT id FROM records WHERE kind='fact' AND deleted=0 AND json_extract(data, '$.supersedes') IS NOT NULL"
+        )
+    }
+    found = view.get_many("fact", ids | replacing)
+    return (
+        sorted((found[i] for i in ids if i in found), key=_key),
+        [found[i] for i in sorted(replacing) if i in found],
+    )

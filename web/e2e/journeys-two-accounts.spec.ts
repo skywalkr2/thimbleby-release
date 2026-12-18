@@ -105,7 +105,7 @@ test.describe.serial("journey: two accounts under a rate limit", () => {
     await main.locator("#ai-key").fill("a-made-up-key");
     await main.getByRole("textbox", { name: "Service address" }).fill(info.ai_base_url);
     await main.getByRole("textbox", { name: "Service address" }).blur();
-    await expect(main.getByText("Works. Ready to use.")).toBeVisible(LOADED);
+    await expect(main.getByText("Works. The check passed.")).toBeVisible(LOADED);
     await main.getByRole("radio", { name: /^Yes/ }).check();
     await main.getByRole("button", { name: "Continue" }).click();
     await turnOnAndGoOn(main);

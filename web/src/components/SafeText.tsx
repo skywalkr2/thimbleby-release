@@ -1,6 +1,6 @@
 // Rendering text that may come from outside content. Never raw HTML: everything is a text node. "- " lines become a
 // list, "Label: url" lines become a named link, and every link shows its real domain so a label can't disguise it.
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { plainDates } from "../lib/read";
 import { useWords } from "../lib/wording";
 
@@ -111,21 +111,40 @@ export function SourceText(props: { text: string }) {
   return <div className="source-text">{readableSource(props.text, t)}</div>;
 }
 
+/** The words of a source with the quoted passage marked. Opened for reading at the quote: the box scrolls to it (a long message
+ * does not open at its top), and a line says which line of how many it is on. Nothing in it can be edited. */
 export function Highlighted(props: { text: string; quote: string }) {
   const { t } = useWords();
   const plain = (text: string) => readableSource(text, t);
   const found = findQuote(props.text, props.quote);
+  const box = useRef<HTMLDivElement>(null);
+  const start = found?.[0];
+  useEffect(() => {
+    const area = box.current;
+    const mark = area?.querySelector<HTMLElement>("mark");
+    if (!area || !mark) return;
+    // The quote sits a third of the way down the box, with the lines before it still in view.
+    const top = mark.getBoundingClientRect().top - area.getBoundingClientRect().top + area.scrollTop;
+    area.scrollTop = Math.max(0, top - area.clientHeight / 3);
+  }, [start, props.text]);
   if (!found) return <div className="source-text">{plain(props.text)}</div>;
-  const [start, end] = found;
+  const [from, end] = found;
+  const line = props.text.slice(0, from).split("\n").length;
+  const total = props.text.split("\n").length;
   return (
-    <div className="source-text">
-      {plain(props.text.slice(0, start))}
-      <mark>
-        <span className="sr">{t("source.quote_start")}</span>
-        {plain(props.text.slice(start, end))}
-        <span className="sr">{t("source.quote_end")}</span>
-      </mark>
-      {plain(props.text.slice(end))}
-    </div>
+    <>
+      <p className="src" data-quote-line="">
+        {t("source.at_line", { n: String(line), total: String(total) })}
+      </p>
+      <div className="source-text" ref={box} tabIndex={0} role="region" aria-label={t("source.at_line", { n: String(line), total: String(total) })}>
+        {plain(props.text.slice(0, from))}
+        <mark>
+          <span className="sr">{t("source.quote_start")}</span>
+          {plain(props.text.slice(from, end))}
+          <span className="sr">{t("source.quote_end")}</span>
+        </mark>
+        {plain(props.text.slice(end))}
+      </div>
+    </>
   );
 }

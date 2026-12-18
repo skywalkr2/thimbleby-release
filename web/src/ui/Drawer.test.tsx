@@ -118,3 +118,36 @@ test("a drawer opens with the cursor in its first field, or on its heading when 
   );
   await waitFor(() => expect(screen.getByRole("heading", { name: "What this means" })).toHaveFocus());
 });
+
+test("browser Back closes an open drawer and stays on the screen", async () => {
+  const user = userEvent.setup();
+  const onClosed = vi.fn();
+  render(<Demo onClosed={onClosed} />);
+  const before = window.location.href;
+  const opener = screen.getByRole("button", { name: "Open drawer" });
+  await user.click(opener);
+  const dialog = await screen.findByRole("dialog", { name: "Add a person" });
+  // Opening added one history entry for Back to take off.
+  expect(window.history.state).toMatchObject({ backCloses: expect.any(Number) });
+  window.history.back();
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(onClosed).toHaveBeenCalledTimes(1);
+  // The address is the screen's own, and the cursor is back on the control that opened the drawer.
+  expect(window.location.href).toBe(before);
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
+test("browser Back with unsaved text asks first and keeps the drawer open, with Back still closing it afterwards", async () => {
+  const user = userEvent.setup();
+  const onClosed = vi.fn();
+  render(<Demo dirty onClosed={onClosed} />);
+  await user.click(screen.getByRole("button", { name: "Open drawer" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a person" });
+  window.history.back();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/discard/i);
+  expect(dialog).toBeInTheDocument();
+  expect(onClosed).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(onClosed).toHaveBeenCalledTimes(1);
+});

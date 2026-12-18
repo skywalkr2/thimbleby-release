@@ -16,7 +16,7 @@ from tests.test_sign_in import AUTH
 from tests.test_sign_in import signing as signing  # noqa: F401 - the fixture
 from tests.test_sign_in_sources import READING, _app, _with_sources, sign_in, sources
 
-DEMO = Path(__file__).resolve().parent.parent / "workspaces" / "demo-a"
+DEMO = Path(__file__).resolve().parent / "workspaces" / "made-up-a"
 CASE = "deleted-booking-confirmation-reaches-the-schedule-no-todo"
 
 
@@ -37,7 +37,7 @@ def _one(**more):
 
 
 def test_the_version_is_the_one_with_roles():
-    assert PLUGIN_API_VERSION == "0.3.107"
+    assert PLUGIN_API_VERSION == "0.3.111"
 
 
 def test_a_role_is_kept_and_the_old_sent_flag_reads_as_the_sent_role(signing):  # noqa: F811

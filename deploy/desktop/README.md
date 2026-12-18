@@ -7,7 +7,7 @@ tray or menu-bar item and the app on their own workspace in the app-data folder,
 
 A `v*` tag, or **Run workflow** on the workflow's page in the repository's Actions tab, runs two jobs:
 
-1. `package` (Linux): the lint, the tests and the self-check, the web screens, the wheel and its constraints, and the demo
+1. `package` (Linux): the lint, the tests and the self-check, the web screens, the wheel and its constraints, and the fresh-workspace
    smoke test. For a tag only, it then attaches them to a release (as it did before). It keeps the screens and the filled
    `catalog/product.yaml` as an artifact for the next job.
 2. `desktop` (one native runner each), only after `package` passed:
@@ -68,7 +68,10 @@ The folders listed in `build_support/build_model.py` (`BUNDLED_FOLDERS`), at the
 resource root, where `engine/shipped.py` and `engine/plugin_host.py` look: the built screens, the starting templates, the
 catalog, the non-code folders of `engine/`, and `plugins/kit`. The engine, API, the kit, the web server and the tray
 library are collected by name (`freeze_common.py`). **Not bundled:** the fictional workspaces and the example plugin (nothing
-made-up ships). A missing folder, or missing screens, fails the build.
+made-up ships). **One exception, the evaluation corpus:** the folders `build_support/evaluation_corpus.yaml` allowlists from the
+fictional test data's `made-up-b` (cases, learning pairs, scenarios, replays, and the settings and records a case run starts from) go into
+`engine/_shipped/evaluation-corpus`, an internal folder that is not a workspace, so the skill check finds the same cases as in
+the checkout. Nothing else of `tests/workspaces/` ships. A missing folder, or missing screens, fails the build.
 
 ## Choices
 
@@ -105,12 +108,18 @@ window and tray need a display, so the proof freezes with stand-in `webview` and
 uses; the icon waits until stopped). Everything else is the app's own:
 
 ```sh
-uv venv --python 3.13 /tmp/try/venv
-uv pip install --python /tmp/try/venv/bin/python --require-hashes -r deploy/desktop/build_support/locks/linux-x64.txt
-uv pip install --python /tmp/try/venv/bin/python --no-deps --no-build-isolation .
-APP_VERSION=0.1.0 PYTHONPATH=deploy/desktop/proof/stub /tmp/try/venv/bin/python -m PyInstaller --noconfirm --clean \
-  --distpath /tmp/try/dist --workpath /tmp/try/build deploy/desktop/build_support/thimbleby_linux.spec
-/tmp/try/venv/bin/python deploy/desktop/build_support/smoke_frozen.py /tmp/try/dist/Thimbleby/Thimbleby
+npm --prefix web run build                      # the screens the freeze bundles
+deploy/desktop/proof/build_linux.sh <empty folder>   # venv from the lock, the app, the freeze, the smoke start
+```
+
+The stand-in `webview` carries an empty `js/` folder, since the freeze refuses a window library without its script files.
+The packaged proofs drive the frozen app as a Finder start would, through `deploy/desktop/proof/packaged.py`: an empty
+home folder, the restricted path, the session the app gives for its install token, and the menu's Quit through the
+launcher's loopback control. `batch_1a.py` is Batch 1A's evidence (a script agent through its interpreter, open files
+under sustained work, the skill check's states); each writes `report.json` in the folder it is given:
+
+```sh
+uv run python deploy/desktop/proof/batch_1a.py <folder>/dist/Thimbleby/Thimbleby 8872 <output folder>
 ```
 
 ## The window, the menu-bar item and the check in a desktop session

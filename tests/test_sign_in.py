@@ -2,6 +2,7 @@
 its page with PKCE, takes the answer at its own callback, keeps the tokens on this computer, renews them, and gives
 the plugin's connector a current token. A sign-in that can't be renewed reads as an auth failure."""
 
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -147,3 +148,45 @@ def test_the_service_sends_the_person_back_without_a_session_header(signing):
     forged = bare.get(f"{api}/sign-ins/callback", params={"state": "made-up", "code": "good"})
     assert "sign_in=expired" in landing(forged)
     assert bare.get(f"{api}/sign-ins").status_code == 401  # everything else still needs a session
+
+
+def test_two_threads_renewing_at_once_renew_once_and_a_good_renewal_is_never_kept_as_withdrawn(tmp_path):
+    import threading
+
+    from engine import sign_in as flow
+
+    s = flow.SignIn("p", "p/x", "X", f"{AUTH}/a", f"{AUTH}/t", ("read",), "client-id")
+    keys = tmp_path / "keys"
+    now = 1_000_000.0
+    flow.keep(
+        keys, s, {"access_token": "old", "expires_at": now + 10, "refresh_token": "r1", "account": "a@example.com"}
+    )
+    both_inside = threading.Barrier(2)
+    posts: list[str] = []
+
+    class Web:
+        """A service that rotates its refresh tokens: a refresh token works once."""
+
+        def post(self, url, data):
+            posts.append(data["refresh_token"])
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_inside.wait(timeout=0.3)  # without a lock on the file, both threads get here together
+            if data["refresh_token"] != "r1" or len(posts) > 1:
+                raise ConnectorError("auth", "the refresh token was already used")
+            return httpx.Response(200, json={"access_token": "new", "expires_in": 3600, "refresh_token": "r2"})
+
+    results: list[object] = []
+
+    def renew():
+        try:
+            results.append(flow.access_token(keys, s, Web(), "client-id", None, now=now, account="a@example.com"))
+        except Exception as err:  # the test reports what each thread got
+            results.append(err)
+
+    threads = [threading.Thread(target=renew) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert results == ["new", "new"], results
+    assert posts == ["r1"], "renewed once"
+    assert flow.kept(keys, s, "a@example.com")["refresh_token"] == "r2"
+    assert not flow.kept(keys, s, "a@example.com").get("refused")

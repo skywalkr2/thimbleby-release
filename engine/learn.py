@@ -582,15 +582,16 @@ def _later(
     """The requests, oldest first, that were handed in after `since` and changed some of the same records: at most the
     configured number of the most recent. The input the work was made from (and its redo) isn't one, mail set aside as
     not work is left out, and so is learning itself."""
-    from engine.set_aside import learnable
+    from engine.set_aside import learnable_record
 
     view = store.read()
-    allowed = {r.id for r in learnable(view, "request")}
     found: list[tuple[datetime, Any]] = []
-    for changeset in view.list("changeset"):
-        request = view.get("request", changeset.data["request"])
+    # Only the changes made on the day of `since` or after it (with a margin for a stamp's zone) are read.
+    first_day = (since.date() - timedelta(days=3)).isoformat()
+    for changeset in view.made_since("changeset", first_day):
+        request = learnable_record(view, "request", changeset.data["request"])
         created = _when(changeset.data["created_at"])
-        if request is None or request.id not in allowed or created <= since or not request.data.get("source"):
+        if request is None or created <= since or not request.data.get("source"):
             continue
         if is_learning(request.data["task"]) or (
             original is not None and request.data["source"] == original.data.get("source")
@@ -646,8 +647,9 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     from engine.names import PacketPeople
     from engine.ops import reach_choices, reference_for
     from engine.packet import Packet, PacketRefused, _guidance, _people, _projects, _task
+    from engine.packet_bound import Bound, Focus
     from engine.prompts import render
-    from engine.set_aside import learnable
+    from engine.set_aside import learnable_record
 
     view = store.read()
     signal = view.get("signal", signal_of(req.data) or "")
@@ -657,19 +659,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     changeset, original = _original(view, data)
     limit = cfg.dispatch.knowledge.learn_input_chars
 
-    guidance_text, guidance_ids, rule_ids = all_guidance(view)
     instructions = render(kind.prompt, {"assistant_name": cfg.workspace.assistant_name}, ws.root, kind.prompt_file)
-    stable = "\n\n".join(
-        part
-        for part in (
-            "# Op reference\n" + reference_for(list(kind.ops), store.plugins.ops, reach=reach_choices(store.plugins)),
-            "# Practice\n" + _guidance(kind),
-            guidance_text,
-            "# People\n" + _people(store, cfg),
-            "# Projects\n" + _projects(store, cfg),
-        )
-        if part.strip()
-    )
 
     made = day_of(_when(data["at"]), zone_of(cfg)).isoformat()
     parts = [
@@ -738,8 +728,7 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     level = "internal"
     if original is not None:
         level = _data_level(store, original.data)
-        readable = {r.id for r in learnable(view, "request")}
-        block = _input_block(store, ws, original, limit) if original.id in readable else ""
+        block = _input_block(store, ws, original, limit) if learnable_record(view, "request", original.id) else ""
         if block:
             parts.append("# The input the assistant read\n" + block)
     baseline = changeset if changeset is not None else original
@@ -754,7 +743,32 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
             level = raised if LEVELS.index(raised) > LEVELS.index(level) else level
 
     request = "\n\n".join(parts)
-    log = RunKnowledge(given=guidance_ids, stable_chars=len(guidance_text), rules_present=rule_ids)
+    # The guidance and the people are chosen within their budgets by what the correction is about (design 6.6): every
+    # rule, the recent corrections, and the lessons and people that match the correction, its item and its words.
+    shown_projects = [i["project"] for i in items if isinstance(i.get("project"), str)]
+    focus = Focus.of(
+        {*named, *people.mentioned_in(f"{note}\n{now}\n{did}"), *(i for k, i in records if k == "person")},
+        shown_projects,
+        f"{note}\n{now}\n{did}",
+    )
+    bound = Bound(focus, cfg.dispatch.knowledge)
+    guidance_text, guidance_ids, rule_ids = all_guidance(
+        view, focus=focus, settings=cfg.dispatch.knowledge, today=today, record=bound.sections
+    )
+    stable = "\n\n".join(
+        part
+        for part in (
+            "# Op reference\n" + reference_for(list(kind.ops), store.plugins.ops, reach=reach_choices(store.plugins)),
+            "# Practice\n" + _guidance(kind),
+            guidance_text,
+            "# People\n" + _people(store, cfg, bound=bound),
+            "# Projects\n" + _projects(store, cfg),
+        )
+        if part.strip()
+    )
+    log = RunKnowledge(
+        given=guidance_ids, stable_chars=len(guidance_text), rules_present=rule_ids, sections=bound.sections
+    )
     task = replace(_task(cfg, store, kind, instructions, stable, request), knowledge=log.model_dump())
     return Packet(
         task,

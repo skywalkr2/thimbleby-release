@@ -28,12 +28,12 @@ from engine.storage import Store, StoreError
 from engine.storage.export import export_data, import_data
 from engine.workspace import HISTORY
 
-FIXTURES = (REPO / "workspaces" / "demo-a", REPO / "workspaces" / "demo-b")
+FIXTURES = (REPO / "tests" / "workspaces" / "made-up-a", REPO / "tests" / "workspaces" / "made-up-b")
 
 
 def check_workspace_fixture(ws_root: Path, *, plugins: bool = True, history: bool = False) -> list[Finding]:
     """A fictional workspace's config validates, its data imports, its references resolve and it round-trips. With
-    `history`, the data is the history the demo opens on (a full export with its ledger)."""
+    `history`, the data is the workspace's own history (a full export with its ledger)."""
     name = ws_root.name
     findings: list[Finding] = []
     try:
@@ -42,7 +42,7 @@ def check_workspace_fixture(ws_root: Path, *, plugins: bool = True, history: boo
             cfg.workspace.plugins.enabled = []
             cfg.stages.types = {kind: value for kind, value in cfg.stages.types.items() if "/" not in kind}
     except ConfigError as err:
-        return [Finding("fixture", f"workspaces/{name}/config", 0, str(err))]
+        return [Finding("fixture", f"tests/workspaces/{name}/config", 0, str(err))]
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         shutil.copytree(ws_root / "config", tmp_path / "config")
@@ -67,13 +67,13 @@ def check_workspace_fixture(ws_root: Path, *, plugins: bool = True, history: boo
             export_data(second, tmp_path / "export-2")
             second.close()
         except StoreError as err:
-            return [Finding("fixture", f"workspaces/{name}/data", 0, str(err))]
+            return [Finding("fixture", f"tests/workspaces/{name}/data", 0, str(err))]
 
         def contents(folder: Path) -> dict[str, bytes]:
             return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
         if contents(tmp_path / "export-1") != contents(tmp_path / "export-2"):
-            findings.append(Finding("roundtrip", f"workspaces/{name}/data", 0, "export round trip differs"))
+            findings.append(Finding("roundtrip", f"tests/workspaces/{name}/data", 0, "export round trip differs"))
     return findings
 
 
@@ -147,7 +147,7 @@ def _check_references(store: Store, name: str) -> list[Finding]:
                         findings.append(
                             Finding(
                                 "fixture",
-                                f"workspaces/{name}/data/{kind}.json",
+                                f"tests/workspaces/{name}/data/{kind}.json",
                                 0,
                                 f"{stored.id}.{field} points to missing {' or '.join(kinds_named)} {value}",
                             )
@@ -172,7 +172,7 @@ def run(private_workspace: Path | None = None, *, out: Callable[[str], None] = p
     private = _private_checks()
     checks += private
     checks += [(f"workspace {ws.name}", lambda ws=ws: check_workspace_fixture(ws)) for ws in FIXTURES]
-    checks += [(f"demo history {ws.name}", lambda ws=ws: check_workspace_fixture(ws, history=True)) for ws in FIXTURES]
+    checks += [(f"history {ws.name}", lambda ws=ws: check_workspace_fixture(ws, history=True)) for ws in FIXTURES]
     checks += [(f"core alone {ws.name}", lambda ws=ws: check_workspace_fixture(ws, plugins=False)) for ws in FIXTURES]
     checks.append(("fresh workspace", check_fresh_workspace))
     checks.append(("bundled manifests", check_manifests))

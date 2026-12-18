@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act as inAct, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -16,11 +16,17 @@ import { FollowUps } from "./FollowUps";
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The exact-send check the review asks for before Approve and send or Copy: every recipient and address read. */
+const tickReview = async () => {
+  const box = await screen.findByRole("checkbox", { name: "I checked every recipient and address" });
+  if (!(box as HTMLInputElement).checked) await userEvent.click(box);
+};
+
 function show(acts: Act[], extra: Routes = {}) {
   besidePane();
   const calls = fakeApi({ "GET acts": (_b, q) => actsAnswer(acts, q), "GET followups": () => [], ...extra });
-  renderApp(<FollowUps />);
-  return { calls };
+  const view = renderApp(<FollowUps />);
+  return { calls, client: view.client };
 }
 
 const sent = (status: Act["status"] = "sent") => ({ id: "XACT-1", status, reason: null, changeset: null });
@@ -191,6 +197,7 @@ describe("Approve and send", () => {
     expect(within(pane).getByText("You haven't written to them before.")).toBeInTheDocument();
     expect(within(pane).getByText("They are outside the people in your workspace.")).toBeInTheDocument();
     await user.click(within(pane).getByRole("checkbox", { name: "I know about Ana Example (ana@example.com)" }));
+    await tickReview();
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
   });
 
@@ -212,6 +219,7 @@ describe("Approve and send", () => {
     });
     const pane = await screen.findByRole("complementary");
     await user.click(within(pane).getByRole("checkbox", { name: /I know about Ana Example/ }));
+    await tickReview();
     await user.click(within(pane).getByRole("button", { name: "Approve and send" }));
     const dialog = await screen.findByRole("dialog", { name: "Send this message to Ana Example now?" });
     // Nothing has gone before the person says so.
@@ -228,6 +236,7 @@ describe("Approve and send", () => {
   test("Cancel in the confirm sends nothing", async () => {
     const user = userEvent.setup();
     const { calls } = show([actFixture()]);
+    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Approve and send" }));
     const dialog = await screen.findByRole("dialog", { name: "Send this message to Ana Example now?" });
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -251,6 +260,7 @@ describe("Approve and send", () => {
     show([actFixture()], {
       "POST acts/XACT-1/approve": () => new Refuse(409, "this act is different from the one you were shown; look at it again"),
     });
+    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Approve and send" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
     expect(await screen.findByText(/different from the one you were shown/)).toBeInTheDocument();
@@ -275,7 +285,7 @@ describe("Approve and send", () => {
 });
 
 describe("a message held for crediting the assistant, or without a subject", () => {
-  test("it waits with Reword and the name is a person, and saying so adds them and asks for the person's yes", async () => {
+  test("it waits with Edit draft and the name is a person, and saying so adds them and asks for the person's yes", async () => {
     const user = userEvent.setup();
     const held = actFixture({ withheld: "Held back: the message to Ana credits Echo.", credited_name: "Echo" });
     const { calls } = show([held], {
@@ -283,7 +293,7 @@ describe("a message held for crediting the assistant, or without a subject", () 
     });
     const pane = await screen.findByRole("complementary");
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
-    expect(within(pane).getByRole("button", { name: "Reword" })).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Edit draft" })).toBeInTheDocument();
     await user.click(within(pane).getByRole("button", { name: "Echo is a person" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/name-is-a-person")).toBe(true));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
@@ -294,7 +304,7 @@ describe("a message held for crediting the assistant, or without a subject", () 
     const user = userEvent.setup();
     const held = actFixture({ version: 4, withheld: "Held back.", credited_name: "Echo" });
     const { calls } = show([held], { "POST acts/XACT-1/edit": () => ({ ...held, version: 5, withheld: null }) });
-    await user.click(await screen.findByRole("button", { name: "Reword" }));
+    await user.click(await screen.findByRole("button", { name: "Edit draft" }));
     const body = await screen.findByLabelText("Message");
     expect(screen.getByLabelText("Subject")).toHaveValue("The proofs");
     await user.clear(body);
@@ -312,7 +322,7 @@ describe("a message held for crediting the assistant, or without a subject", () 
     const pane = await screen.findByRole("complementary");
     expect(within(pane).getByText(/has no subject/)).toBeInTheDocument();
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
-    expect(within(pane).getByRole("button", { name: "Reword" })).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Edit draft" })).toBeInTheDocument();
   });
 });
 
@@ -332,12 +342,61 @@ describe("an act the person sends themselves", () => {
     const user = userEvent.setup();
     const { calls } = show([byHand({ fingerprint: "fp-copy" })], {
       "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      // Copy reads the yes back before the clipboard (S-0956): the server still holds it on the same content.
+      "GET acts/XACT-1": () => byHand({ fingerprint: "fp-copy", status: "approved" }),
     });
+    await tickReview();
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/approve")).toBe(true));
     expect(calls.find((c) => c.route === "POST acts/XACT-1/approve")?.body).toEqual({ fingerprint: "fp-copy", acknowledged: [] });
     expect(await navigator.clipboard.readText()).toBe("The proofs\n\nThe proofs ship on Monday.\n\nThanks.");
     expect(calls.some((c) => c.route.endsWith("/send"))).toBe(false);
+  });
+
+  // S-0956: the same rule as Follow-ups' Copy (`mayCopy`); "Copy says yes on what is shown" above proves Copy after the tick.
+  test("Copy is blocked before the tick, with the check's reason, and nothing is approved or copied", async () => {
+    const user = userEvent.setup();
+    const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const { calls } = show([byHand({ fingerprint: "fp-copy" })]);
+    const copy = await screen.findByRole("button", { name: "Copy" });
+    expect(copy).toBeDisabled();
+    expect(copy).toHaveAccessibleDescription("Tick that you checked every recipient and address first.");
+    await user.click(copy);
+    expect(plain).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.route === "POST acts/XACT-1/approve")).toBe(false);
+  });
+
+  test("a changed recipient address after the tick takes the tick back and Copy is blocked again", async () => {
+    let acts = [byHand({ fingerprint: "fp-1" })];
+    const { client } = show(acts);
+    await tickReview();
+    expect(await screen.findByRole("button", { name: "Copy" })).toBeEnabled();
+    acts = [byHand({ fingerprint: "fp-2", recipients: [recipient({ address: "changed@example.com" })] })];
+    // The list is read again, as the live stream makes it.
+    fakeApi({ "GET acts": (_b, q) => actsAnswer(acts, q), "GET followups": () => [] });
+    await inAct(() => client.invalidateQueries());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled());
+    expect(screen.getByRole("checkbox", { name: "I checked every recipient and address" })).not.toBeChecked();
+  });
+
+  // S-0956: an act that changed since review is refused at the yes, so nothing is approved and nothing is copied.
+  test("Copy on an act whose content changed since review leaves the clipboard untouched and nothing is approved", async () => {
+    const user = userEvent.setup();
+    let approved = false;
+    show([byHand({ fingerprint: "fp-1" })], {
+      "POST acts/XACT-1/approve": (b) => {
+        if ((b as { fingerprint?: string }).fingerprint !== "fp-2") return new Refuse(409, "this act changed since you looked at it; look at it again");
+        approved = true;
+        return { id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" };
+      },
+      "GET acts/XACT-1": () => byHand({ fingerprint: "fp-2", status: approved ? "approved" : "draft" }),
+    });
+    await tickReview();
+    const plain = vi.spyOn(navigator.clipboard, "writeText");
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByText(/changed since you looked at it/)).toBeInTheDocument();
+    expect(plain).not.toHaveBeenCalled();
+    expect(approved).toBe(false);
   });
 
   test("Mark sent is the person's answer, with Undo, and needs no confirm", async () => {
@@ -384,29 +443,30 @@ describe("failed and unsure", () => {
     const pane = await screen.findByRole("complementary");
     expect(within(pane).getByText("It didn't go out: Sign in to Work mail again")).toBeInTheDocument();
     expect(within(pane).getByText("Sign in again first, then approve it again.")).toBeInTheDocument();
+    await tickReview();
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
   });
 
-  test("an unsure act has It was sent and Send it again, and Send it again confirms", async () => {
+  test("an unsure act has It went through and Try it again, and Try it again confirms", async () => {
     const user = userEvent.setup();
     const { calls } = show([actFixture({ status: "uncertain", why: ["lost_answer"] })], {
       "POST acts/XACT-1/settle": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-2" }),
     });
     const pane = await screen.findByRole("complementary");
     expect(within(pane).getByText(/Look in the place it would have gone/)).toBeInTheDocument();
-    await user.click(within(pane).getByRole("button", { name: "Send it again" }));
+    await user.click(within(pane).getByRole("button", { name: "Try it again" }));
     const dialog = await screen.findByRole("dialog", { name: "Send this message to Ana Example again?" });
     expect(calls.some((c) => c.route === "POST acts/XACT-1/settle")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST acts/XACT-1/settle")?.body).toEqual({ answer: "again" }));
   });
 
-  test("It was sent is the person's answer and needs no confirm", async () => {
+  test("It went through is the person's answer and needs no confirm", async () => {
     const user = userEvent.setup();
     const { calls } = show([actFixture({ status: "uncertain" })], {
       "POST acts/XACT-1/settle": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-2" }),
     });
-    await user.click(await screen.findByRole("button", { name: "It was sent" }));
+    await user.click(await screen.findByRole("button", { name: "It went through" }));
     await waitFor(() => expect(calls.find((c) => c.route === "POST acts/XACT-1/settle")?.body).toEqual({ answer: "sent" }));
   });
 });
@@ -507,5 +567,113 @@ describe("a stale act shows what changed", () => {
     show([actFixture()]);
     const pane = await screen.findByRole("complementary");
     expect(within(pane).queryByRole("region", { name: "What changed since you approved it" })).toBeNull();
+  });
+});
+
+describe("an act that uses information from other sides", () => {
+  const across = (over: Partial<Act> = {}) =>
+    actFixture({ fingerprint: "fp-before", uses_sides: [{ id: "PRJ-1", name: "Salt Orchard" }, { id: "PRJ-2", name: "Home" }], uses_unknown_side: false, sides_allowed: false, ...over });
+
+  test("it names each side by the person's own name and Approve waits for the tick", async () => {
+    const user = userEvent.setup();
+    const { calls } = show([across()]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText("Uses information from: Salt Orchard and Home")).toBeInTheDocument();
+    const approve = within(pane).getByRole("button", { name: "Approve and send" });
+    expect(approve).toBeDisabled();
+    await user.click(within(pane).getByRole("checkbox", { name: "Allow information from Salt Orchard and Home in this message" }));
+    await tickReview();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
+    expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(0);
+  });
+
+  test("the tick is recorded first, then the yes names the fingerprint that holds the sides, then it sends", async () => {
+    const user = userEvent.setup();
+    const { calls } = show([across()], {
+      "POST acts/XACT-1/allow-sides": () => across({ fingerprint: "fp-after", sides_allowed: true }),
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      "POST acts/XACT-1/send": () => sent(),
+    });
+    const pane = await screen.findByRole("complementary");
+    await user.click(within(pane).getByRole("checkbox", { name: /Allow information from/ }));
+    await tickReview();
+    await user.click(within(pane).getByRole("button", { name: "Approve and send" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls.filter((c) => c.route.startsWith("POST"))).toHaveLength(3));
+    const posts = calls.filter((c) => c.route.startsWith("POST"));
+    expect(posts.map((c) => c.route)).toEqual(["POST acts/XACT-1/allow-sides", "POST acts/XACT-1/approve", "POST acts/XACT-1/send"]);
+    // The tick names the act the screen showed, so one that changed since is refused rather than allowed.
+    expect(posts[0].body).toEqual({ allow: true, fingerprint: "fp-before" });
+    expect(posts[1].body).toEqual({ fingerprint: "fp-after", acknowledged: [] });
+    expect(posts[2].body).toEqual({ fingerprint: "fp-after", acknowledged: [] });
+  });
+
+  // S-0956: Copy on an act that uses other sides. The person's own tick changes the fingerprint; the yes and the read back
+  // compare with the fingerprint the tick returned, and a tick on an act that changed since is refused with nothing recorded.
+  const byHandAcross = (over: Partial<Act> = {}) => across({ channel: "copy", channel_label: "Copy", ...over });
+
+  test("Copy after the tick for other sides copies on the first press, the yes naming the fingerprint the tick returned", async () => {
+    const user = userEvent.setup();
+    const { calls } = show([byHandAcross()], {
+      "POST acts/XACT-1/allow-sides": (b) =>
+        (b as { fingerprint?: string }).fingerprint === "fp-before"
+          ? byHandAcross({ fingerprint: "fp-after", sides_allowed: true })
+          : new Refuse(409, "this act is different from the one you were shown; look at it again"),
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      "GET acts/XACT-1": () => byHandAcross({ fingerprint: "fp-after", sides_allowed: true, status: "approved" }),
+    });
+    const pane = await screen.findByRole("complementary");
+    await user.click(within(pane).getByRole("checkbox", { name: /Allow information from/ }));
+    await tickReview();
+    await user.click(within(pane).getByRole("button", { name: "Copy" }));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("The proofs\n\nThe proofs ship on Monday.\n\nThanks."));
+    const posts = calls.filter((c) => c.route.startsWith("POST"));
+    expect(posts.map((c) => c.route)).toEqual(["POST acts/XACT-1/allow-sides", "POST acts/XACT-1/approve"]);
+    expect(posts[1].body).toEqual({ fingerprint: "fp-after", acknowledged: [] });
+  });
+
+  test("Copy on an act whose address or content changed since review leaves the clipboard untouched and approves nothing", async () => {
+    const user = userEvent.setup();
+    // The server holds the act as it is now (fp-changed): a tick naming the act the screen showed is refused. A tick that
+    // named nothing would be recorded on the changed act and hand back its fingerprint, which the yes would then cover.
+    const { calls } = show([byHandAcross()], {
+      "POST acts/XACT-1/allow-sides": (b) =>
+        (b as { fingerprint?: string }).fingerprint === undefined
+          ? byHandAcross({ fingerprint: "fp-changed", sides_allowed: true })
+          : new Refuse(409, "this act is different from the one you were shown; look at it again"),
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      "GET acts/XACT-1": () => byHandAcross({ fingerprint: "fp-changed", sides_allowed: true, status: "approved" }),
+    });
+    const pane = await screen.findByRole("complementary");
+    await user.click(within(pane).getByRole("checkbox", { name: /Allow information from/ }));
+    await tickReview();
+    const plain = vi.spyOn(navigator.clipboard, "writeText");
+    await user.click(within(pane).getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText(/different from the one you were shown/)).toBeInTheDocument();
+    expect(plain).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.route === "POST acts/XACT-1/approve")).toBe(false);
+  });
+
+  test("a side that could not be told is named as such and needs the tick too", async () => {
+    show([across({ uses_sides: [], uses_unknown_side: true })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText("Uses information from: a side that could not be told")).toBeInTheDocument();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeDisabled();
+  });
+
+  test("an act that uses nothing from another side shows no tick and keeps Approve ready", async () => {
+    show([actFixture()]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).queryByRole("checkbox", { name: /Allow information/ })).toBeNull();
+    await tickReview();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
+  });
+
+  test("an act whose allowance still stands says so and needs no new tick", async () => {
+    show([across({ sides_allowed: true })]);
+    const pane = await screen.findByRole("complementary");
+    expect(within(pane).getByText("You allowed information from Salt Orchard and Home in this message.")).toBeInTheDocument();
+    await tickReview();
+    expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
   });
 });

@@ -10,6 +10,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
+    AccountHealthRun,
+    AccountHealthSource,
+    Applied,
     AutoClosedView,
     CloseKindCountView,
     CloseMeasureView,
@@ -20,18 +23,24 @@ from api.schemas import (
     HandledCountsToday,
     HandledDone,
     HandledMessage,
+    HandledReconsidered,
     HandledView,
+    HandledWorkDetail,
+    HandledWorkView,
     IntakeSeen,
     IntakeStarted,
     IntakeUnseen,
     IntakeUnseenIn,
     LookBackIn,
     LookBackView,
+    Ok,
+    OlderCopyView,
     OlderReadView,
     ReadingCheckRefusalView,
     ReadingCheckView,
     ReadVersion,
     RecordRef,
+    RemovalAnswer,
     SetAsideDone,
     SetAsideFolder,
     SetAsideIn,
@@ -40,6 +49,7 @@ from api.schemas import (
     SilentCloseSeen,
     SilentClosesView,
     SilentCloseView,
+    SourceReadingView,
     SourceSecretView,
     TreatAsIn,
     VersionAnswerIn,
@@ -53,9 +63,12 @@ from api.schemas import (
     WatchRunView,
     WatchSourceView,
 )
+from api.scoped import read_scoped
 from engine import (
+    acquisition,
     closes,
     handled,
+    kept_secrets,
     reading_check,
     set_aside,
     setup,
@@ -68,6 +81,8 @@ from engine import (
 from engine import settings as settings_screens
 from engine.config import Config, ConfigError, load_config
 from engine.connectors import declared_reads, reads
+from engine.names import People
+from engine.route_words import said
 from engine.storage import Store, StoreError, WriteContext
 from engine.worker import Events, Worker
 from engine.workspace import Workspace
@@ -76,7 +91,7 @@ LISTED = 50
 
 
 def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events, worker: Worker) -> APIRouter:
-    r = APIRouter(prefix="/api")
+    r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def current() -> Config:
         """The settings as the files hold them now, so a change to the public mail domains applies at once."""
@@ -117,8 +132,35 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 total[kind] = total.get(kind, 0) + n
         return total
 
-    def view(source: object) -> WatchSourceView:
-        known = watch.connectors(store)
+    class Shared:
+        """What every source's view of one request has in common, read once for the request: the settings, the
+        connectors, the names a source can be credited to, the calendar colors and each account's sign-in."""
+
+        def __init__(self) -> None:
+            self.config = current()
+            self.known = watch.connectors(store)
+            self.colors = watch.calendar_colors(self.config, declared_reads(self.known))
+            self.names = author_names()
+            self.accounts: dict[Any, str | None] = {}
+
+    def source_reading(now_cfg: Any, source: Any) -> SourceReadingView:
+        found = acquisition.source_progress(store, now_cfg, source, worker.now())
+        return SourceReadingView(
+            phase=found.phase,
+            why=found.why,
+            until=found.until,
+            item=found.item,
+            taken=found.taken,
+            about=found.about,
+            last_read_at=found.last_read_at,
+            check=found.read_state,
+            window=found.window,
+            window_finished_at=found.window_finished_at,
+        )
+
+    def view(source: object, shared: Shared | None = None) -> WatchSourceView:
+        shared = shared or Shared()
+        known = shared.known
         connector = known.get(source.connector)
         last = watch.last_run(store, source.id)
         read = watch.last_read(store, source.id)
@@ -126,8 +168,8 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         items = [s for s in store.read().find("snapshot", {"source": source.id}) if not s.data["gone"]]
         problem = watch.problem_text(store, source.id)
         back_to = source_intake.back_to_of(store.read(), source.id)
-        now_cfg = current()
-        colors = watch.calendar_colors(now_cfg, declared_reads(known))
+        now_cfg = shared.config
+        colors = shared.colors
         level, level_from, level_sides = watch.data_level_source(now_cfg, source)
         side_level = watch.side_data_level(now_cfg, source)
         held = store.read()
@@ -141,6 +183,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             store,
             source,
             refused=bool(last and last.data.get("error_kind") == "auth" and last.data.get("outcome") == "failed"),
+            memo=shared.accounts,
         )
         return WatchSourceView(
             id=source.id,
@@ -155,9 +198,13 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             holds=source.holds,
             unmatched_names=watch.unmatched_names(store, source.id) if source.holds == "absence" else [],
             author=source.author,
-            author_name=author_names().get(source.author or ""),
+            author_name=shared.names.get(source.author or ""),
             account=source.account,
             account_state=account,
+            removal_deletes_sign_in=kept_secrets.would_go(
+                ws, now_cfg, owner=f"source:{source.id}", value=source.model_dump(mode="json")
+            )
+            > 0,
             sides=list(source.sides),
             color=source.color,
             shown_color=colors.get(source.id),
@@ -195,20 +242,33 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             read_at=str(read.data["started_at"]) if read else None,
             old_data_days=old.days if (old := watch.old_data(store, cfg, source, worker.now())) else None,
             stale=watch.stale_since(store, cfg, source, worker.now()) is not None,
+            quiet_since=watch.quiet_since(store, now_cfg, source, worker.now()),
+            serving_older_copy=OlderCopyView(made_at=found.made_at, newer_seen_at=found.newer_seen_at)
+            if (found := watch.older_copy(store.read(), source))
+            else None,
             failures=failures,
             problem=problem,
             looked_back_to=back_to,
-            look_back_choices=list(current().watch.look_back_choices)
+            from_now_on=source_intake.from_now_of(held, source.id),
+            older_waits=(
+                True
+                if source_intake.intake_run(held, source.id) is not None
+                and source_intake.older_mail_waits(now_cfg, store, source)
+                else None
+            ),
+            look_back_choices=list(now_cfg.watch.look_back_choices)
             if back_to and source_intake.can_look_back(source, store)
             else [],
             full_read_open=source_intake.full_read_open(
                 ws, store, now_cfg, source, signed_in=account not in ("signed_out", "expired")
             )
             or None,
+            full_read_choices=list(now_cfg.watch.full_read_choices),
             full_read_chosen=source_intake.answers_ahead(ws).get(source.id),
             older_read=OlderReadView(**older)
             if (older := source_intake.older_read_waiting(store.read(), source.id))
             else None,
+            reading=source_reading(now_cfg, source),
             secrets=secret_states(connector, source.settings),
         )
 
@@ -230,17 +290,63 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
     @r.get("/watch")
     def sources() -> list[WatchSourceView]:
-        return [view(source) for source in cfg.watch.sources]
+        shared = Shared()
+        return [view(source, shared) for source in cfg.watch.sources]
+
+    @r.get("/watch/account-health")
+    def account_health() -> list[AccountHealthSource]:
+        """What Today needs to tell which accounts are not being read, for every source, from a few grouped reads: the
+        same identity, switch, account and sign-in state, sides, latest try and last read as the source list gives,
+        without building each source's whole view."""
+        known = watch.connectors(store)
+        declared = declared_reads(known)
+        held = store.read()
+        latest = watch.latest_runs(held)
+        worked = watch.worked_latest(held)
+        accounts: dict[Any, str | None] = {}
+        out = []
+        for source in cfg.watch.sources:
+            last = latest.get(source.id)
+            read = worked.get(source.id)
+            refused = bool(last and last.data.get("error_kind") == "auth" and last.data.get("outcome") == "failed")
+            out.append(
+                AccountHealthSource(
+                    id=source.id,
+                    label=source.label or source.id,
+                    connector=source.connector,
+                    connector_label=connector.label if (connector := known.get(source.connector)) else "",
+                    reads=reads(source.connector, declared),
+                    enabled=source.enabled,
+                    account=source.account,
+                    account_state=sign_in_sources.account_state(ws, store, source, refused=refused, memo=accounts),
+                    sides=list(source.sides),
+                    last=AccountHealthRun(
+                        outcome=last.data["outcome"],
+                        error_kind=last.data.get("error_kind"),
+                        started_at=str(last.data["started_at"]),
+                        retry_at=str(last.data["retry_at"]) if last.data.get("retry_at") else None,
+                    )
+                    if last
+                    else None,
+                    read_at=str(read.data["started_at"]) if read else None,
+                )
+            )
+        return out
 
     @r.post("/watch/{source_id}/read")
     def read_now(source_id: str) -> WatchSourceView:
         source = next((s for s in cfg.watch.sources if s.id == source_id), None)
         if source is None:
-            raise HTTPException(status_code=404, detail=f"there is no source {source_id}")
+            raise HTTPException(
+                status_code=404, detail=said("routes.there_is_no_source_sourceid_2", source_id=source_id)
+            )
         try:
             result = watch.refresh(ws, store, cfg, source_id)
         except StoreError as err:
             raise HTTPException(status_code=409, detail=str(err)) from None
+        if result.outcome == "busy":
+            # Another read of this source is under way: this press did nothing, and the screen is told so.
+            return view(source).model_copy(update={"reading_now": True})
         events.changed()
         if result.new or result.changed or result.removed or result.taken_in:
             worker.poke()
@@ -248,7 +354,9 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
     def need_source(source_id: str) -> None:
         if not any(s.id == source_id for s in cfg.watch.sources):
-            raise HTTPException(status_code=404, detail=f"there is no source {source_id}")
+            raise HTTPException(
+                status_code=404, detail=said("routes.there_is_no_source_sourceid_2", source_id=source_id)
+            )
 
     @r.post("/watch/{source_id}/intake/go")
     def intake_go(source_id: str) -> IntakeStarted:
@@ -256,7 +364,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         sorts the mail that waits for sorting before any of it runs. Nothing is asked of the assistant here."""
         need_source(source_id)
         try:
-            started = source_intake.grant_go(ws, store, current(), source_id)
+            started = source_intake.grant_go(ws, store, current(), source_id, by=People(store, current()).pm)
         except StoreError as err:
             raise HTTPException(status_code=409, detail=str(err)) from None
         if started:
@@ -324,6 +432,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             options=[FullReadOptionView(**vars(o)) for o in options],
             answered=run.data.get("full_read") if run else None,
             day_stop_usd=current().ai.budgets.per_day_usd,
+            can_start_from_now=source_intake.can_start_from_now(store, current(), source_id),
         )
 
     @r.post("/watch/{source_id}/full-read")
@@ -333,7 +442,16 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         asked of the service or the assistant here."""
         need_source(source_id)
         try:
-            found = source_intake.answer_full_read(ws, store, current(), source_id, body.days, worker.now())
+            found = source_intake.answer_full_read(
+                ws,
+                store,
+                current(),
+                source_id,
+                body.days,
+                worker.now(),
+                by=People(store, current()).pm,
+                from_now=body.from_now,
+            )
         except StoreError as err:
             raise HTTPException(status_code=409, detail=str(err)) from None
         # The reading is the worker's, in the background: the answer returns at once with the choice recorded.
@@ -361,6 +479,39 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             found.stopped, found.continues_at = "queued", now
             worker.read_sources_now()
         return found
+
+    @r.post("/watch/{source_id}/accept-copy")
+    def accept_copy(source_id: str) -> Applied:
+        """The person's choice to use the copy a source serves now from now on, when it is older than the newest one it
+        served: a recorded op with Undo. The next read compares with that copy."""
+        from engine.applier import apply_as_person
+
+        need_source(source_id)
+        op = {"op": "watch.accept_copy", "source": source_id}
+        try:
+            changeset = apply_as_person(store, current(), [op], "Used this copy from now on")
+        except StoreError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from None
+        events.changed()
+        return Applied(changeset=changeset)
+
+    @r.post("/watch/{source_id}/removals/confirm")
+    def removals_confirm(source_id: str) -> RemovalAnswer:
+        """ "They were removed": the removals a folder read held back are handed in now."""
+        need_source(source_id)
+        made = watch.confirm_removals(ws, store, current(), source_id, worker.now())
+        events.changed()
+        if made:
+            worker.poke()
+        return RemovalAnswer(count=len(made))
+
+    @r.post("/watch/{source_id}/removals/wait")
+    def removals_wait(source_id: str) -> RemovalAnswer:
+        """ "Wait for them to come back": the hold stays and Today says no more about it."""
+        need_source(source_id)
+        watch.wait_for_files(store, current(), source_id)
+        events.changed()
+        return RemovalAnswer(count=0)
 
     @r.post("/watch/{source_id}/check-reading")
     def check_reading(source_id: str) -> ReadingCheckView:
@@ -469,7 +620,9 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         once; the worker hands it in behind any read of the source under way."""
         source = next((s for s in cfg.watch.sources if s.id == source_id), None)
         if source is None:
-            raise HTTPException(status_code=404, detail=f"there is no source {source_id}")
+            raise HTTPException(
+                status_code=404, detail=said("routes.there_is_no_source_sourceid_2", source_id=source_id)
+            )
         # The hand-in waits for a read of the source under way and sorts the mail, so it is the worker's: the press
         # records the word and answers at once, and the screens are told when it ends.
         worker.do_apart(
@@ -486,7 +639,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
         current = store.read().get("request", request_id)
         if current is None or not current.data.get("auto_closed"):
-            raise HTTPException(status_code=404, detail="That isn't something a rule closed.")
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_something_a_rule_closed"))
         try:
             with store.transaction() as tx:
                 tx.update(
@@ -554,7 +707,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def mail_snapshot(snapshot_id: str):
         found = store.read().get("snapshot", snapshot_id)
         if found is None or not found.data.get("message") or found.data.get("deleted"):
-            raise HTTPException(status_code=404, detail="That isn't a message the app is holding.")
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_a_message_the_app_is"))
         return found
 
     def done(snapshot_id: str, section: str, was: dict | None = None) -> SetAsideDone:
@@ -601,12 +754,12 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         if side:
             found = sides.resolve_side(store.read(), current(), side)
             if found is None:
-                raise HTTPException(status_code=409, detail="That isn't one of your sides.")
+                raise HTTPException(status_code=409, detail=said("routes.that_isnt_one_of_your_sides"))
             return found
         if personal:
             home = sides.personal_project(store.read(), current())
             if home is None:
-                raise HTTPException(status_code=409, detail="There is no Personal project to file it under.")
+                raise HTTPException(status_code=409, detail=said("routes.there_is_no_personal_project_to_file"))
             return home
         return None
 
@@ -618,9 +771,9 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         snap = mail_snapshot(snapshot_id)
         mark = snap.data.get("set_aside")
         if not mark:
-            raise HTTPException(status_code=404, detail="That isn't set aside.")
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_set_aside"))
         if snap.version != read_version:
-            raise HTTPException(status_code=409, detail="That message changed. Look at the folder again.")
+            raise HTTPException(status_code=409, detail=said("routes.that_message_changed_look_at_the_folder"))
         home = home_of(personal, side)
         try:
             waiting = set_aside.put_back(ws, store, cfg, snapshot_id, hand_in=True)
@@ -699,13 +852,82 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """One mail item whole, from the copy kept on this computer, for Show the message. Reads only."""
         found = handled.message_text(ws, store, snapshot_id)
         if found is None:
-            raise HTTPException(status_code=404, detail="That message isn't kept here any more.")
+            raise HTTPException(status_code=404, detail=said("routes.that_message_isnt_kept_here_any_more"))
         return HandledMessage.model_validate(found)
 
     @r.get("/handled/counts")
-    def handled_counts() -> HandledCountsToday:
-        """How many each of the two lists holds, for a line that only counts."""
-        return HandledCountsToday.model_validate(handled.counts(ws, store, current(), worker.now()))
+    def handled_counts(side: str | None = None) -> HandledCountsToday:
+        """How many each of the two lists holds, for a line that only counts, narrowed by a `side` as the lists are."""
+        return HandledCountsToday.model_validate(handled.counts(ws, store, current(), worker.now(), side or None))
+
+    @r.get("/handled/work")
+    def handled_work_list(q: str = "", side: str | None = None) -> HandledWorkView:
+        """Work taken care of: the results of what the assistant did with the person's inputs, under the day each was
+        taken care of (the person's own day), newest first, narrowed by the words of `q` and by a `side`; with the
+        items of a source's first read that are not read yet. Reads only."""
+        from datetime import datetime
+
+        from engine import handled_work
+        from engine.today import zone
+
+        config = current()
+        now = worker.now()
+        here = zone(config)
+        found = handled_work.results(ws, store, config, now, side or None, q.strip())
+        days: dict[str, list[dict[str, Any]]] = {}
+        for row in found:
+            day = datetime.fromisoformat(row["at"]).astimezone(here).date().isoformat()
+            days.setdefault(day, []).append(row)
+        counts = handled.counts(ws, store, config, now, side or None)
+        return HandledWorkView(
+            query=q.strip(),
+            kept_days=config.watch.handled_keep_days,
+            page_rows=config.ui.handled_rows_shown,
+            counts=counts,
+            days=[{"day": day, "count": len(items), "items": items} for day, items in days.items()],
+            unread=handled_work.unread(ws, store, config, now, side or None),
+        )
+
+    @r.get("/handled/work/{request_id}")
+    def handled_work_detail(request_id: str) -> HandledWorkDetail:
+        """One result opened: what was taken care of, the items made, and the input and quote View source opens. Reads
+        only: no record, signal or ledger row changes."""
+        from engine import handled_work
+
+        found = handled_work.detail(ws, store, current(), request_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_work_the_assistant_took_care"))
+        return HandledWorkDetail.model_validate(found)
+
+    @r.post("/handled/work/{request_id}/reconsider")
+    def handled_work_reconsider(request_id: str) -> HandledReconsidered:
+        """Ask the assistant to reconsider a result: one rerun of that work, named after it, with a signal. Asking while
+        a rerun hasn't finished queues nothing more and returns that one."""
+        from engine import handled_work
+
+        found = handled_work.detail(ws, store, current(), request_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_work_the_assistant_took_care"))
+        try:
+            made, already = handled_work.reconsider(store, current(), request_id, worker.now())
+        except StoreError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from None
+        if not already:
+            events.changed()
+            worker.poke()
+        return HandledReconsidered(request=made, title=found["title"], already=already)
+
+    @r.post("/handled/work/{request_id}/reconsider/undo")
+    def handled_work_reconsider_undo(request_id: str) -> Ok:
+        """Undo Ask to reconsider while the rerun hasn't started. `request_id` is the rerun the receipt named."""
+        from engine import handled_work
+
+        try:
+            handled_work.take_back_reconsider(store, request_id)
+        except StoreError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from None
+        events.changed()
+        return Ok(ok=request_id)
 
     def handled_done(snapshot_id: str, request: str | None = None, was: dict | None = None) -> HandledDone:
         snap = store.read().get("snapshot", snapshot_id)
@@ -736,7 +958,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             worker.poke()
             return handled_done(snapshot_id, waiting, mark)
         if snap.version != read_version:
-            raise HTTPException(status_code=409, detail="That message changed. Look at the list again.")
+            raise HTTPException(status_code=409, detail=said("routes.that_message_changed_look_at_the_list"))
         home = home_of(personal, side)
         try:
             made = handled.treat_read(ws, store, cfg, snapshot_id, project=home)
@@ -759,7 +981,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         recorded. The plain Treat as work refuses such mail."""
         snap = mail_snapshot(snapshot_id)
         if snap.version != body.read_version:
-            raise HTTPException(status_code=409, detail="That message changed. Look at the list again.")
+            raise HTTPException(status_code=409, detail=said("routes.that_message_changed_look_at_the_list"))
         if not handled.acted_on(store, snapshot_id):
             return handled_choice(snapshot_id, body.read_version, personal=False, side=body.side)
         home = home_of(False, body.side)
@@ -782,7 +1004,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         started on it: the mail is listed as read with nothing to do again."""
         snap = mail_snapshot(snapshot_id)
         if snap.version != body.read_version:
-            raise HTTPException(status_code=409, detail="That message changed. Look at the list again.")
+            raise HTTPException(status_code=409, detail=said("routes.that_message_changed_look_at_the_list"))
         try:
             handled.take_back_read(store, snapshot_id)
         except StoreError as err:
@@ -795,7 +1017,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     def versions_of(record_id: str) -> version_choices.Offer:
         found = version_choices.offer(store.read(), current(), record_id)
         if found.file is None:
-            raise HTTPException(status_code=404, detail="That isn't a file in a watched folder.")
+            raise HTTPException(status_code=404, detail=said("routes.that_isnt_a_file_in_a_watched"))
         return found
 
     def chosen(made: version_choices.Changed | list[dict], **more: str | None) -> VersionChosen:
@@ -893,7 +1115,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         """Undo a set-aside the person made by hand: the message and its request go back as they were."""
         snap = mail_snapshot(snapshot_id)
         if snap.version != body.read_version:
-            raise HTTPException(status_code=409, detail="That message changed. Look at it again.")
+            raise HTTPException(status_code=409, detail=said("routes.that_message_changed_look_at_it_again"))
         mark = snap.data.get("set_aside") or {}
         try:
             set_aside.put_back(ws, store, cfg, snapshot_id, hand_in=False)

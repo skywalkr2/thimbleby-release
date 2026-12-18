@@ -11,14 +11,15 @@ const NEEDED = "Restart the app to resume the assistant's work.";
 function show(
   status: S["Status"],
   routes: Record<string, (body: unknown) => unknown> = {},
-  opts: { live?: "live" | "offline" | "connecting"; demo?: boolean; onOpenGuide?: (step?: string) => void; refresh?: () => void } = {},
+  opts: { page?: { phase: "opening" | "refreshing" | null; today: boolean }; failed?: boolean; live?: "live" | "offline" | "connecting"; demo?: boolean; onOpenGuide?: (step?: string) => void; refresh?: () => void } = {},
 ) {
   const calls = fakeApi({ "GET status": () => status, "GET runtime-config": () => ({ instance: null }), ...routes });
   renderApp(
     <RestartProvider hellos={1}>
       <RestartAnnouncer />
       <StatusMenu
-        live={{ state: opts.live ?? "live", lastUpdate: new Date(2026, 9, 13, 11, 5), refresh: opts.refresh ?? (() => undefined) }}
+        live={{ state: opts.live ?? "live", lastUpdate: new Date(2026, 9, 13, 11, 5), refresh: opts.refresh ?? (() => undefined), failed: opts.failed }}
+        page={opts.page}
         demo={opts.demo ?? false}
         onOpenGuide={opts.onOpenGuide ?? (() => undefined)}
       />
@@ -39,11 +40,11 @@ const open = async (user: ReturnType<typeof userEvent.setup>) => {
 test("all good: the chip says Live in words, and the popover says when the screen last updated", async () => {
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }));
-  expect(await chip()).toHaveTextContent("All good");
-  expect(await chip()).toHaveAttribute("data-status", "live");
+  await chipText("All good");
+  await chipIs("live");
   const dialog = await open(user);
-  expect(within(dialog).getByText(/Updated /)).toBeInTheDocument();
-  expect(within(dialog).getByText("Backup: drive · Backed up less than an hour ago")).toBeInTheDocument();
+  expect(within(dialog).getByText(/Last refreshed /)).toBeInTheDocument();
+  expect(within(dialog).getByText("Backup: drive · Backed up less than an hour ago · Not locked")).toBeInTheDocument();
 });
 
 test("the popover says the backup is encrypted when it is", async () => {
@@ -61,7 +62,7 @@ test("once a backup has succeeded the chip keeps its short label and the popover
   expect(await chip()).toHaveAccessibleName("App status: All good");
 
   const dialog = await open(user);
-  expect(within(dialog).getByText("Backup: drive · Backed up 3 hours ago")).toBeInTheDocument();
+  expect(within(dialog).getByText("Backup: drive · Backed up 3 hours ago · Not locked")).toBeInTheDocument();
 });
 
 test("an overdue backup keeps its short warning on the chip and its age in the popover", async () => {
@@ -71,7 +72,7 @@ test("an overdue backup keeps its short warning on the chip and its age in the p
   await chipText("Backup overdue");
   expect(chipNow()).not.toHaveTextContent("Last backup 4 days ago");
   const dialog = await open(user);
-  expect(within(dialog).getByText("Backup overdue · last 4 days ago")).toBeInTheDocument();
+  expect(within(dialog).getByText("Backup overdue · last 4 days ago · Not locked")).toBeInTheDocument();
 });
 
 test("with no backup yet the chip has no age to show", async () => {
@@ -177,6 +178,21 @@ test("with none today, the spend line says how much of the month's may have been
   expect(within(dialog).getByText(/\$0\.20 of this month's may have been charged/)).toBeInTheDocument();
 });
 
+test("subscription use is shown as an estimate beside the counted totals, never inside them", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, spend: { today_usd: 0, month_usd: 0, equivalent_today_usd: 0.26, equivalent_month_usd: 1.5 } }));
+  const dialog = await open(user);
+  expect(within(dialog).getByText(/Subscription use is an estimate, not money: about \$0\.26 today and \$1\.50 this month/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/AI today/)).toBeNull();
+});
+
+test("with money charged too, the estimate follows the counted line as its own part", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 1 }, spend: { today_usd: 0.5, month_usd: 5, equivalent_today_usd: 0.26, equivalent_month_usd: 1.5 } }));
+  const dialog = await open(user);
+  expect(within(dialog).getByText(/AI today \$0\.50 · this month \$5\.00 · plus an estimate for subscription use, not charged and never counted: about \$0\.26 today, \$1\.50 this month/)).toBeInTheDocument();
+});
+
 test("spend is hidden until a run has cost something", async () => {
   const user = userEvent.setup();
   show(statusFixture());
@@ -266,7 +282,7 @@ test("when a change asks about restarting, the chip says so and the popover hold
       <StatusMenu live={{ state: "live", lastUpdate: null, refresh: () => undefined }} demo={false} onOpenGuide={() => undefined} />
     </RestartProvider>,
   );
-  expect(await chip()).toHaveAttribute("data-status", "live");
+  await chipIs("live");
   await user.click(screen.getByRole("button", { name: "Ask about restarting" }));
   await chipIs("restart");
   expect(screen.getAllByRole("status", { hidden: true }).some((el) => /Restart to finish this change/.test(el.textContent ?? ""))).toBe(true);
@@ -367,7 +383,7 @@ test("a network wait with a count of zero shows no network line", async () => {
 const source = (over: Partial<S["WatchSourceView"]>): S["WatchSourceView"] => ({
   id: "src-1", label: "Example mail", connector: "k", connector_label: "Mail", enabled: true, every_minutes: 15, items: 0, last: null, read_at: null, failures: 0, problem: null, ...over,
 });
-const tried = (outcome: "ok" | "failed" | "offline") => ({ outcome, started_at: "2026-10-13T10:00:00Z", new: 0, changed: 0, removed: 0 });
+const tried = (outcome: "ok" | "failed" | "offline" | "throttled", retry_at?: string) => ({ outcome, started_at: "2026-10-13T10:00:00Z", new: 0, changed: 0, removed: 0, ...(retry_at ? { retry_at } : {}) });
 
 test("a connection that failed: the chip is a danger with its word, not all good, and the popover names the connection", async () => {
   const user = userEvent.setup();
@@ -389,6 +405,73 @@ test("a connection trying again after no network is a warning, and the chip's na
   await chipIs("connection_retrying");
   expect(chipNow()).toHaveAttribute("data-tone", "warn");
   expect(await chip()).toHaveAccessibleName(/^App status: Connection retrying/);
+});
+
+// S-1113: the chip is never All good while reading is behind or waiting, and the popover says what and until when.
+test("a first read the service asked to slow down: the chip is not All good, and the popover says what waits and when it tries again", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [source({ last: tried("throttled", "2026-10-13T11:30:00Z"), read_at: null })],
+  });
+  await chipIs("connection_retrying");
+  expect(chipNow()).not.toHaveTextContent("All good");
+  expect(chipNow()).toHaveAttribute("data-tone", "warn");
+  const dialog = await open(user);
+  const row = await within(dialog).findByText(/Example mail: the service asked to slow down, so it is waiting\. Next try/);
+  expect(row.closest("[data-coverage]")).toHaveAttribute("data-coverage", "throttled");
+  expect(within(dialog).queryByText(/Example mail not read yet/)).toBeNull();
+});
+
+test("older mail waiting for the person's choice: the chip says so as a warning, never All good and never a danger", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", older_waits: true, account: "alex@example.com", account_state: "signed_in" })],
+  });
+  await chipIs("reading_choice");
+  expect(chipNow()).toHaveTextContent("Older mail waits for you");
+  expect(chipNow()).toHaveAttribute("data-tone", "warn");
+  const dialog = await open(user);
+  expect(await within(dialog).findByText(/alex@example\.com: older mail waits for your choice of how far back to read/)).toBeInTheDocument();
+});
+
+test("a source left at From now on is All good: its older mail waits for nothing", async () => {
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", older_waits: true, from_now_on: "2026-10-13" })],
+  });
+  await chipIs("live");
+});
+
+test("older mail still being read: the chip says still reading, and the popover says how far it is", async () => {
+  const user = userEvent.setup();
+  const reading = (over: object = {}) => ({ phase: "reading", taken: 400, about: 1700, ...over });
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false }, assistant: { reading: { phase: "reading", held: [], queued: [], partial: [] } } }), {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", reading: reading() as never })],
+  });
+  await chipIs("reading_behind");
+  expect(chipNow()).toHaveTextContent("Still reading your mail");
+  const dialog = await open(user);
+  expect(await within(dialog).findByText(/400 of about 1,?700/)).toBeInTheDocument();
+});
+
+test("a source serving an older copy with everything else healthy: the chip is not All good and the popover names the source (S-1113)", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", serving_older_copy: { made_at: "2026-10-12T10:00:00Z" } })],
+  });
+  await chipIs("reading_older");
+  expect(chipNow()).not.toHaveTextContent("All good");
+  expect(chipNow()).toHaveTextContent("A source gave an older copy");
+  expect(chipNow()).toHaveAttribute("data-tone", "warn");
+  const dialog = await open(user);
+  expect(await within(dialog).findByText(/Example mail is serving an older copy, so nothing was compared/)).toBeInTheDocument();
+});
+
+test("reading held by a spending limit: the chip says reading is waiting, never All good", async () => {
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false }, assistant: { reading: { phase: "held", held: [{ source: "src-1", label: "Example mail", why: "limit", until: null }], queued: [], partial: [] } } }), {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })],
+  });
+  await chipIs("reading_waiting");
+  expect(chipNow()).toHaveTextContent("Reading is waiting");
 });
 
 test("when every connection was read the chip says all good", async () => {
@@ -512,7 +595,7 @@ test("on a phone the states are a sheet from the bottom edge with a title and a 
 test("with copies only on this computer the chip stays quiet and the popover says what is protected", async () => {
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: false, folder: "", age_hours: null, newest_hours: 5, needs_attention: false } }));
-  expect(await chip()).toHaveAttribute("data-status", "live");
+  await chipIs("live");
   const dialog = await open(user);
   expect(within(dialog).getByText("Backup: this computer only · Backed up 5 hours ago")).toBeInTheDocument();
 });
@@ -537,4 +620,45 @@ test("a folder that isn't there says so in the chip and the popover, by its name
   expect(within(backup).getByText("Backup folder missing")).toBeInTheDocument();
   expect(backup).toHaveTextContent("Backup: this computer only · folder 'Drive' not found");
   expect(dialog).not.toHaveTextContent("Backup failed");
+});
+
+test("the popover says what holds the reading of the sources, with its time and the last good check, and says nothing while none is held", async () => {
+  const user = userEvent.setup();
+  const until = new Date(Date.now() + 40_000).toISOString();
+  const reading = { phase: "held" as const, held: [{ source: "a", label: "Inbox", why: "check_throttled", until }], queued: [], partial: [], last_read_at: new Date().toISOString() };
+  const base = statusFixture();
+  show({ ...base, assistant: { ...base.assistant, reading } });
+  const dialog = await open(user);
+  const section = dialog.querySelector("[data-state='reading']") as HTMLElement;
+  expect(within(section).getByText(/asked to slow down, so reading waits. Next try in about a minute/)).toBeInTheDocument();
+  expect(within(section).getByText(/^Last successful check /)).toBeInTheDocument();
+});
+
+test("while Today opens the chip says Getting your day ready, on any other screen Opening, and neither waits for the status read", async () => {
+  show(statusFixture(), {}, { page: { phase: "opening", today: true } });
+  await chipText("Getting your day ready…");
+  await chipIs("opening");
+});
+
+test("on another screen the opening says Opening", async () => {
+  show(statusFixture(), {}, { page: { phase: "opening", today: false } });
+  await chipText("Opening…");
+});
+
+test("a problem is said before the opening", async () => {
+  show(statusFixture({ restart_needed: "settings" }), {}, { page: { phase: "opening", today: true } });
+  await chipIs("restart");
+});
+
+test("a refresh of the screen's own reads that ran long says Refreshing", async () => {
+  show(statusFixture(), {}, { page: { phase: "refreshing", today: false } });
+  await chipText("Refreshing…");
+});
+
+test("a failed refresh is said in the status and in the popover, with the time the data on screen arrived", async () => {
+  const user = userEvent.setup();
+  show(statusFixture(), {}, { failed: true });
+  await chipIs("refresh_failed");
+  const dialog = await open(user);
+  expect(within(dialog).getByText(/Couldn't refresh everything\. Showing what arrived /)).toBeInTheDocument();
 });

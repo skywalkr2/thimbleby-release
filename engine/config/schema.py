@@ -71,6 +71,11 @@ class SideWords(ConfigModel):
 
 
 class SideEntry(ConfigModel):
+    hours: Literal["working", "any"] = Field(
+        "working",
+        description="When what the assistant adds to Today on its own for this side may appear: only in your working "
+        "hours (outside quiet hours), or at any time outside quiet hours.",
+    )
     project: str = Field(
         "",
         min_length=1,
@@ -129,6 +134,11 @@ class ProjectSettings(ConfigModel):
         description="How sensitive what the person's own life holds is: a connection that serves the personal project "
         "takes this level (the most private of the sides it serves), unless the connection sets its own. The default "
         "is the most private level there is.",
+    )
+    personal_hours: Literal["working", "any"] = Field(
+        "any",
+        description="When what the assistant adds to Today on its own for your own life may appear: at any time "
+        "outside quiet hours, or only in your working hours.",
     )
     sides: list[SideEntry] = Field(
         default_factory=list,
@@ -285,6 +295,14 @@ class PluginSettings(ConfigModel):
         ge=1,
         description="How many times in a row a plugin's Today lines, interface items, event handler or job may fail "
         "before the plugin is turned off; each failure is noted on the plugin.",
+    )
+    job_retry_minutes: int = Field(
+        10,
+        ge=1,
+        le=1440,
+        description="How many minutes after a plugin's scheduled job failed or found no network it is tried again, or "
+        "the job's own interval when that is shorter. Only the first failure in each of the job's intervals counts "
+        "toward turning the plugin off.",
     )
     catalog: CatalogSettings = Field(
         default_factory=CatalogSettings, description="Where the Add-ons screen finds packs to tell you about."
@@ -475,6 +493,13 @@ class ExportSettings(ConfigModel):
         "A workspace with no repository is not exported on a schedule.",
     )
     commit: bool = Field(True, description="Commit the export and config to the workspace's git repository.")
+    git_timeout_seconds: int = Field(
+        60,
+        ge=5,
+        le=3600,
+        description="How many seconds one git call of the export may take before it is stopped and the export counts "
+        "as failed.",
+    )
     remote: str | None = Field(
         None,
         description="A private repository address for an off-site copy of the export. Not used yet: nothing is sent.",
@@ -1001,8 +1026,9 @@ class ProviderSettings(ConfigModel):
         None,
         description="Whether this account costs nothing more per run (a subscription, or a model on your own "
         "computer). On: a run on it doesn't wait for your go for want of a price. Off: a model with no known price "
-        "waits for your go every time, until you give its price or turn this on. Not set: a command-line agent and a "
-        "server on this computer are flat, any other account is not.",
+        "waits for your go every time, until you give its price or turn this on. Not set: a server on this "
+        "computer is flat; a command-line agent counts as money until you say whether it is on a subscription; any "
+        "other account is not.",
     )
 
     @field_validator("models", mode="before")
@@ -1242,7 +1268,8 @@ class Budgets(ConfigModel):
         0.10,
         ge=0,
         description="Ask me before the assistant starts something estimated to cost more than this. Below it, it "
-        "starts on its own.",
+        "starts on its own. It counts money charged. A flat plan (a subscription) has its own usage limit, and its "
+        "estimated cost is never counted.",
         json_schema_extra=MONEY,
     )
     per_task: dict[str, TaskBudget] = Field(
@@ -1254,14 +1281,16 @@ class Budgets(ConfigModel):
         2.0,
         ge=0,
         description="The most the assistant may spend in a day. Nothing starts when its estimate, with what was "
-        "already spent and what is still running, would pass it.",
+        "already spent and what is still running, would pass it. Only money charged counts; a flat plan's estimated "
+        "cost never does.",
         json_schema_extra=MONEY,
     )
     per_month_usd: float = Field(
         30.0,
         ge=0,
         description="The most the assistant may spend in a month. Nothing starts when its estimate, with what "
-        "was already spent and what is still running, would pass it.",
+        "was already spent and what is still running, would pass it. Only money charged counts; a flat plan's "
+        "estimated cost never does.",
         json_schema_extra=MONEY,
     )
     warn_at: float = Field(0.8, gt=0, le=1, description="Warn when this share of a budget is used.")
@@ -1395,17 +1424,17 @@ class EstimateSettings(ConfigModel):
 
 class ModelSettings(ConfigModel):
     follow_newest: bool = Field(
-        True,
-        description="When a newer version of a model you use appears, switch to it, after checking that it does the "
-        "job as well.",
+        False,
+        description="Always switch to a newer version of a model you use, after checking that it does the job as "
+        "well, without asking. Off, you are asked each time, with what the change costs a day.",
     )
     check_every_days: int = Field(
         7,
         ge=1,
         le=90,
         description="How many days apart the check of each account's models and prices is made, to find a newer model "
-        "of the same family as a tier's, or a changed price. Whether one is moved to on its own is set by "
-        "follow_newest; a move to another family is never made on its own.",
+        "of the same family as a tier's, or a changed price. Whether one is moved to without asking is "
+        "set by follow_newest; a move to another family is never made on its own.",
     )
     use_days: int = Field(
         7,
@@ -1568,6 +1597,14 @@ class CleaningSettings(ConfigModel):
         default_factory=lambda: [r"(?is)^(confidentiality notice|this e-?mail and any attachments).*"],
         description="Regular expressions for disclaimers and footers to remove.",
     )
+    compare_sources: int = Field(
+        200,
+        ge=0,
+        le=100000,
+        description="The most saved messages a quoted earlier message is compared with to see whether it is already "
+        "saved: those with the same subject or sender first, then the newest. Past it, a quote that matches nothing "
+        "among them is kept and marked as quoted, never removed.",
+    )
 
 
 class RefusalsToPacketSettings(ConfigModel):
@@ -1629,6 +1666,49 @@ class KnowledgeSettings(ConfigModel):
         ge=0,
         le=100000,
         description="Characters of ranked facts per input. The rest are counted, said in the packet, and searchable.",
+    )
+    correction_days: int = Field(
+        14,
+        ge=0,
+        le=365,
+        description="A lesson, routing entry or style note that came from one of your corrections in the last this "
+        "many days is always given to the runs it applies to, however large the workspace's knowledge has grown.",
+    )
+    lessons_budget: int = Field(
+        24000,
+        ge=500,
+        le=400000,
+        description="Characters of the workspace's lessons a run is given. Past it, the lessons that match the input's "
+        "people, projects and words come first, newest first among equals; recent corrections and rules are always "
+        "given. Each run's log says how many were left out and why.",
+    )
+    people_budget: int = Field(
+        12000,
+        ge=500,
+        le=400000,
+        description="Characters of the list of people a run is given. Past it, the people the input names, the people "
+        "on the open work it is given, those you only watch or report to, and you come first, then the best matches.",
+    )
+    actions_budget: int = Field(
+        12000,
+        ge=500,
+        le=400000,
+        description="Characters of open to-dos a run is given. Past it, the to-dos that name a person in the input "
+        "come first, then the best matches to its people, projects and words.",
+    )
+    questions_budget: int = Field(
+        8000,
+        ge=500,
+        le=400000,
+        description="Characters of open questions a run is given. Past it, the questions that name a person in the "
+        "input come first, then the best matches to its people, projects and words.",
+    )
+    calendar_budget: int = Field(
+        6000,
+        ge=500,
+        le=400000,
+        description="Characters of calendar entries and series a run is given. Past it, the best matches to the "
+        "input's people, projects and words come first, then the soonest.",
     )
     routing_match: float = Field(
         0.67,
@@ -1991,7 +2071,7 @@ def _default_lints() -> dict[str, Severity]:
     return {
         "blocked-wording": "return",
         "run-on-list": "return",
-        "near-duplicate-action": "warn",
+        "near-duplicate-action": "return",
         "near-duplicate-promise": "return",
         "ending-reading": "return",
         "reply-not-needed": "return",
@@ -2289,6 +2369,38 @@ class MessageSettings(ConfigModel):
     nudge_intro_one: str = Field(
         "Following up on one thing from my note on {date}:",
         description="The same line when the follow-up message lists one thing.",
+    )
+    nudge_second_intro_undated: str = Field(
+        "Checking in again on:",
+        description="The line above the list in a second or later follow-up message when the record does not show "
+        "the day the first message about them went out, so no day is said.",
+    )
+    nudge_promise_intro: str = Field(
+        "Checking in on {count} things you said you would do, from {date}:",
+        description="The line above the list in a follow-up message about promises made to you that you never wrote "
+        "about: {count} is how many it lists and {date} is the day they were said or received.",
+    )
+    nudge_promise_intro_one: str = Field(
+        "Checking in on something you said you would do, from {date}:",
+        description="The same line when the follow-up message lists one promise; {date} is the day it was said or "
+        "received.",
+    )
+    nudge_promise_intro_undated: str = Field(
+        "Checking in on {count} things:",
+        description="The line above the list when the record has no day for the promises it lists, or the list mixes "
+        "promises with things you wrote about: {count} is how many it lists. No day is said.",
+    )
+    nudge_promise_intro_one_undated: str = Field(
+        "Checking in on this:",
+        description="The same line when the follow-up message lists one promise and the record has no day for it.",
+    )
+    nudge_promise_ask: str = Field(
+        "When do you expect each to be ready?",
+        description="The line under the list in a follow-up message about promises made to you.",
+    )
+    nudge_promise_ask_one: str = Field(
+        "When do you expect it to be ready?",
+        description="The same line when the follow-up message lists one promise.",
     )
     nudge_ask: str = Field(
         "A quick yes or no, or a date, for each is plenty.",
@@ -2895,6 +3007,14 @@ class LanguageFile(FileModel):
     findings_words: list[str] | None = word_list(
         "Words that show a project's summary holds findings instead of its status (a discrepancy found, "
         "a mismatch). The summary says where the project stands; what was found goes to facts. Case is ignored."
+    )
+    plan_joiner_words: list[str] | None = Field(
+        None,
+        description="More words for the ambiguity filter on a project summary's claims (whole words, ignoring case). "
+        'Words that join more than one plan ("onboarding and the handover are both on Dec 5") leave the claim '
+        "unverified, since a change can't be tied to a single plan. The core's shipped words always apply; the words "
+        "set here are added to them, never in their place. The filter only rules a connection out: the evidence a "
+        "change rests on still has to identify the plan.",
     )
     first_person_words: list[str] | None = word_list(
         "Words (whole words, ignoring case, outside quotation marks) with which a run's summary speaks as the "
@@ -3923,6 +4043,15 @@ class WatchSource(ConfigModel):
         'older than this is told to you as old and is never read as "no changes". Raise it for a source that '
         "rarely changes.",
     )
+    expect_change_days: int | None = Field(
+        None,
+        ge=1,
+        le=365,
+        description="When set, Today says so if no change has arrived in this source in this many days (a folder "
+        "whose newest file is older than that). Left out, nothing is said: a source that is quiet may simply have "
+        "nothing new. A plain folder can't show whether it is still being kept in step with its cloud drive, so "
+        "this is how to be told when a folder you expect to change stops changing.",
+    )
     project: str | None = Field(None, description="The project its changes are about, if they all are.")
     stance: Literal["follow", "understand"] = Field(
         "follow",
@@ -4100,11 +4229,11 @@ class VersionFamilies(FileModel):
 class AutomatedMail(FileModel):
     set_aside: bool = Field(
         True,
-        description="Let the built-in rules notice automated notices, such as a one-time code, a sign-in alert or a "
-        "security notice from a no-reply address, and bulk mail from an automated sender or in the mail service's "
-        "updates category. With the assistant sorting your mail they are only hints it weighs. When you sort with "
-        "rules only, they set that mail aside into the Automated notices section with no AI run, after your own rules, "
-        "so a rule that keeps mail from a sender wins.",
+        description="Let the built-in rules notice automated notices, such as a one-time code from a no-reply address, "
+        "and bulk mail from an automated sender or in the mail service's updates category, except a security or "
+        "account notice, which comes through. With the assistant sorting your mail they are only hints it weighs. "
+        "When you sort with rules only, they set that mail aside into the Automated notices section with no AI run, "
+        "after your own rules, so a rule that keeps mail from a sender wins.",
     )
     senders: list[str] = Field(
         default_factory=lambda: ["no-reply", "noreply", "no_reply", "do-not-reply", "donotreply", "notification"],
@@ -4140,9 +4269,48 @@ class AutomatedMail(FileModel):
             "verify your email",
             "confirm your email",
         ],
-        description="Words in the subject or text that say a mail is an automated notice (a one-time code, a sign-in "
-        "alert or a security notice). A no-reply mail without "
-        "one of them stays with the assistant.",
+        description="Words in the subject or text that say a mail looks like an automated notice (a one-time code, a "
+        "sign-in alert or a security notice). They only hint to the assistant and to the check on a fact from a "
+        "notice; what rules-only sorting sets aside is decided by the routine words below.",
+    )
+    routine_words: list[str] = Field(
+        default_factory=lambda: [
+            "verification code",
+            "one-time code",
+            "one-time password",
+            "security code",
+            "sign-in code",
+            "login code",
+            "passcode",
+            "use this code",
+            "your code is",
+        ],
+        description="Words in the subject or text that say a mail from an automated sender is only a routine, "
+        "standalone code (a one-time sign-in code). With rules-only sorting, only such mail is set aside as an "
+        "automated notice. A security notice that asks you to do something, reports a change to your account or is "
+        "unclear is never set aside by this.",
+    )
+    keep_words: list[str] = Field(
+        default_factory=lambda: [
+            "security",
+            "sign-in",
+            "sign in",
+            "signed in",
+            "login",
+            "log in",
+            "password",
+            "recovery",
+            "verify",
+            "confirm",
+            "suspicious",
+            "locked",
+            "your account",
+            "action needed",
+            "action required",
+        ],
+        description="Words in the subject that make an automated sender's bulk mail something to look at, not set "
+        "aside: a security or account notice may ask for an action or report a change. With rules-only sorting, bulk "
+        "mail from an automated sender whose subject holds one of them comes through.",
     )
 
 
@@ -4628,6 +4796,15 @@ class WatchFile(FileModel):
         "line on Today for you to act on (1 is as soon as one interval has passed). A source with no network is "
         "not counted.",
     )
+    mass_removal_share: float = Field(
+        0.5,
+        gt=0,
+        le=1,
+        description="The share of a folder's known files that may be missing from one read before the read is held "
+        "for you instead of taken as removals (at least five files must be missing too; a folder that held files "
+        "and now lists none is always held, however few). A cloud drive that disconnected shows as an empty folder; "
+        "you choose whether the files were removed.",
+    )
     stale_after_hours: int = Field(
         24,
         ge=1,
@@ -5005,6 +5182,14 @@ class ClashSettings(ConfigModel):
         description="The least minutes between two meetings in different places before the second is at risk. An "
         "online meeting needs none, and zero turns the check off. Meetings that overlap are always at risk.",
     )
+    same_words_percent: int = Field(
+        60,
+        ge=1,
+        le=100,
+        description="How much of the longer title two entries at the same moment must share in words before the app "
+        "asks whether they are the same appointment (an entry made from a mail and a calendar event). A title that "
+        "holds the other's always counts. Until you answer, the pair is never counted as a clash.",
+    )
 
 
 class ImportanceSettings(ConfigModel):
@@ -5103,6 +5288,14 @@ class ConversationSettings(ConfigModel):
         description="How many older things the workspace already holds (facts, past inputs, records and what the "
         "assistant has learned) that match what you say in a conversation on a record are found for each message and "
         "sent as evidence, only at the privacy level the accounts that answer may see. Zero sends none.",
+    )
+    pointed_parts: int = Field(
+        3,
+        ge=0,
+        le=20,
+        description="How many saved links or files a hand-in or a question may point at that are read for it (each one "
+        "cut at the same length as the record a conversation is about). Any more are named as not read. Zero reads "
+        "none; every one is then named as not read.",
     )
 
 
@@ -5381,8 +5574,48 @@ class StewardFile(FileModel):
         30,
         ge=1,
         le=1440,
-        description="How long one whole pass of scheduled work may run before it is reported as over its time. A "
-        "deadline on the work, apart from the check-in limit.",
+        description="How long one whole pass of background work may run before it is noted as long. A long pass that "
+        "keeps moving from step to step is not stuck and is never shown as stuck; only a step that stops moving is "
+        "(the check-in limit above).",
+    )
+    requests_turn_seconds: int = Field(
+        60,
+        ge=5,
+        le=3600,
+        description="The assistant works through queued requests in turns of about this many seconds, judged between "
+        "requests and never inside one; the next turn starts at once. Between turns it takes a restart you asked for. "
+        "The order of work and what is queued are the same either way.",
+    )
+    screen_wait_seconds: int = Field(
+        5,
+        ge=0,
+        le=60,
+        description="While a screen is being answered, the assistant's background work waits before its next step, for "
+        "at most this many seconds, so the screen comes back quickly while the assistant works through a backlog. "
+        "Nothing is skipped and the wait always ends; 0 turns it off.",
+    )
+    screen_quiet_seconds: float = Field(
+        2,
+        ge=0,
+        le=30,
+        description="After a screen has been answered, the assistant's background work keeps waiting this many seconds "
+        "before its next step, so a screen that reads several things one after another is not slowed by work in the "
+        "gaps. The wait is still bounded by the longest wait above and nothing is skipped; 0 waits only while a "
+        "screen is being answered.",
+    )
+    packet_helpers: int = Field(
+        1,
+        ge=0,
+        le=8,
+        description="How many separate processes build what the assistant is shown, so the screens stay quick while it "
+        "works; 0 builds them inside the app.",
+    )
+    packet_helper_timeout_seconds: int = Field(
+        120,
+        ge=10,
+        le=600,
+        description="The most seconds one of those processes may take to build what the assistant is shown. After "
+        "that it is stopped and the app builds it itself, so the work is never lost.",
     )
     restart_wait_seconds: int = Field(
         20,
@@ -5506,6 +5739,13 @@ class UpdatesFile(FileModel):
         le=720,
         description="How many hours apart the look at the release feed is made. The menu's Check for a new version "
         "looks at once, whatever this says.",
+    )
+    retry_minutes: int = Field(
+        60,
+        ge=1,
+        le=1440,
+        description="How many minutes after a look at the release feed found no network or failed the look is made "
+        "again, instead of waiting the full check interval.",
     )
     feed_address: str = Field(
         "",
