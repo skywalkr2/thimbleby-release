@@ -78,11 +78,8 @@ def _taken_names(view: Any) -> set[str]:
         ("organization", "name"),
     ):
         names |= {str(r.data.get(field) or "").strip().lower() for r in view.list(kind)}
-    names |= {
-        str(r.data.get("name") or "").strip().lower()
-        for r in view.list("area_offer")
-        if r.data["status"] != "dismissed"
-    }
+    # A turned-down offer's name stays taken: the person said no to that area, so it is not offered under it again.
+    names |= {str(r.data.get("name") or "").strip().lower() for r in view.list("area_offer")}
     names.discard("")
     return names
 

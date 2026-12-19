@@ -230,7 +230,10 @@ test.describe.serial("journey: two accounts under a rate limit", () => {
         },
         // Both accounts' choices were also their go, so the mail taken in is being worked while this step waits: on a busy machine
         // that is several minutes of the stand-in's answers, and the step ends when they are in.
-        { timeout: 180_000, message: "First reading moves on to People with no click beyond Continue" },
+        // Asked every few seconds, as often as the setup screen itself reads: background work waits while a screen is being
+        // answered, so a check that asked several times a second would hold back the very reading it waits on.
+        // It took 2.0 minutes alone and over 3 beside the whole browser run (S-1255 holds the question of a screen that keeps asking).
+        { timeout: 300_000, intervals: [5_000], message: "First reading moves on to People with no click beyond Continue" },
       )
       .toBe(1)
       .catch(async (err: Error) => {

@@ -3,8 +3,8 @@ own screen's API lists, counted the way that screen counts them, for the whole a
 that holds every state a row can be in, and again once nothing waits.
 
 The badges (each opens the screen named):
-- the menu's To-dos badge (`/api/waiting` `open`) and Open items' tabs: to-dos that wait on the person plus questions
-  put to them (`needs_you`, state `yours`);
+- the menu's To-dos badge (`/api/waiting` `open`) and Open items' tabs: every open to-do plus every open
+  question, paused and waiting on others included (S-1242);
 - the menu's Follow-ups badge (`followups`): the questions and to-dos ready to send, in To send;
 - the menu's What changed badge (`changed`): the changes whose row carries Looks good (the `unchecked` view);
 - the menu's Handled badge (`handled`): the rows of the Handled screen's two lists that came after the screen was last
@@ -101,15 +101,14 @@ def test_the_to_dos_badge_is_the_length_of_the_list_it_opens_for_all_and_for_eac
     ws, cfg, store, client = app
     fill(store, cfg)
     shown = client.get("/api/open-items").json()
-    rows = [{"side": a["side"]} for a in shown["actions"] if a["needs_you"]] + [
-        {"side": q["side"]} for q in shown["questions"] if q["state"] == "yours"
-    ]
+    rows = [{"side": a["side"]} for a in shown["actions"]] + [{"side": q["side"]} for q in shown["questions"]]
     total, by_side = waiting(client, "open")
     assert total == len(rows) > 0
     assert set(by_side) and all(count == under(rows, side) for side, count in by_side.items())
-    # A row left off the list (done, dropped, on hold, someone else's) is in no number.
-    texts = {a["text"] for a in shown["actions"] if a["needs_you"]}
-    assert texts.isdisjoint({"Mine and done", "Mine and dropped", "Mine and on hold", "Theirs on the first side"})
+    # Paused and someone else's rows are in the number; finished and dropped ones are not.
+    texts = {a["text"] for a in shown["actions"]}
+    assert {"Mine and on hold", "Theirs on the first side"} <= texts
+    assert texts.isdisjoint({"Mine and done", "Mine and dropped"})
 
 
 def test_the_follow_ups_badge_is_the_length_of_the_to_send_list(app):

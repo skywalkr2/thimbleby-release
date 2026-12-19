@@ -149,17 +149,14 @@ def _to_send(store: Store, cfg: Any, today: date) -> list[Thing]:
 
 
 def _on_the_person(store: Store, cfg: Any, today: date) -> list[Thing]:
-    """The side of each to-do that waits on the person (theirs, or with no owner yet, and not on hold) and of each
-    question put to them."""
-    me = cfg.workspace.user.person
+    """The side of every open to-do and every open question, whoever it waits on and whether or not it is on hold: the
+    same rows the To-dos screen's tabs count, so the side menu's number and the tabs agree."""
     found: list[Thing] = []
     for a in open_items.open_actions(store, cfg, today, light=True):
-        if open_items.waits_on_person(a, me or None):
-            found.append(Thing(a.side, tuple(a.views), not a.project_name))
+        found.append(Thing(a.side, tuple(a.views), not a.project_name))
     for q in open_items.open_questions(store, cfg, today):
-        if q.state == "yours":
-            # The side is the one the screen's own row carries, so the count under a side's tab and its rows agree.
-            found.append(Thing(q.side, tuple(q.views), not q.projects))
+        # The side is the one the screen's own row carries, so the count under a side's tab and its rows agree.
+        found.append(Thing(q.side, tuple(q.views), not q.projects))
     return found
 
 

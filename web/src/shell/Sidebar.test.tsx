@@ -118,7 +118,7 @@ test("every entry with something waiting for the person shows its count, and say
   expect(await screen.findByRole("link", { name: "What changed, 2 unchecked changes" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Handled for you, 1 new since you last looked" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Follow-ups, 3 follow-ups to send" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "To-dos, 4 need you: to-dos of yours and questions for you" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "To-dos, 4 open to-dos and questions" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /^Today, 4 things need you/ })).toBeInTheDocument();
   // The figure itself is drawn but not read a second time.
   const followups = screen.getByRole("link", { name: /^Follow-ups/ });

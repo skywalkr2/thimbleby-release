@@ -435,6 +435,8 @@ class Tx:
         self.changeset: str | None = None  # the changeset whose ops this transaction wrote, if any
         #: The person's edits of fields the assistant had set: (kind, id, field, before, after, the setter's change).
         self.person_edits: list[tuple[str, str, str, Any, Any, str | None]] = []
+        # How many `edited` signals the person's edits in this transaction write: "each", "one" or "none".
+        self.edit_signals = "each"
         #: The records a signal written in this transaction names.
         self.signalled: set[str] = set()
         #: How the person let a changeset go when this transaction marks it reviewed (`dismissed`); one not named here
@@ -1048,6 +1050,9 @@ class Tx:
         present = f"json_extract(data, '$.{field}') IS NOT NULL"
         if among is not None:
             values = sorted({v for v in among if v is not None})
+            if not values:
+                # Nothing to count among; an empty IN list with a named index is refused by older SQLite.
+                return {}
             present = f"json_extract(data, '$.{field}') IN ({','.join('?' for _ in values)})"
             args = [*args, *values]
         named = _TALLY_EACH_INDEXES.get((kind, field))

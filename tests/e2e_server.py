@@ -773,8 +773,11 @@ def main() -> None:
     capture_text: dict[str, str | None] = {"text": None}
 
     # A note that says to hold the assistant keeps its run going until /__e2e/release, so a test can look at the header
-    # while the assistant is working (and a run left holding ends by itself after the limit).
-    release = threading.Event()
+    # while the assistant is working (and a run left holding ends by itself after the limit). A release counts for one
+    # hold: the run shows as working before its AI call starts, so a release can come before the hold it is meant for,
+    # and that hold then goes on at once. `?reset=1` lets go of any hold waiting and drops a release no hold has used.
+    hold = threading.Condition()
+    holds = {"started": 0, "released": 0}
 
     offered: dict[str, str] = {}
 
@@ -800,8 +803,10 @@ def main() -> None:
                 body["ops"][0]["asks"] = ASK_BACK_QUESTION
             return json.dumps(body)
         if "hold the assistant" in request:
-            release.clear()
-            release.wait(timeout=HOLD_LIMIT_SECONDS)
+            with hold:
+                holds["started"] += 1
+                mine = holds["started"]
+                hold.wait_for(lambda: holds["released"] >= mine, timeout=HOLD_LIMIT_SECONDS)
         for case in cases:
             longest = max(case.get("pasted", "").splitlines() or [""], key=len)
             if longest.strip() and normalize(longest) in request:
@@ -874,8 +879,13 @@ def main() -> None:
     if args.all_clear:
         e2e_all_clear.seed_all_clear(ws, cfg, store)
 
-    async def release_run(_request):
-        release.set()
+    async def release_run(request):
+        with hold:
+            if request.query_params.get("reset"):
+                holds["released"] = holds["started"]
+            else:
+                holds["released"] += 1
+            hold.notify_all()
         return JSONResponse({"released": True})
 
     async def request_burst(request):

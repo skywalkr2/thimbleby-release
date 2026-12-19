@@ -406,7 +406,7 @@ def test_a_lesson_naming_kinds_of_work_must_include_the_one_corrected_and_the_pa
     assert lesson.data["applies_to"]["task_kinds"] == ["notes", "ask"]
 
 
-def test_a_lesson_change_from_learning_is_held_and_a_rule_from_learning_is_a_proposal(env):
+def test_a_lesson_change_from_learning_that_grants_power_is_held_and_a_rule_from_learning_is_a_proposal(env):
     ws, cfg, store = env
     with store.transaction() as tx:
         active = tx.create(
@@ -450,6 +450,41 @@ def test_a_lesson_change_from_learning_is_held_and_a_rule_from_learning_is_a_pro
     made = [r for r in store.read().list("rule") if r.data["text"] == "Interior files go to the editor first."]
     assert proposed_rule["status"] == "applied" and len(store.read().list("rule")) == rules + 1
     assert [r.data["status"] for r in made] == ["proposed"], "a rule from learning waits for Keep"
+
+
+def test_a_lesson_change_from_learning_that_only_describes_applies_at_once_and_one_that_would_grant_power_waits(env):
+    ws, cfg, store = env
+    with store.transaction() as tx:
+        active = tx.create(
+            "lesson",
+            {
+                "text": "Saved-search alerts about signed books are filed under Personal.",
+                "origin": "person",
+                "learned_at": NOW.isoformat(),
+                "status": "active",
+                "kept_by": cfg.workspace.user.person,
+                "kept_at": NOW.isoformat(),
+            },
+            _TEST,
+        ).id
+    cs_id, _, _ = interior(env)
+    send_back(store, cs_id, "These belong with the book collecting.", now=NOW)
+    (queued,) = learning(store)
+    describing = "Saved-search alerts about signed books are filed under the book collecting area."
+    scripted({"summary": "Fix the lesson.", "ops": [{"op": "lesson.update", "id": active, "text": describing}]})
+    run_learning(env, queued.id)
+    (applied,) = ops_of(store, queued.id)
+    assert applied["status"] == "applied", "a change that only describes is used at once, as an added lesson is"
+    assert store.read().get("lesson", active).data["text"] == describing
+    # A change that would make the lesson grant power (here, paying) still waits for the person.
+    signal(store, "sent_back", [cs_id], note="Pay for them at once.", changeset=cs_id, now=NOW)
+    (_, second) = learning(store)
+    paying = "Pay for signed books at once by credit card."
+    scripted({"summary": "Fix the lesson.", "ops": [{"op": "lesson.update", "id": active, "text": paying}]})
+    run_learning(env, second.id)
+    (held,) = ops_of(store, second.id)
+    assert held["status"] == "held"
+    assert store.read().get("lesson", active).data["text"] == describing
 
 
 # ---- the packet ------------------------------------------------------------------------------------------------------

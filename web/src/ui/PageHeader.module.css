@@ -3,14 +3,14 @@
 .crumb { color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 .top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; }
 .titles { flex: 1 1 16rem; min-width: 0; display: grid; gap: var(--space-2); }
-.titleLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
+.titleLine { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-width: 0; }
 .title { margin: 0; min-width: 0; font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 h2.title, h3.title { font-size: var(--text-section); line-height: var(--lh-section); }
 /* A page's title (the h1) is the one place the display face is used besides the brand: 30px, 28px on a phone. */
 h1.title { font-family: var(--font-display); font-size: var(--text-title); line-height: var(--lh-title); font-weight: var(--weight-medium); letter-spacing: -0.02em; }
 @media (max-width: 639.98px) { h1.title { font-size: var(--text-2xl); line-height: var(--lh-2xl); } }
 :global([data-narrow]) h1.title { font-size: var(--text-2xl); line-height: var(--lh-2xl); }
-.sub { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+.sub { margin: 0; flex: 0 1 auto; min-width: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
 /* A subtitle held for a line that comes and goes is as tall as a press target, so a button in the line never changes the page's height. */
 .sub[data-sub-held] { min-height: var(--hit-min); }
 /* While the line is being read, a quiet bar stands where its words will be, the height of one line, so nothing moves when they come. */

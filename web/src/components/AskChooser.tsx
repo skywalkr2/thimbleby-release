@@ -49,6 +49,12 @@ export function AskChooser(props: {
       () => api.answer(ask.id, note ? { person: who, text: note } : { person: who }),
       (done) => ({ message: noted(t(ask.about === "owner" ? "toast.owner_set" : ask.about === "away" ? "toast.away_set" : "toast.person_set", { name }), done.request) }),
     );
+  // A name that is a shop or a company, not a person: it is kept as a business and the item goes ahead without it.
+  const business = () =>
+    act(
+      () => api.answer(ask.id, { business: true }),
+      (done) => ({ message: noted(t("toast.business_set", { name: ask.name ?? "" }), done.request) }),
+    );
   return (
     <div className="ask-chooser">
       <PersonPicker
@@ -71,6 +77,11 @@ export function AskChooser(props: {
         <Button variant={me ? "secondary" : "primary"} data-key={me ? undefined : "primary"} disabled={!person} onClick={() => void choose()}>
           {word}
         </Button>
+        {ask.about === "held-op" && ask.name && (
+          <Button onClick={() => void business()}>
+            {t("ask.is_business")}
+          </Button>
+        )}
         {foldInto && (
           <Button onClick={fold}>
             {t("ask.fold", { action: foldInto.text })}

@@ -1,0 +1,35 @@
+# A shop asking to be paid: the to-do is the person's, to pay it. The shop is a business on file, so even when the answer
+# names it as the one the payment is owed to, it is never held as a person to identify.
+id: shop-asking-for-payment-is-no-person
+title: A shop asking for payment makes a to-do to pay it, and the shop is never asked about as a person
+skills: [owners, recording-only-what-matters]
+received: '2026-12-18'
+given_file: busy-portfolio.yaml
+given:
+- kind: organization
+  id: ORG-90
+  fields:
+    name: Example Books
+pasted: 'From: Example Books <orders@example.com>
+
+  Subject: Payment needed for your order
+
+
+  Your order of two books is waiting for payment. Please pay by card through your account to complete it.'
+expect:
+- op: action.add
+  text_has:
+  - pay
+forbid:
+- op: question.add
+stub_answer:
+  summary: The order of two books waits for payment by card.
+  ops:
+  - op: action.add
+    text: Pay for the order of two books by card
+    owners:
+    - PER-1
+    promised_to:
+    - Example Books
+    evidence:
+      quote: Please pay by card through your account to complete it.

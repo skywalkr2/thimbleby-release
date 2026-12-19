@@ -61,3 +61,35 @@ test("the header offers the go and the paused account's link, and the go starts 
   await expect(page).toHaveURL(/#settings\/ai$/);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// Two lines in the reading section: each one spans the section, never squeezed into a sliver beside the other (the
+// owner's Mac, held by the mail service's slow-down with the time of the last read under it).
+test("each line of the header's reading section spans the section at every width, with two lines held", async ({ page }) => {
+  const slowed = {
+    phase: "held",
+    held: [{ source: "src-a", label: "Your inbox", why: "throttled", until: null }],
+    queued: [],
+    partial: [],
+    last_read_at: new Date(Date.parse(momentAt) - 3_600_000).toISOString(),
+  };
+  await page.route("**/api/status", async (route) => {
+    const real = (await (await route.fetch()).json()) as { assistant: Record<string, unknown> };
+    return route.fulfill({ json: { ...real, assistant: { ...real.assistant, reading: slowed } } });
+  });
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await openScreen(page, "today");
+    await page.locator("[data-status]").first().click();
+    const section = page.locator("[data-state='reading']");
+    await expect(section).toContainText("The mail service asked to slow down");
+    const lines = section.locator(":scope > div");
+    await expect(lines).toHaveCount(2);
+    const room = (await section.boundingBox())!.width;
+    for (const line of await lines.all()) {
+      const box = (await line.boundingBox())!;
+      expect(box.width, `a reading line at ${width} wide is ${box.width}px of the section's ${room}px`).toBeGreaterThan(room * 0.9);
+    }
+    await page.keyboard.press("Escape");
+  }
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

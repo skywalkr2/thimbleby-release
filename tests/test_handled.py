@@ -588,6 +588,28 @@ def test_the_preview_skips_header_lines_and_keeps_only_lines_with_words():
     assert preview_of("", 3) == []
 
 
+def test_the_preview_leaves_out_link_addresses_and_the_small_print_of_bulk_mail():
+    from engine.handled import has_words, preview_of
+
+    kept = (
+        "From: A Shop <news@mailer.example.com>\nTo: someone@example.com\nSubject: A new game\n"
+        "Sent as: mailing list\n\n"
+        "Get the original game plus every expansion! (e.mailer.example.com/c2/102:6b13142eb23e0a92a20d9dd1:o...)\n"
+        "This email was sent to someone@example.com (e.mailer.example.com/c2/102:6b13...)\n"
+        "Unsubscribe (d.mailer.example.com/optout/index.php) | Email Preferences (e.mailer.example.com/c2/1...) | "
+        "Contact Support (e.mailer.example.com/c2/2...)\n"
+        "(e.mailer.example.com/c2/102:6b13142eb23e0a92a20d9dd1:o...)\n"
+        "\u00a9 2026 A Shop Inc.\n"
+        "You are receiving this because you signed up.\n"
+    )
+    assert preview_of(kept, 3) == ["Get the original game plus every expansion!"]
+    # A message that is only small print has no preview, yet it is not empty: Show the message still shows it whole.
+    only = "Unsubscribe (d.mailer.example.com/optout)\nThis email was sent to someone@example.com\n"
+    assert preview_of(only, 3) == []
+    assert has_words(only)
+    assert not has_words("From: A <a@example.com>\n\n\n")
+
+
 def test_mail_of_a_connection_with_no_side_counts_once_as_not_assigned_never_under_every_side(app):
     from tests.test_sides import BUSINESS_NAME
 

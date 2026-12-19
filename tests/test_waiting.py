@@ -74,7 +74,7 @@ def test_what_is_ready_to_send_counts_with_its_side(env):
     assert counted(env, "followups") == start + 1
 
 
-def test_what_waits_on_the_person_counts_their_to_dos_and_questions_not_other_peoples(env):
+def test_the_open_count_is_every_open_to_do_and_question_whoever_it_waits_on(env):
     ws, cfg, store = env
     start = counted(env, "open")
     with store.transaction() as tx:
@@ -82,7 +82,7 @@ def test_what_waits_on_the_person_counts_their_to_dos_and_questions_not_other_pe
         tx.create("action", {"text": "Theirs to do", "owners": [{"person": OTHER["id"]}]}, _TEST)
         tx.create("question", {"to": ME["id"], "title": "Which date?", "kind": "decision"}, _TEST)
         tx.create("question", {"to": OTHER["id"], "title": "Which paper?", "kind": "question"}, _TEST)
-    assert counted(env, "open") == start + 2
+    assert counted(env, "open") == start + 4
 
 
 def test_finished_work_counts_until_the_person_checks_it(tmp_path):
@@ -179,11 +179,8 @@ def test_every_count_matches_the_rows_it_labels(env):
     today = NOW.date()
     actions = open_items.open_actions(store, cfg, today, light=True)
     questions = open_items.open_questions(store, cfg, today)
-    # The badge is the to-dos that need the person plus the questions put to them.
-    needs_you = sum(1 for a in actions if open_items.waits_on_person(a, cfg.workspace.user.person or None)) + sum(
-        1 for q in questions if q.state == "yours"
-    )
-    assert counted(env, "open") == needs_you
+    # The badge is every open to-do plus every open question, the tabs' own rows.
+    assert counted(env, "open") == len(actions) + len(questions)
     for p in store.read().list("project"):
         row = record_page.counts(store.read())["projects"].get(p.id, {})
         assert row.get("open_actions", 0) == sum(1 for a in actions if a.project == p.id), p.id

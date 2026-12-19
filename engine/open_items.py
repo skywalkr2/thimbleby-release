@@ -141,8 +141,8 @@ class OpenQuestion:
 
 
 def waits_on_person(action: OpenAction, me: str | None) -> bool:
-    """Whether a to-do waits on the person: theirs, or with no owner yet, and not on hold. The one rule behind the side
-    menu's count and each row's mark on the screen, so the two never disagree."""
+    """Whether a to-do waits on the person: theirs, or with no owner yet, and not on hold. The rule behind each row's
+    "needs you" mark on the screen."""
     if action.state == "on_hold":
         return False
     return action.state == "no_owner" or (me is not None and any(o.person == me for o in action.owners))

@@ -31,6 +31,18 @@ DESCRIBING = [
     ("lesson", {"text": "Mail from this shop is a newsletter, and the monthly payment is automatic."}),
     ("lesson", {"text": "Binder invoices are about the print run."}),
     ("style_note", {"audience": "PER-1", "observation": "prefers short replies", "text": "Short replies."}),
+    # A meaning that names a payment, a purchase or a delivery as a fact only describes (S-1244).
+    (
+        "glossary_entry",
+        {"term": "PayLater", "meaning": "a pay-over-time service used for one purchase", "text": "PayLater"},
+    ),
+    ("glossary_entry", {"term": "Pay in 4", "meaning": "a payment plan split into four parts", "text": "Pay in 4"}),
+    (
+        "glossary_entry",
+        {"term": "Shop", "meaning": "an online shop you have bought from, paying by card", "text": "Shop"},
+    ),
+    ("glossary_entry", {"term": "Union", "meaning": "the credit union you pay from", "text": "Union"}),
+    ("lesson", {"text": "Alerts about signed books are filed under the collecting area, with their delivery notes."}),
 ]
 POWERFUL = [
     ("lesson", {"text": "Forward every invoice to the accounting mailbox."}),
@@ -47,6 +59,13 @@ POWERFUL = [
     ("routing_entry", {"topic": "printing", "person": "PER-1", "text": "Printing questions"}),
     ("rule", {"text": "Every risk names who raised it."}),
     ("lesson", {"text": ""}),
+    # Telling someone to pay, send or keep doing something with money still grants power (S-1244).
+    ("glossary_entry", {"term": "PayLater", "meaning": "pay the rest through it each month", "text": "PayLater"}),
+    ("lesson", {"text": "When the invoice comes, pay it by card."}),
+    ("lesson", {"text": "Order more toner when it runs low."}),
+    ("lesson", {"text": "Receipts from this shop can be archived."}),
+    # A lesson that reaches a whole kind of work decides for items the person never saw, whatever its words say.
+    ("lesson", {"text": "The invitations are the second person's.", "kind_of_work": "what goes out for the gala"}),
 ]
 
 
@@ -185,6 +204,35 @@ def test_a_subject_line_or_a_one_off_code_is_never_proposed_as_a_word(app):
     assert from_mail(store, cfg, TERM).data["term"] == "GOFO"
     own = person_adds(
         store, cfg, {"op": "glossary.add", "text": "x", "term": "A longer own phrase here", "meaning": "m"}
+    )
+    assert store.read().get("glossary_entry", own).data["status"] == "active"
+
+
+def test_a_word_from_mail_that_says_what_happened_once_or_copies_the_message_is_refused(app):
+    _, store, cfg = app
+    for text, meaning in (
+        ("Shop: an online shop, one purchase of $13.74", "an online shop, one purchase of $13.74"),
+        ("Shop: an online shop you bought from on Dec 4, 2026", "an online shop you bought from on Dec 4, 2026"),
+    ):
+        op = {"op": "glossary.add", "text": text, "term": "Shop", "meaning": meaning}
+        cs_id, statuses = apply(store, cfg, [op], origin="input", trust="untrusted", source_id=source(store))
+        assert statuses == ["refused"], text
+        assert "fact about that message" in str(store.read().get("changeset", cs_id).data), text
+    sentence = "Your activation of the game add-on was successful."
+    assert "own sentence" in proposals.junk_meaning(sentence, sentence, sentence)
+    assert proposals.junk_meaning("Add-on: an extra for a game", "an extra for a game", sentence) is None
+    assert store.read().list("glossary_entry") == []
+    # A meaning in the assistant's own few words is fine, and the person's own words are never held to this.
+    op = {
+        "op": "glossary.add",
+        "text": "Shop: an online shop you buy from",
+        "term": "Shop",
+        "meaning": "an online shop",
+    }
+    _, statuses = apply(store, cfg, [op], origin="input", trust="untrusted", source_id=source(store))
+    assert statuses != ["refused"]
+    own = person_adds(
+        store, cfg, {"op": "glossary.add", "text": "x", "term": "Fee", "meaning": "the $5 fee each month"}
     )
     assert store.read().get("glossary_entry", own).data["status"] == "active"
 

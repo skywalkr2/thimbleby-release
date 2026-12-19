@@ -119,16 +119,14 @@ test("To-dos: Enter twice fast in the add form makes one to-do, and the menu's n
   expect(adds).toBe(1);
   const after = (await (await page.request.get("api/open-items", { headers: AUTH })).json()).actions.length as number;
   expect(after).toBe(before + 1);
-  // The number beside To-dos in the menu is the sum of the two numbers the page says: what is yours and the questions for you
-  // (S-0539). The add reads the menu's counts and the page's list again as two reads, so the two are compared once both have
+  // The number beside To-dos in the menu is the rows of the page's two tabs together (S-0539, S-1242). The add reads the menu's counts and the page's list again as two reads, so the two are compared once both have
   // answered: equal within the page's load time, and the one added is in both.
   const numbers = async () => {
     const menu = await page.getByRole("navigation").getByRole("link", { name: /^To-dos/ }).first().getAttribute("aria-label");
-    const said = Number(/(\d+) (?:needs|need) you/.exec(menu ?? "")?.[1]);
-    const head = await page.locator("main").innerText();
-    const yours = Number(/(\d+) yours/.exec(head)?.[1] ?? 0);
-    const asked = Number(/(\d+) questions? for you/.exec(head)?.[1] ?? 0);
-    return { said, sum: yours + asked };
+    const said = Number(/(\d+) open/.exec(menu ?? "")?.[1]);
+    const todos = Number(/\d+/.exec(await page.locator("main").getByRole("button", { name: /^To-dos/ }).innerText())?.[0] ?? 0);
+    const asked = Number(/\d+/.exec(await page.locator("main").getByRole("button", { name: /^Questions/ }).innerText())?.[0] ?? 0);
+    return { said, sum: todos + asked };
   };
   await expect.poll(async () => { const n = await numbers(); return n.said > 0 && n.said === n.sum; }, PAGE_LOAD).toBe(true);
 });

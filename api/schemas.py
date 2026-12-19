@@ -183,6 +183,9 @@ class Answer(BaseModel):
         description="A written answer; with a person chosen, a note that goes with the choice (it is read).",
     )
     person: str | None = Field(None, description="The person chosen, for questions that ask who.")
+    business: bool | None = Field(
+        None, description="For a question asking who a name is: true when the name is a business, not a person."
+    )
 
 
 class Reply(BaseModel):
@@ -3307,6 +3310,16 @@ class AreaKept(BaseModel):
     started: str
 
 
+class AreaDismiss(BaseModel):
+    offer: str = Field(min_length=1, description="The id of the offered area (the line's `subject`).")
+
+
+class AreaDismissed(BaseModel):
+    """What turning an offered area down did: the one change that Undo takes back."""
+
+    changeset: str
+
+
 class ProjectReader(BaseModel):
     account: str = Field(description="The account's short name.")
     name: str = Field(description="The name the person gave the account, as it is shown.")
@@ -4084,7 +4097,7 @@ class DeliveryView(BaseModel):
     track: str | None = Field(
         None,
         description="The carrier's public tracking page for this parcel, when the carrier is known; untrusted, so "
-        "show its real domain. The tracking number itself is never sent to a screen as text.",
+        "show its real domain. The schedule never gets the tracking number itself; the entry's own page shows it.",
     )
     status: Literal["on_its_way", "out_for_delivery", "arrived"] = Field(
         "on_its_way", description="How far it has got; it only moves forward."

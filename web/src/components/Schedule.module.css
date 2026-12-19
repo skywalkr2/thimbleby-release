@@ -4,6 +4,8 @@
    the views and the key), and one larger one between the two blocks. */
 .header { gap: var(--space-2); }
 .header :global([data-sub-held]) { min-height: 0; }
+/* On the title's row the range is as wide as its words, and gives way to the adds only by wrapping the controls onto a row of their own. */
+.header .range { flex: 0 1 auto; white-space: nowrap; }
 .bar { display: grid; gap: var(--space-2); margin-top: var(--space-3); min-width: 0; }
 /* The line under the title: the clash count in plain words with a small "Show first" beside it, then the counts. Each part stays whole;
    the counts are one piece joined by dots, so a dot is never first on a line. */
@@ -418,3 +420,7 @@
 .clash[data-compact] { padding: var(--space-1); }
 .clash[data-compact] .clashRow.block { padding: 0 var(--space-1); }
 .clash[data-compact] .clashRow :global([data-side-mark]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Past a phone the key to the sides is the last thing in the views row, taking what is left and never wrapping. */
+.keyInRow { flex: 1 1 8rem; min-width: 0; display: flex; }
+.keyInRow:empty { display: none; }

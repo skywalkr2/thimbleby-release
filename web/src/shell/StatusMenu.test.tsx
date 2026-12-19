@@ -413,7 +413,9 @@ test("a first read the service asked to slow down: the chip is not All good, and
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
     "GET watch": () => [source({ last: tried("throttled", "2026-10-13T11:30:00Z"), read_at: null })],
   });
-  await chipIs("connection_retrying");
+  // The service answered and asked to wait: the reading waits, and the chip never calls it a connection retrying.
+  await chipIs("reading_waiting");
+  expect(chipNow()).not.toHaveTextContent("Connection retrying");
   expect(chipNow()).not.toHaveTextContent("All good");
   expect(chipNow()).toHaveAttribute("data-tone", "warn");
   const dialog = await open(user);
@@ -451,6 +453,25 @@ test("older mail still being read: the chip says still reading, and the popover 
   expect(chipNow()).toHaveTextContent("Still reading your mail");
   const dialog = await open(user);
   expect(await within(dialog).findByText(/400 of about 1,?700/)).toBeInTheDocument();
+});
+
+test("older mail still being read with both accounts healthy: Connections never says it needs a look, and each not-read line names its account", async () => {
+  const user = userEvent.setup();
+  const reading = { phase: "reading", taken: 400, about: 1700 } as never;
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false }, assistant: { reading: { phase: "reading", held: [], queued: [], partial: [] } } }), {
+    "GET watch": () => [
+      source({ id: "a", label: "Inbox, alex@example.com", account: "alex@example.com", account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-05", reading }),
+      source({ id: "b", label: "Inbox, sam@example.com", account: "sam@example.com", account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-12" }),
+    ],
+  });
+  await chipIs("reading_behind");
+  const dialog = await open(user);
+  const connections = dialog.querySelector('[data-state="connections"]') as HTMLElement;
+  expect(connections).not.toBeNull();
+  expect(within(connections).queryByText(/needs a look/)).toBeNull();
+  expect(await within(dialog).findByText(/^alex@example\.com: mail from before .* has not been read yet$/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/^sam@example\.com: mail from before .* has not been read yet$/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/^Mail from before/)).toBeNull();
 });
 
 test("a source serving an older copy with everything else healthy: the chip is not All good and the popover names the source (S-1113)", async () => {

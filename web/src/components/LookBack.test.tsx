@@ -125,7 +125,7 @@ test("an account set to From now on says mail before the day was left out by the
   expect(left.getAttribute("data-coverage")).toBe("looked");
   expect(screen.getAllByText(/was left out, as you chose/)).toHaveLength(1);
   expect(screen.getAllByText(/has not been read yet/)).toHaveLength(1);
-  expect(screen.getByText(`Mail from before ${day("2026-10-05")} has not been read yet`)).toBeInTheDocument();
+  expect(screen.getByText(`other@example.com: mail from before ${day("2026-10-05")} has not been read yet`)).toBeInTheDocument();
   expect(screen.queryByText(`Mail from before ${day("2026-10-12")} has not been read yet`)).toBeNull();
   expect(screen.queryByText(`Mail from before ${day("2026-10-19")} has not been read yet`)).toBeNull();
 });

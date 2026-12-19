@@ -65,17 +65,47 @@ PREVIEW_CHARS = 240
 _HEADER = re.compile(r"^(from|to|cc|bcc|subject|date|received|reply-to):", re.IGNORECASE)
 
 
-def preview_of(text: str, lines: int) -> list[str]:
-    """The first lines of a message that hold words, trimmed, at most `lines` of them: what a row shows of the copy kept
-    on this computer. Plain text only; the caller never renders it as markup."""
+#: A link as the kept copy writes it, its domain and path in brackets: "(mail.example.com/c2/12ab...)".
+_KEPT_LINK = re.compile(r"\s*\((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^)\s]*)?\)")
+#: The small print a sender's tools add at the foot of bulk mail: who it was sent to, how to stop it, the sender's
+#: preferences and support links, the copyright and the sender's postal address. A preview never shows it.
+_SMALL_PRINT = re.compile(
+    r"unsubscribe|opt[ -]?out|email preferences|manage (?:your )?(?:preferences|subscription)"
+    r"|view (?:it |this )?in (?:your |a )?browser|view this (?:e-?mail|message) online"
+    r"|this (?:e-?mail|message) was sent to|you(?:'re| are) receiving this|you received this"
+    r"|contact support|privacy policy|all rights reserved|©|\(c\) \d{4}|copyright \d{4}",
+    re.IGNORECASE,
+)
+
+
+def _body_lines(text: str) -> list[str]:
+    """The lines of a kept copy after its header lines, each with its runs of spaces made one."""
     rows = text.splitlines()
     # A copy that starts with its header lines (From, To, Subject, Date) shows the words after them: the sender and the
     # subject are already on the row.
     if rows and _HEADER.match(rows[0]):
         blank = next((i for i, row in enumerate(rows) if not row.strip()), len(rows))
         rows = rows[blank:]
-    found = [" ".join(line.split()) for line in rows]
-    return [line[:PREVIEW_CHARS] for line in found if line][:lines]
+    return [" ".join(line.split()) for line in rows]
+
+
+def preview_of(text: str, lines: int) -> list[str]:
+    """The first lines of a message that hold the sender's own words, trimmed, at most `lines` of them: what a row shows
+    of the copy kept on this computer. A link's address and the small print bulk mail ends with (who it was sent to, how
+    to stop it, preferences, support, copyright) are left out; a message that is only small print has no preview. Plain
+    text only; the caller never renders it as markup."""
+    found = []
+    for line in _body_lines(text):
+        words = _KEPT_LINK.sub("", line).strip(" |·-–")
+        if not words or _SMALL_PRINT.search(words) or not any(ch.isalpha() for ch in words):
+            continue
+        found.append(words[:PREVIEW_CHARS])
+    return found[:lines]
+
+
+def has_words(text: str) -> bool:
+    """Whether the kept copy holds any words after its header lines, small print included."""
+    return any(_body_lines(text))
 
 
 def message_text(ws: Any, store: Any, snapshot_id: str) -> dict[str, Any] | None:
@@ -92,7 +122,7 @@ def message_text(ws: Any, store: Any, snapshot_id: str) -> dict[str, Any] | None
         "sender": message.get("sender"),
         "received": message.get("received"),
         "text": text,
-        "empty": not preview_of(text, 1),
+        "empty": not has_words(text),
         "link": set_aside.offerable_link(snap.data.get("link")),
     }
 

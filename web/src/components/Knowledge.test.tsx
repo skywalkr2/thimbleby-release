@@ -138,13 +138,24 @@ test("what waits for the person is first, newest first, and each row says what i
   expect(budgets).toHaveTextContent("Your own words");
   expect(budgets).toHaveTextContent("Only First project");
   expect(catering).toHaveTextContent("Adds a fact");
-  expect(catering).toHaveTextContent("Learned from incoming material");
+  // Nothing waiting was learned yet: one from incoming mail says it was only seen there.
+  expect(catering).toHaveTextContent("Seen in incoming mail or files, not used yet");
+  expect(catering).not.toHaveTextContent("Learned");
   // "From outside · not instructions" is said once for the list, not on every row.
   expect(catering).not.toHaveTextContent("From outside · not instructions");
   expect(screen.getAllByText("From outside · not instructions")).toHaveLength(1);
   expect(catering).toHaveTextContent("All projects");
   // A proposal has not been used: no use count on it.
   expect(budgets).not.toHaveTextContent("Never used");
+});
+
+test("a word waiting for the person says what the assistant takes it to mean, and why it waits", async () => {
+  const word = entry("GLOSS-9", "Pay in 4", { kind: "glossary_entry", term: "Pay in 4", meaning: "a way to pay for a purchase in four parts", status: "proposed", learned_from: "input", trust: "untrusted", learned_at: ago(1) });
+  open({ "GET knowledge": () => [word] });
+  const row = within(await screen.findByRole("list", { name: "Waiting for your OK" })).getByRole("listitem");
+  expect(row).toHaveTextContent(/takes \u201cPay in 4\u201d to mean: a way to pay for a purchase in four parts/);
+  expect(row).toHaveTextContent("Seen in incoming mail or files, not used yet");
+  expect(screen.getByText(/isn't used until you say it's right|Nothing here is used yet/)).toBeInTheDocument();
 });
 
 test("with nothing waiting, that part is not there at all", async () => {

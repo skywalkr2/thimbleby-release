@@ -148,19 +148,19 @@ test("an item with no name goes by a plain word on Stages, never its id (T3-13)"
   await expect(page.getByText("An item with no name").first()).toBeVisible();
 });
 
-test("the menu's badge beside To-dos is the sum of the two numbers the page says, and the tabs say them (S-0539)", async ({ page }) => {
+test("the menu's badge beside To-dos is the number of rows on its two tabs together, and the line under the title still says what is yours (S-0539, S-1242)", async ({ page }) => {
   await openScreen(page, "work/open");
   const menu = await page.getByRole("navigation").getByRole("link", { name: /^To-dos/ }).first().getAttribute("aria-label");
-  const badge = Number(/(\d+) (?:needs|need) you/.exec(menu ?? "")?.[1]);
+  const badge = Number(/(\d+) open/.exec(menu ?? "")?.[1]);
   expect(badge).toBeGreaterThan(0);
   const main = page.locator("main");
   const head = await main.innerText();
   const yours = Number(/(\d+) yours/.exec(head)?.[1]);
-  const asked = Number(/(\d+) questions? for you/.exec(head)?.[1]);
-  expect(yours + asked).toBe(badge);
-  // A tab counts the rows it holds under the filters (none here), which is the "N open" the line says; what is the person's own is the
-  // named pair whose sum is the menu's badge.
+  // A tab counts the rows it holds under the filters (none here), which is the "N open" the line says; the menu's badge is both tabs.
   const open = Number(/(\d+) open/.exec(head)?.[1]);
-  await expect(main.getByRole("button", { name: /^To-dos/ })).toContainText(String(open));
-  await expect(main.getByRole("button", { name: /^Questions/ })).toContainText(String(asked));
+  const todosTab = await main.getByRole("button", { name: /^To-dos/ }).innerText();
+  const questionsTab = await main.getByRole("button", { name: /^Questions/ }).innerText();
+  expect(Number(/\d+/.exec(todosTab)?.[0])).toBe(open);
+  expect(open + Number(/\d+/.exec(questionsTab)?.[0] ?? 0)).toBe(badge);
+  expect(yours).toBeLessThanOrEqual(open);
 });

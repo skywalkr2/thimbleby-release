@@ -336,10 +336,10 @@ class Kept:
 
 
 def keep(store: Any, cfg: Any, offer_id: str, name: str | None = None) -> Kept:
-    """Start the area an offer names under the personal project and file its items under it, each filing the person's
-    own edit of the item's project (so a move from the personal project is a correction the assistant learns from), and
-    mark the offer kept. Two changes, so the screen can undo both. Raises `StoreError` when the offer no longer stands
-    or an item changed since it was offered. `name` is the name the person chose for the area; the offer's own when it
+    """Start the area an offer names under the personal project and file its items under it as the person's own edit,
+    and mark the offer kept. Taking the assistant's own offer corrects nothing, so the filing writes no correction.
+    Two changes, so the screen can undo both. Raises `StoreError` when the offer no longer stands or an item changed
+    since it was offered. `name` is the name the person chose for the area; the offer's own when it
     is empty."""
     from engine.applier import apply_as_person
     from engine.storage import StoreError
@@ -377,5 +377,40 @@ def keep(store: Any, cfg: Any, offer_id: str, name: str | None = None) -> Kept:
             "read_version": record.version,
         }
     )
-    filed = apply_as_person(store, cfg, ops, f"Filed {len(offer.items)} items under the area {chosen}")
+    filed = apply_as_person(
+        store, cfg, ops, f"Filed {len(offer.items)} items under the area {chosen}", edit_signals="none"
+    )
     return Kept(project, filed, started)
+
+
+def dismiss(store: Any, cfg: Any, offer_id: str) -> str:
+    """Turn an offer down for good, as the person's own edit with Undo: the offer is marked dismissed, so the line
+    leaves Today and no later reading offers an area made of the same items (an offer's items are never narrowed to
+    again, whatever became of it) or one with the same name (a dismissed offer's name stays taken). Raises `StoreError`
+    when the offer no longer stands. Returns the change to undo."""
+    from engine.applier import apply_as_person
+    from engine.storage import StoreError
+
+    view = store.read()
+    if find(view, cfg, offer_id) is None:
+        raise StoreError("That offer no longer stands: fewer of its items are left, or the area is already there.")
+    record = view.get("area_offer", offer_id)
+    changeset = apply_as_person(
+        store,
+        cfg,
+        [
+            {
+                "op": "record.edit",
+                "record": {"kind": "area_offer", "id": offer_id},
+                "fields": {"status": "dismissed"},
+                "read_version": record.version,
+            }
+        ],
+        f"Turned down the suggested area {record.data['name']}",
+        edit_signals="none",
+    )
+    # Turning the assistant's offer down is recorded as the person's answer to it; it teaches nothing more than that.
+    from engine.dispatcher import signal
+
+    signal(store, "dismissed", [offer_id], note="Turned down for good", changeset=changeset)
+    return changeset

@@ -70,7 +70,7 @@ def test_a_first_read_for_one_mailbox_serving_both_sides_ends_with_one_question_
     assert line is not None and line.count == len(everyone) >= len(asked[0].items)
 
 
-def test_move_is_the_persons_own_change_with_undo_and_each_item_is_a_correction(env):
+def test_move_is_the_persons_own_change_with_undo_and_the_step_is_one_correction(env):
     _, cfg, store = env
     run_week(env)
     first = personal_questions(store.read(), cfg, NOW)[0]
@@ -80,9 +80,10 @@ def test_move_is_the_persons_own_change_with_undo_and_each_item_is_a_correction(
     assert done.count == 2
     assert all(view.get(kind, rid).data["project"] == BUSINESS_ID for kind, rid, _ in items)
     edits = [
-        s for s in view.list("signal") if s.data["kind"] == "edited" and s.data["refs"][0] in {i[1] for i in items}
+        s for s in view.list("signal") if s.data["kind"] == "edited" and set(s.data["refs"]) & {i[1] for i in items}
     ]
-    assert len(edits) == 2  # every correction records a signal
+    # one step is one correction naming every item it moved, so it is one learning however many items move
+    assert len(edits) == 1 and set(edits[0].data["refs"]) == {i[1] for i in items}
     # the person's own change: it is a changeset made as the person
     assert view.get("changeset", done.changeset) is not None
     undo(store, done.changeset)

@@ -41,10 +41,21 @@ function useParts(found: Coverage): Part[] {
   const waiting = new Set<string>();
   for (const source of found.read) if (source.older_waits && !source.from_now_on) waiting.add(source.account || source.label);
   for (const who of waiting) parts.push({ kind: "looked", key: `waits:${who}`, text: t("coverage.older_waits", { account: who }) });
-  // Older mail that is still to be read is said once for each day, however many mailboxes were taken in from it.
-  for (const from of new Set(found.read.filter((source) => !source.from_now_on && !source.older_waits).map((source) => source.looked_back_to).filter(Boolean))) {
-    parts.push({ kind: "looked", key: `looked:${from}`, text: t("coverage.not_looked_at", { date: day(from as string) }) });
+  // Older mail that is still to be read is said once for each account, naming it, with the latest day any of its sources has read
+  // back to, so the line is true for every one of them; a source with no account is said once for each day.
+  const behind = new Map<string, string>();
+  const unnamed = new Set<string>();
+  for (const source of found.read) {
+    if (source.from_now_on || source.older_waits || !source.looked_back_to) continue;
+    if (!source.account) {
+      unnamed.add(source.looked_back_to);
+      continue;
+    }
+    const kept = behind.get(source.account);
+    if (kept === undefined || source.looked_back_to > kept) behind.set(source.account, source.looked_back_to);
   }
+  for (const [who, from] of behind) parts.push({ kind: "looked", key: `looked:${who}`, text: t("coverage.not_looked_at.account", { account: who, date: day(from) }) });
+  for (const from of unnamed) parts.push({ kind: "looked", key: `looked:${from}`, text: t("coverage.not_looked_at", { date: day(from) }) });
   // The sources of one account that couldn't be read are one part naming the account, not one part for each of them.
   const byAccount = new Map<string, Unread[]>();
   for (const unread of found.unread) {

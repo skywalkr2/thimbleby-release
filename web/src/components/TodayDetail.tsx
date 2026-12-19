@@ -1,6 +1,7 @@
 // What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It is the inspector from
 // 1680px and expands under the line below that. The pieces are the ones the Work screens use (a change's card, a
 // person's message to copy, a question's answer form), so a line and its screen can never disagree.
+import { Fold } from "../ui/Fold";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api, type S } from "../lib/api";
@@ -157,9 +158,21 @@ function ChangeDetail(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?
 /** A question put to the person: the answer form, or the choice of who or which one. A name the assistant couldn't place
  * is asked as a question too; when it has none the change that holds it is what opens. */
 function QuestionDetail(props: { line: QueueLine; onOpenGuide?: (step: string) => void }) {
+  const { t } = useWords();
   const followups = useQuery({ queryKey: ["followups"], queryFn: api.followups });
   if (followups.isPending) return <Skeleton />;
   const question = followups.data?.find((s) => s.is_pm)?.questions.find((q) => q.id === props.line.question);
+  if (!question && props.line.kind === "who_is" && props.line.question && props.line.request) {
+    // Who a name is comes first, with its answers together; the rest of what the message added waits in a fold.
+    return (
+      <>
+        <AskedItem question={props.line.question} />
+        <Fold label={t("today.detail.rest_of_message")}>
+          <ChangeDetail line={props.line} onOpenGuide={props.onOpenGuide} />
+        </Fold>
+      </>
+    );
+  }
   if (!question) return props.line.request ? <ChangeDetail line={props.line} onOpenGuide={props.onOpenGuide} /> : <AskedItem question={props.line.question ?? ""} />;
   return (
     <ItemList>

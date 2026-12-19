@@ -67,14 +67,23 @@ export function EntryEditor(props: { record: Record_; onClose: () => void }) {
   const { save, note } = useSave(props.record, props.onClose);
   // An entry that runs past midnight ends on a later day than it starts; the editor keeps that many days between them, so its
   // end time of day may be earlier than its start and moving the day moves both.
-  const spanDays = first.day && last.day && last.time ? Math.max(0, Math.round((Date.parse(`${last.day}T12:00:00Z`) - Date.parse(`${first.day}T12:00:00Z`)) / 86_400_000)) : 0;
+  const daysBetween = first.day && last.day ? Math.max(0, Math.round((Date.parse(`${last.day}T12:00:00Z`) - Date.parse(`${first.day}T12:00:00Z`)) / 86_400_000)) : 0;
+  const spanDays = last.time ? daysBetween : 0;
+  // A delivery is a stretch of days, not something attended: it has no times of day and no part to play.
+  const delivery = !!f.delivery;
+  // The end as the form would write it: with times, that many days after the day; an all-day entry over several days keeps
+  // its last day, moved with the first.
+  const endFor = (day: string, start: string, stop: string): string | null =>
+    !day ? null : start && stop ? joinMoment(addDays(day, spanDays), stop) : !start && !stop && last.day && !last.time ? addDays(day, daysBetween) : null;
   const endBad = until !== "" && at !== "" && spanDays === 0 && until <= at;
   const fields: Record<string, unknown> = {};
   if (title.trim() && title.trim() !== text(f.title)) fields.title = title.trim();
+  // A save sends only what the person changed: each value the form would write is set against the one it opened with, so
+  // opening and closing it changes nothing, whatever the stored value's shape.
   const nextStart = joinMoment(on, at);
-  if (on && nextStart !== text(f.start)) fields.start = nextStart;
-  const nextEnd = at && until && on ? joinMoment(addDays(on, spanDays), until) : null;
-  if ((nextEnd ?? "") !== text(f.end)) fields.end = nextEnd;
+  if (on && nextStart !== joinMoment(first.day, first.time)) fields.start = nextStart;
+  const nextEnd = endFor(on, at, until);
+  if (nextEnd !== endFor(first.day, first.time, last.time)) fields.end = nextEnd;
   if (where.trim() !== text(f.where)) fields.where = where.trim() || null;
   if (project !== text(f.project)) fields.project = project || null;
   if (roleTouched && role !== text(f.role)) fields.role = role;
@@ -113,12 +122,16 @@ export function EntryEditor(props: { record: Record_; onClose: () => void }) {
           <FormField id={`${id}-day`} label={t("meeting.day")}>
             <DateField id={`${id}-day`} value={on} onChange={(e) => setOn(e.target.value)} />
           </FormField>
+          {!delivery && (
+            <>
           <FormField id={`${id}-time`} label={t("meeting.time")}>
             <DateField id={`${id}-time`} kind="time" value={at} placeholder={t("meeting.time_placeholder")} onChange={(e) => setAt(e.target.value)} />
           </FormField>
           <FormField id={`${id}-until`} label={t("meeting.until")}>
             <DateField id={`${id}-until`} kind="time" value={until} disabled={at === ""} placeholder={at === "" ? t("meeting.time_placeholder") : t("meeting.until_placeholder")} aria-invalid={endBad || undefined} onChange={(e) => setUntil(e.target.value)} />
           </FormField>
+            </>
+          )}
         </div>
         {endBad && (
           <p className="problem-note" role="alert">
@@ -129,6 +142,7 @@ export function EntryEditor(props: { record: Record_; onClose: () => void }) {
           <input id={`${id}-where`} type="text" autoComplete="off" value={where} onChange={(e) => setWhere(e.target.value)} />
         </FormField>
         {!justMe && <ProjectPicker label={t("open.edit.project")} value={project} empty={t("addtodo.no_project")} onChange={setProject} />}
+        {!delivery && (
         <FormField id={`${id}-role`} label={t("meeting.role")}>
           <Select id={`${id}-role`} value={role} onChange={(e) => {
               setRole(e.target.value as Role);
@@ -141,6 +155,7 @@ export function EntryEditor(props: { record: Record_; onClose: () => void }) {
             ))}
           </Select>
         </FormField>
+        )}
         {note}
       </form>
     </Drawer>

@@ -519,6 +519,8 @@ export const api = {
   },
   /** Keep an area the assistant offered, under the name the person chose: start it and file its items under it. */
   keepArea: (offer: string, name?: string) => call<S["AreaKept"]>("POST", "areas/keep", { offer, name: name || null }),
+  /** Turn an offered area down for good: the offer is marked dismissed and is not made again, with one change to undo. */
+  dismissArea: (offer: string) => call<S["AreaDismissed"]>("POST", "areas/dismiss", { offer }),
   looksGood: (cs: string) => call<S["Ok"]>("POST", `changesets/${id(cs)}/looks-good`),
   reopen: (cs: string) => call<S["Ok"]>("POST", `changesets/${id(cs)}/reopen`),
   /** "All looks good" for a batch on Today: every changeset of it marked reviewed, one signal for each request. */

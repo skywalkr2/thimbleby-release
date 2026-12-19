@@ -114,6 +114,28 @@ def junk_term(term: Any) -> str | None:
     return None
 
 
+_AMOUNT = re.compile(r"[$\u20ac\u00a3\u00a5]\s?\d|\b\d+[.,]\d{2}\s?(?:usd|eur|gbp|dollars?|euros?)\b", re.IGNORECASE)
+_MONTH_DAY = re.compile(
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b",
+    re.IGNORECASE,
+)
+
+
+def junk_meaning(text: Any, meaning: Any, quote: Any) -> str | None:
+    """Why what a word proposed from incoming material is said to mean is a fact about one item rather than a meaning,
+    or None: a date or an amount from one message, or the message's own sentence copied as the entry, says what happened
+    once, not what the word means the next time."""
+    said = " ".join(f"{text or ''} {meaning or ''}".split())
+    if _AMOUNT.search(said) or _MONTH_DAY.search(said) or _DATE_LIKE.search(said):
+        return "a date or an amount from one message is a fact about that message: say what the word means, without it"
+    copied = " ".join(str(quote or "").split()).lower().rstrip(".!? ")
+    if len(copied.split()) >= _TERM_WORDS and copied in {
+        " ".join(str(part or "").split()).lower().rstrip(".!? ") for part in (text, meaning)
+    }:
+        return "the message's own sentence is not what a word means: say what the word means in a few words of your own"
+    return None
+
+
 def evidence_keys(view: Any, data: dict[str, Any]) -> set[tuple[str, str]]:
     """The different messages an entry's evidence comes from, each as one key: the sender's address when it is known,
     else the source record, else the request. The same message cited again, or the same sender in several messages,

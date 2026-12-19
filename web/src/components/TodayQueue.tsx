@@ -1321,6 +1321,18 @@ function QueueRow(props: {
       undefined,
       { key: line.key, kinds: ["project", "action", "note", "question", "fact", "changeset"] },
     );
+  const dismissArea = () =>
+    void act(
+      () => api.dismissArea(line.subject ?? ""),
+      (done) => ({
+        message: t("queue.area.dismissed", { name: line.text ?? "" }),
+        undo: async () => {
+          await api.undo(done.changeset);
+        },
+      }),
+      undefined,
+      { key: line.key, kinds: ["area_offer"] },
+    );
   const choices = useChoices(line);
   const reminderRow = useReminderChoices(line.kind === "reminder" ? (line.actions ?? [])[0] ?? "" : "", line.snoozes ?? [], () => ref.current?.focus());
   // The question of what happened at a meeting opens its box under the row; the cursor goes back to the row when it closes.
@@ -1983,7 +1995,10 @@ function QueueRow(props: {
           // The reason the assistant gave; the items it would take are rows under the line.
           meta: meta(tn("queue.area.meta", line.count), line.reason),
           primary: { label: t("queue.area.keep"), run: keepArea },
-          menu: [{ id: "rename", label: t("queue.area.rename"), run: () => setRenaming(true) }],
+          menu: [
+            { id: "rename", label: t("queue.area.rename"), run: () => setRenaming(true) },
+            { id: "never", label: t("queue.area.never"), run: dismissArea },
+          ],
         };
       case "reply":
         return { pill: t("queue.pill.reply"), tone: "warn", meta: meta(), primary: replyRow.primary, menu: replyRow.menu };

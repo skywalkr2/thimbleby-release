@@ -123,11 +123,13 @@ const BASIC_ROWS = 21;
 // `.setting`, so they are two rows more than the `.setting` rows. The synced folder and its sharing choice live in their own
 // section rather than as settings rows. How often mail and calendars are read is one row under Advanced, Mail (S-0538), and how often the assistant looks at who you deal with is one under Advanced, what it learns (S-0655). With no side beside Personal, the words that mean each side are not listed.
 // "Check new to-dos against what you taught" (`dispatch.knowledge.apply_guesses`, S-0861) is one more row under Advanced, What the assistant learns.
-const MORE_ROWS = 31;
+// How many title words a mail-made entry shares with a calendar entry before the two are asked about (S-1112) is one more
+// under Advanced, Meetings.
+const MORE_ROWS = 32;
 const SHOWN = ".setting:not(details.more-settings .setting)";
 const FOLDED = "details.more-settings .setting";
 
-test("the settings walk counts 21 shown and 31 more rows, each labelled in plain words once, with a hint in plain words", async ({ page }) => {
+test("the settings walk counts 21 shown and 32 more rows, each labelled in plain words once, with a hint in plain words", async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await openScreen(page, "settings/you");

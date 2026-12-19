@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
     Applied,
+    AreaDismiss,
+    AreaDismissed,
     AreaKeep,
     AreaKept,
     AreaReadersIn,
@@ -145,6 +147,17 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
             raise HTTPException(status_code=409, detail=str(err)) from None
         events.changed()
         return AreaKept(project=kept.project, filed=kept.filed, started=kept.started)
+
+    @r.post("/areas/dismiss")
+    def dismiss_area(body: AreaDismiss) -> AreaDismissed:
+        """Turn an offered area down for good: the offer is marked dismissed as the person's own edit with Undo, and no
+        later reading offers the same items or the same name again."""
+        try:
+            changeset = areas.dismiss(store, cfg, body.offer)
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=str(err)) from None
+        events.changed()
+        return AreaDismissed(changeset=changeset)
 
     @r.get("/series/{series_id}/page")
     def series(series_id: str) -> SeriesPageView:

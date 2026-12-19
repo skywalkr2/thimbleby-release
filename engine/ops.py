@@ -501,7 +501,7 @@ class ActionAddOp(OpModel):
     owners: list[str] = Field(
         default_factory=list,
         description="The people who do it, each by name or id; empty if nobody is named. A name that isn't one "
-        "known person waits for the user to say who.",
+        "known person waits for the user to say who. Only people: a shop, a company or a service never goes here.",
     )
     due: DayOrMonthDay | None = Field(
         None, description="The day it is due, if one is stated: YYYY-MM-DD, or --MM-DD when it has no year."
@@ -521,7 +521,8 @@ class ActionAddOp(OpModel):
     promised_to: list[str] = Field(
         default_factory=list,
         description="For a promise: the people it was promised to, each by name or id (the person this app is for, "
-        "when someone else promised them something). Empty for a plain to-do.",
+        "when someone else promised them something). Empty for a plain to-do. Only people: a shop, a company or a "
+        "service never goes here.",
     )
     basis: Literal["inferred", "said"] | None = Field(
         None,
@@ -3144,6 +3145,9 @@ KNOWLEDGE_OPS = {
 #: The ops that add an entry, a standing rule included. Whatever tier they have, one that doesn't come from the
 #: person's own words still applies, as a proposal: an entry changes nothing until the person keeps it.
 KNOWLEDGE_ADD_OPS = {"lesson.add", "glossary.add", "routing.add", "style.add", "rule.add"}
+#: The ops that change an entry. From learning about a correction, one that only describes applies at once, as an added
+#: entry does; one that grants power waits for the person.
+KNOWLEDGE_UPDATE_OPS = {"lesson.update", "glossary.update"}
 
 #: Ops only the person makes: from anyone else they are refused, never held.
 PERSON_ONLY_OPS = {

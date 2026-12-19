@@ -367,14 +367,35 @@ export function Schedule() {
   const dead = isTimeline ? timelineFailure.failed : pageFailure.failed;
   // The sides with an entry in the range on screen, in the person's order: the key to the colors of the entries drawn.
   const drawnSides = new Set([...days.flatMap((d) => [...d.all_day, ...d.timed]), ...onItsWay].map((e) => e.side).filter((x): x is string => !!x));
+  // Past a phone the key to the sides' colors stands in the bar's one row; on a phone it stays above the days.
   const keySides: KeySide[] = filter.options.flatMap((o) => {
     const found = calendars.side?.(o.id);
     return found && drawnSides.has(o.id) ? [{ id: o.id, name: found.name, slot: found.slot }] : [];
   });
+  const frameKey = phone ? <ScheduleSides sides={keySides} /> : null;
   const empty = days.every((d) => d.all_day.length === 0 && d.timed.length === 0);
   // A week with no meeting that has a time is a list by day (what is due, what is off), not an empty grid of hours.
   const agendaOnly = (view === "week" || view === "work_week") && days.every((d) => d.timed.length === 0);
 
+  // Past a phone the moves, the range and the adds stand on the title's row, at its right; on a phone they are a row of their own under it.
+  const moves = (
+    <>
+      <div className={styles.nav} role="group" aria-label={t("schedule.nav")}>
+        <IconButton icon="chevron" label={back} className={styles.back} variant="secondary" onPress={() => go(-1)} />
+        <Button onClick={() => setAnchor(null)} data-today-button="">{t("schedule.today")}</Button>
+        <IconButton icon="chevron" label={forward} variant="secondary" onPress={() => go(1)} />
+      </div>
+      <h2 className={styles.range} aria-live="polite">
+        {heading}
+      </h2>
+    </>
+  );
+  const adds = (
+    <div className={styles.addActions} role="group" aria-label={t("schedule.add_actions")}>
+      <NewEvent today={today} />
+      <AddMeeting today={today} minutes={means.event_minutes} primary held={dead} />
+    </div>
+  );
   return (
     <section className="panel-section" aria-labelledby="schedule-title" ref={region}>
       <PageHeader
@@ -385,29 +406,16 @@ export function Schedule() {
         className={styles.header}
         // The account line is told from the sign-in states, not from the days, so it holds its place while the days load and nothing moves when they come.
         banners={<ScheduleStale nameOf={calendars.name} />}
-        // Today and Add stand on the first row of controls (the moves and the range) with the page's other adds, not in the title's row. On a phone
-        // the tab bar's plus hands something in rather than adding to the schedule, so both adds are in the menu at the right of the title's row.
+        // Past a phone the moves and the range stand on the title's row with the page's adds. On a phone the tab bar's plus hands something in rather than adding to the schedule, so both adds are in the menu at the right of the title's row.
+        actions={phone ? undefined : <>{moves}{adds}</>}
         more={phone ? <ScheduleMenu today={today} minutes={means.event_minutes} held={dead} /> : undefined}
       />
       <div className={styles.bar}>
-        <div className={`${styles.row} ${styles.navRow}`} data-bar-row="" data-nav-row="">
-          <div className={styles.nav} role="group" aria-label={t("schedule.nav")}>
-            <IconButton icon="chevron" label={back} className={styles.back} variant="secondary" onPress={() => go(-1)} />
-            <Button onClick={() => setAnchor(null)} data-today-button="">{t("schedule.today")}</Button>
-            <IconButton icon="chevron" label={forward} variant="secondary" onPress={() => go(1)} />
+        {phone && (
+          <div className={`${styles.row} ${styles.navRow}`} data-bar-row="" data-nav-row="">
+            {moves}
           </div>
-          <h2 className={styles.range} aria-live="polite">
-            {heading}
-          </h2>
-          {!phone && (
-            // Today draws no Schedule card on a day with nothing in it, so adding a meeting is also offered here; a connected calendar that can
-            // add events after the person's yes offers a new event on it.
-            <div className={styles.addActions} role="group" aria-label={t("schedule.add_actions")}>
-              <NewEvent today={today} />
-              <AddMeeting today={today} minutes={means.event_minutes} primary held={dead} />
-            </div>
-          )}
-        </div>
+        )}
         <div className={isTimeline ? styles.row : `${styles.row} ${styles.viewsRow}`} data-bar-row="">
           <ViewTabs<CalendarView> label={t("schedule.views")} value={view} onChange={choose} options={options} className={styles.views} />
           {isTimeline && (
@@ -427,6 +435,7 @@ export function Schedule() {
             <>
               <ScheduleLegend calendars={calendars} hidden={hidden} onToggle={toggleCalendar} />
               <SideFilter marks />
+              <div className={styles.keyInRow}><ScheduleSides sides={keySides} /></div>
             </>
           )}
         </div>
@@ -475,21 +484,21 @@ export function Schedule() {
               <ScheduleSkeleton view={view === "month" ? "month" : asList ? "list" : "grid"} days={range.shown.length} />
             ) : view === "month" ? (
               <>
-                <ScheduleSides sides={keySides} />
+                {frameKey}
                 <MonthGrid days={days} today={data.today} month={date} limit={data.month_entries} calendars={calendars} selected={picked} onOpen={open} onOpenDay={openDay} listBelow={phone} off={off} />
               </>
             ) : asList ? (
               <>
-                <ScheduleSides sides={keySides} />
+                {frameKey}
                 <ScheduleList days={days} today={data.today} calendars={calendars} selected={picked} onOpen={open} />
               </>
             ) : agendaOnly ? (
               <>
-                <ScheduleSides sides={keySides} />
+                {frameKey}
                 <ScheduleAgenda summaryHasIt={empty} days={days} today={data.today} off={off} targets={targets} overdueKeys={overdueKeys} calendars={calendars} selected={picked} onOpen={open} />
               </>
             ) : (
-              <TimeGrid off={off} lead={<ScheduleSides sides={keySides} />} onOpenGroup={openGroup} days={days} today={data.today} startsAt={data.grid_starts} endsAt={data.grid_ends} now={now} calendars={calendars} selected={picked} onOpen={open} />
+              <TimeGrid off={off} lead={frameKey} onOpenGroup={openGroup} days={days} today={data.today} startsAt={data.grid_starts} endsAt={data.grid_ends} now={now} calendars={calendars} selected={picked} onOpen={open} />
             )}
             {view === "week" && weekdaysOnly && !phone && !empty && <p className={styles.none} data-weekdays-only="">{t("schedule.weekdays_only")}</p>}
           </div>

@@ -211,13 +211,33 @@ EDITED_FIELDS = {
 def record_edits(tx: Any, cfg: Any, now: datetime | str) -> list[str]:
     """Record one `edited` signal per record the person edited in this transaction, for the fields the assistant had
     set, naming the change and run that set them; a record a signal already names here is left alone. Returns the
-    signals' ids."""
+    signals' ids. A change marked to write one signal (a group the person sorted in one step) writes one naming every
+    record, so it is one correction and one learning; one marked to write none (the assistant's own offer taken as it
+    stands) writes none."""
+    mode = getattr(tx, "edit_signals", "each")
+    if mode == "none":
+        tx.person_edits = []
+        return []
     by_record: dict[tuple[str, str], list[tuple[str, Any, Any, str | None]]] = {}
     for kind, record_id, field, before, after, changeset in tx.person_edits:
         if field in EDITED_FIELDS.get(kind, ()) and record_id not in tx.signalled:
             by_record.setdefault((kind, record_id), []).append((field, before, after, changeset))
     tx.person_edits = []
     made = []
+    if mode == "one" and len(by_record) > 1:
+        every = [f for fields in by_record.values() for f in fields]
+        changeset = next((c for *_, c in reversed(every) if c), None)
+        cs = tx.get("changeset", changeset) if changeset else None
+        moved = sorted({f"{field}: now {after!r}" for field, _before, after, _ in every})
+        data = {
+            "kind": "edited",
+            "refs": [record_id for _kind, record_id in by_record],
+            "changeset": changeset,
+            "run": cs.data.get("run") if cs is not None else None,
+            "note": f"{len(by_record)} items in one step; " + "; ".join(moved),
+            "at": _when(now).isoformat(),
+        }
+        return [record(tx, cfg, data, WriteContext(actor="pm", trust="trusted", op="edited"), now)]
     for (_kind, record_id), fields in by_record.items():
         changeset = next((c for *_, c in reversed(fields) if c), None)
         cs = tx.get("changeset", changeset) if changeset else None

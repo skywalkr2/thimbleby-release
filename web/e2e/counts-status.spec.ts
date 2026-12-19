@@ -31,10 +31,10 @@ test.describe("counts, project status and state words", () => {
       const said = (await parts.innerText()).replace(/^:\s*/, "").split(" · ").reduce((n, p) => n + Number(/^(\d+)/.exec(p)?.[1] ?? 0), 0);
       expect(said).toBe(rowsOpen);
     }
-    // The menu's badge is a different, named count: its link says in words what it counts.
+    // The menu's badge counts every open to-do and question, as the tab does (S-1242): its link says so in words.
     const link = page.locator("nav a[data-view='work/open']");
     const name = (await link.getAttribute("aria-label")) ?? "";
-    if (name) expect(name).toMatch(/need(s)? you: /);
+    if (name) expect(name).toMatch(/\b\d+ open\b/);
   });
 
   test("a project whose status says all is well beside overdue to-dos says why, and its page and row offer Update status", async ({ page }) => {

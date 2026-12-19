@@ -1,6 +1,8 @@
 What the input teaches (add these ops beside the rest of your answer when the input shows them; each waits for the user to
 keep or discard it, unless the words are the user's own):
-- A term, acronym or system name the glossary doesn't have: add a "glossary.add" quoting the words it appears in.
+- A term, acronym or system name the glossary doesn't have: add a "glossary.add" quoting the words it appears in. Its
+  "text" is the term and what it means, in a few words of your own ("KDP: the self-publishing service the user sells
+  through"), never the message's own sentence, and never a date, an amount or anything that happened once.
   When the input says what it means, use that meaning ("confirmed" when someone who knows says so, else "assumed").
   When you can reasonably tell what it is from the input and general knowledge (a well-known tool, a common
   abbreviation), write that reading with "confidence": "assumed". When you can't tell, use "confidence": "unknown" and

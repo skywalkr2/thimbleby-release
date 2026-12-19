@@ -174,7 +174,9 @@ test("wide, Add to schedule is the header's button and the range is written out"
   await open("week");
   expect(screen.getByRole("button", { name: "Add to schedule" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "More actions for Schedule" })).toBeNull();
-  expect(within(document.querySelector("[data-nav-row]") as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent("Oct 26 – Nov 1");
+  // The moves and the range are on the title's row, in the page header; there is no row of their own.
+  expect(document.querySelector("[data-nav-row]")).toBeNull();
+  expect(within(document.querySelector("[data-page-header]") as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent("Oct 26 – Nov 1");
 });
 
 describe("the grid opens on what matters", () => {
@@ -267,8 +269,7 @@ test("the count is by kind from what is drawn: meetings, all day, due; a kind wi
   const todo = { ...venue, title: "Send the quote", kind: "due" as const, slot: "all_day" as const, begins: null, ends: null };
   fakeApi(scheduleRoutes((date) => (date === TODAY ? { timed: [venue, { ...venue, title: "Called off", cancelled: true }], all_day: [todo, { ...todo, title: "Another quote" }] } : {}), {}, { "GET watch": () => CALENDARS }));
   renderApp(<Schedule />);
-  await waitFor(() => expect(document.querySelector("[data-meetings]")).not.toBeNull());
-  expect(document.querySelector("[data-meetings]")).toHaveTextContent(/^1 meeting · 2 due$/);
+  await waitFor(() => expect(document.querySelector("[data-meetings]")).toHaveTextContent(/^1 meeting · 2 due$/));
 });
 
 test("a week with no all-day entries draws no all-day row", async () => {
@@ -287,17 +288,17 @@ test("the Day column says which day it is without repeating the date the heading
   expect(screen.getByRole("heading", { level: 3, name: "Today" })).toBeInTheDocument();
 });
 
-test("the controls above the grid are two rows with the calendars among them, and the header is there while the days load", async () => {
+test("the controls above the grid are one row with the calendars among them, and the header is there while the days load", async () => {
   window_({ wide: true });
   window.localStorage.setItem("cockpit:schedule-view", "week");
   fakeApi(scheduleRoutes(content, { clashes: CLASHES }, { "GET watch": () => CALENDARS, "GET schedule": () => new Promise(() => undefined) }));
   renderApp(<Schedule />);
-  // Before any day has arrived the page already has its title's buttons and its two rows.
+  // Before any day has arrived the page already has its title's buttons and its one row.
   expect(await screen.findByRole("button", { name: "Add to schedule" })).toBeInTheDocument();
-  expect(document.querySelectorAll("[data-bar-row]")).toHaveLength(2);
+  expect(document.querySelectorAll("[data-bar-row]")).toHaveLength(1);
   await waitFor(() => expect(document.querySelector("[data-schedule-legend]")).not.toBeNull());
   const rows = Array.from(document.querySelectorAll("[data-bar-row]"));
-  expect(rows[1].contains(document.querySelector("[data-schedule-legend]"))).toBe(true);
+  expect(rows[0].contains(document.querySelector("[data-schedule-legend]"))).toBe(true);
 });
 
 test("the week says its so-what in one line: the clashes and how many meetings there are", async () => {

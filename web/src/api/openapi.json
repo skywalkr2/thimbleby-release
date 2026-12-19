@@ -6694,6 +6694,18 @@
       },
       "Answer": {
         "properties": {
+          "business": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question asking who a name is: true when the name is a business, not a person.",
+            "title": "Business"
+          },
           "person": {
             "anyOf": [
               {
@@ -6980,6 +6992,35 @@
           "status"
         ],
         "title": "AppliedEntryView",
+        "type": "object"
+      },
+      "AreaDismiss": {
+        "properties": {
+          "offer": {
+            "description": "The id of the offered area (the line's `subject`).",
+            "minLength": 1,
+            "title": "Offer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "offer"
+        ],
+        "title": "AreaDismiss",
+        "type": "object"
+      },
+      "AreaDismissed": {
+        "description": "What turning an offered area down did: the one change that Undo takes back.",
+        "properties": {
+          "changeset": {
+            "title": "Changeset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changeset"
+        ],
+        "title": "AreaDismissed",
         "type": "object"
       },
       "AreaKeep": {
@@ -12401,7 +12442,7 @@
                 "type": "null"
               }
             ],
-            "description": "The carrier's public tracking page for this parcel, when the carrier is known; untrusted, so show its real domain. The tracking number itself is never sent to a screen as text.",
+            "description": "The carrier's public tracking page for this parcel, when the carrier is known; untrusted, so show its real domain. The schedule never gets the tracking number itself; the entry's own page shows it.",
             "title": "Track"
           }
         },
@@ -49141,6 +49182,45 @@
           }
         },
         "summary": "Alpha Numbers"
+      }
+    },
+    "/api/areas/dismiss": {
+      "post": {
+        "description": "Turn an offered area down for good: the offer is marked dismissed as the person's own edit with Undo, and no\nlater reading offers the same items or the same name again.",
+        "operationId": "dismiss_area_api_areas_dismiss_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AreaDismiss"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AreaDismissed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss Area"
       }
     },
     "/api/areas/keep": {

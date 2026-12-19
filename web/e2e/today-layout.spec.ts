@@ -78,6 +78,8 @@ test.describe("Today's center and rail", () => {
     for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
       await page.setViewportSize({ width, height: 900 });
       await page.reload();
+      // Measured once the page has drawn what it measures: the notice comes from its own read, after the queue's.
+      await expect(page.locator("[data-learning-notice]")).toBeVisible();
       await expect(page.locator("[data-queue-line]").first()).toBeVisible();
       const short = await measure(page);
       expect(Math.abs(short.firstTop! - seen[width].firstTop!), `${width}px`).toBeLessThanOrEqual(1);

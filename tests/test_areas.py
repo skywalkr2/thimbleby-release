@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from engine import action_work, areas, today_queue
+from engine import action_work, areas, learn, today_queue
 from engine import packet as packets
 from engine.intake import hand_in
 from engine.records import Project
@@ -386,7 +386,7 @@ def test_the_person_may_name_the_area_and_a_name_already_a_project_is_refused(en
     assert store.read().get("project", kept.project).data["name"] == "Teeth and health"
 
 
-def test_keeping_the_offer_starts_the_area_files_the_items_and_each_filing_is_a_correction(env):
+def test_keeping_the_offer_starts_the_area_and_files_the_items_and_taking_the_offer_corrects_nothing(env):
     _, cfg, store = env
     items = _four_dentist_items(store, cfg)
     offer = offer_for(store, items)
@@ -399,8 +399,9 @@ def test_keeping_the_offer_starts_the_area_files_the_items_and_each_filing_is_a_
         assert (data.get("projects") or [data.get("project")]) == [kept.project]
     assert areas.offers(view, cfg) == []  # the offer is gone: the area exists
     assert view.get("area_offer", offer).data["status"] == "kept"
-    corrections = [s for s in view.list("signal") if s.data["kind"] == "edited"]
-    assert {r for s in corrections for r in s.data["refs"]} == set(items)  # one correction for each item moved
+    # Taking the assistant's own offer as it stands corrects nothing: no correction, so no learning run for any item.
+    assert [s for s in view.list("signal") if s.data["kind"] == "edited"] == []
+    assert not [r for r in view.list("request") if learn.is_learning(r.data["task"])]
 
 
 def test_an_offer_that_no_longer_stands_is_refused_in_plain_words(env):
@@ -424,6 +425,31 @@ def test_an_offer_with_fewer_than_two_items_left_is_not_shown(env):
             cur = tx.get(kind, gone)
             tx.update(kind, gone, {"project": health}, _TEST, read_version=cur.version)
     assert areas.offers(store.read(), cfg) == []
+
+
+def test_turning_an_offer_down_removes_its_line_for_good_never_offers_its_items_or_name_again_and_undo_restores_it(env):
+    from engine import area_offers
+    from engine.applier import undo
+
+    ws, cfg, store = env
+    items = _four_dentist_items(store, cfg)
+    offer = offer_for(store, items)
+    assert [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "area"]
+    change = areas.dismiss(store, cfg, offer)
+    assert store.read().get("area_offer", offer).data["status"] == "dismissed"
+    said = [s for s in store.read().list("signal") if offer in s.data.get("refs", [])]
+    assert [s.data["kind"] for s in said] == ["dismissed"], "the person's no is recorded once, and teaches nothing more"
+    assert not [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "area"]
+    # The items are never narrowed to again, and the name stays taken for any later reading.
+    assert areas.narrowed(store.read(), cfg) == []
+    assert "dentist" in area_offers._taken_names(store.read())
+    with pytest.raises(StoreError):
+        areas.keep(store, cfg, offer)
+    with pytest.raises(StoreError):
+        areas.dismiss(store, cfg, offer)
+    undo(store, change)
+    assert store.read().get("area_offer", offer).data["status"] == "offered"
+    assert [x for x in today_queue.queue(ws, store, cfg, NOW) if x.kind == "area"]
 
 
 def test_undoing_both_changes_puts_everything_back(env):

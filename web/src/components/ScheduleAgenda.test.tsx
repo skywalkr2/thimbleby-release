@@ -11,11 +11,17 @@ import { Schedule } from "./Schedule";
 // today, and "No meetings" once. A week with a meeting keeps the grid, with a day off hatched and named.
 
 beforeEach(() => {
+  // The week shown is the fixtures' week: the clock is that Monday's morning, whatever day the tests run on.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${TODAY}T09:00:00`));
   window.localStorage.clear();
   window.localStorage.setItem("cockpit:schedule-view", "work_week");
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const THURSDAY = addDays(TODAY, 3);
 const OVER = { ...due("Pay the deposit", addDays(TODAY, -40)), start: addDays(TODAY, -40), days: [addDays(TODAY, -40)] };

@@ -182,14 +182,18 @@ test("the connection a restart the person chose drops is a restart, never offlin
 const watched = (over: object) => ({ id: "a", label: "A", connector: "k", connector_label: "K", enabled: true, every_minutes: 15, items: 0, last: null, read_at: null, failures: 0, problem: null, ...over }) as never;
 const throttledTry = { outcome: "throttled", started_at: "2026-10-19T09:00:00Z", retry_at: "2026-10-19T09:30:00Z", new: 0, changed: 0, removed: 0 };
 
-test("a service that asked to slow down is its own coverage kind, read before or not, and the connections are retrying", () => {
+test("a service that asked to slow down is its own coverage kind, read before or not, and the reading waits while the connection is fine", () => {
   const never = coverage([watched({ last: throttledTry })]);
   expect([never.throttled.length, never.pending.length, never.read.length, never.complete]).toEqual([1, 0, 0, false]);
   const before = coverage([watched({ last: throttledTry, read_at: "2026-10-19T08:00:00Z" })]);
   expect([before.throttled.length, before.read.length, before.complete]).toEqual([1, 0, false]);
-  expect(connectionState(never)).toBe("retrying");
-  expect(connectionState(before)).toBe("retrying");
-  expect(worstState({ live: "live", status: status(), restartPhase: "idle", connections: connectionState(never) })).toBe("connection_retrying");
+  expect(connectionState(never)).toBe("ok");
+  expect(connectionState(before)).toBe("ok");
+  expect(readingState(never, undefined)).toBe("waiting");
+  expect(readingState(before, { phase: "complete", held: [] })).toBe("waiting");
+  const kind = worstState({ live: "live", status: status(), restartPhase: "idle", connections: connectionState(never), reading: readingState(never, undefined) });
+  expect(kind).toBe("reading_waiting");
+  expect(kind).not.toBe("live");
 });
 
 test("reading: held is waiting, older mail waiting for the person's choice is the choice, a source not read or still being read is behind, and otherwise ok", () => {

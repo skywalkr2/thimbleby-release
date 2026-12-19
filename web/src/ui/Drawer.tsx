@@ -1,6 +1,6 @@
 // A drawer from the right, 480px wide and the full height of the window (design 7.12, 7.13): for forms and hand-in, so the list stays visible. It has a sticky footer for
-// its actions, closes with Esc, and when it holds unsaved text (`dirty`) Esc or a click outside asks first instead of
-// losing it. Focus returns to what opened it when it closes.
+// its actions, closes with Esc, and when it holds unsaved text (`dirty`) the X, Esc or a click outside asks first, under the
+// X, instead of losing it. Focus returns to what opened it when it closes.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog, Heading } from "react-aria-components";
 import { useBackCloses } from "../lib/back-closes";
@@ -63,10 +63,23 @@ export function Drawer(props: {
     setGuarding(false);
     props.onClose();
   };
+  // The last place in the drawer's body the cursor was (a click on the X moves it there first): "Keep editing" puts it back.
+  const before = useRef<HTMLElement | null>(null);
   const attempt = () => {
     if (props.dirty) setGuarding(true);
     else close();
   };
+  // The question takes the cursor on "Keep editing" as it appears, so a key press answers it.
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (guarding) keep.current?.focus();
+  }, [guarding]);
+  const wasGuarding = useRef(false);
+  useEffect(() => {
+    const ended = wasGuarding.current && !guarding;
+    wasGuarding.current = guarding;
+    if (ended && before.current?.isConnected) before.current.focus();
+  }, [guarding]);
   // The browser's Back is Close: with unsaved text it asks first, as Esc does, and the entry it took off is put back.
   const attemptRef = useRef(attempt);
   attemptRef.current = attempt;
@@ -91,26 +104,29 @@ export function Drawer(props: {
             </Heading>
             <IconButton icon="close" label={t("action.close")} onPress={attempt} />
           </div>
-          <div className={styles.body}><PartBoundary>{props.children}</PartBoundary></div>
-          {(props.footer || guarding) && (
-            <div className={styles.footer}>
-              {guarding ? (
-                <>
-                  <p className={styles.guard} role="alert">
-                    {t("drawer.discard_ask")}
-                  </p>
-                  <Button onClick={() => setGuarding(false)} autoFocus>
-                    {t("drawer.keep_editing")}
-                  </Button>
-                  <Button variant="danger" onClick={close}>
-                    {t("drawer.discard")}
-                  </Button>
-                </>
-              ) : (
-                props.footer
-              )}
+          {/* The question is asked where the person asked to close: under the X, with the cursor on "Keep editing". */}
+          {guarding && (
+            <div className={styles.guarding} data-drawer-guard="">
+              <p className={styles.guard} role="alert">
+                {t("drawer.discard_ask")}
+              </p>
+              <Button ref={keep} onClick={() => setGuarding(false)}>
+                {t("drawer.keep_editing")}
+              </Button>
+              <Button variant="danger" onClick={close}>
+                {t("drawer.discard")}
+              </Button>
             </div>
           )}
+          <div
+            className={styles.body}
+            onFocus={(event) => {
+              if (event.target instanceof HTMLElement) before.current = event.target;
+            }}
+          >
+            <PartBoundary>{props.children}</PartBoundary>
+          </div>
+          {props.footer && <div className={styles.footer}>{props.footer}</div>}
         </Dialog>
     </Overlay>
   );

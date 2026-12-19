@@ -283,7 +283,8 @@ test.describe("screen use and the shell", () => {
       // The cursor goes to the line once Today has drawn it, which a busy computer takes longer over than the default wait.
       await expect(line).toBeFocused(FIRST_SCREEN);
       await expect(line).toBeInViewport({ ratio: 1 });
-      await expect(line.getByRole("button", { name: "Start", exact: true })).toBeInViewport({ ratio: 1 });
+      // The line's one button: Start, or Add an AI account while the workspace has none (as this walkthrough's has not).
+      await expect(line.getByRole("button").first()).toBeInViewport({ ratio: 1 });
       await shoot(page, `first-go-${width}`);
     });
   }

@@ -84,6 +84,31 @@ test.describe("Hand something in", () => {
     await expect(drawer.getByLabel("Paste or type it here")).toHaveValue("A note I have not handed in");
   });
 
+  test("the X asks right under itself with words in the box, Keep editing puts the cursor back, and with none it closes at once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page);
+    await page.getByRole("button", { name: "Hand something in" }).first().click();
+    const drawer = page.getByRole("dialog", { name: "Hand something in" });
+    const box = drawer.getByLabel("Paste or type it here");
+    await box.fill("A note I have not handed in");
+    const close = drawer.getByRole("button", { name: "Close" });
+    await close.click();
+    const ask = drawer.getByRole("alert");
+    await expect(ask).toContainText("Discard what you typed?");
+    // The question sits just under the X, above the box, never at the foot out of sight.
+    const x = (await close.boundingBox())!;
+    const question = (await ask.boundingBox())!;
+    expect(question.y).toBeGreaterThan(x.y);
+    expect(question.y - (x.y + x.height)).toBeLessThan(80);
+    expect(question.y).toBeLessThan((await box.boundingBox())!.y);
+    await expect(drawer.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await drawer.getByRole("button", { name: "Keep editing" }).click();
+    await expect(box).toBeFocused();
+    await box.fill("");
+    await close.click();
+    await expect(drawer).toBeHidden();
+  });
+
   test("is a full-screen sheet on a phone, with no sideways scrolling", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await signIn(page);

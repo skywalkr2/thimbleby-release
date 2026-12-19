@@ -131,8 +131,8 @@ export function OpenItems() {
     (tab === "done" ? (finished.data?.actions ?? []) : tab === "actions" ? (items.data?.actions ?? []) : (items.data?.questions ?? [])).map((r) => r.side).filter(Boolean),
   ).size;
   // A tab's count is the number of rows the tab holds under the filters chosen (a state belongs to its own tab, so the other tab
-  // leaves it out). What waits on the person is a named pair of its own: the menu's badge is its sum, and the line under the title
-  // says it after the rows.
+  // leaves it out). What waits on the person is a named pair of its own: the line under the title says it after the rows (the menu's badge
+  // is every row of both tabs).
   const mine = workCounts(actions, questions);
   const tabNumbers = {
     actions: actionsShown(actions, tab === "actions" ? filters : { ...filters, state: "" }).length,

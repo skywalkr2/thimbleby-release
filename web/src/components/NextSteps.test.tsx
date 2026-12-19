@@ -326,3 +326,19 @@ test("a name question offers This is me first, and it answers with the person th
   await user.click(me);
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/answer")?.body).toEqual({ person: "PER-1" }));
 });
+
+test("a name that is a shop is answered It's a business, not a person, and the item goes ahead without asking for anyone", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ ...personRoutes, "POST questions/Q-1/answer": () => ({ ok: "Q-1" }) });
+  renderApp(<AskChooser ask={{ ...whoIs, name: "Example Books" }} />);
+  await user.click(await screen.findByRole("button", { name: "It’s a business, not a person" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/answer")?.body).toEqual({ business: true }));
+  expect(await screen.findByText("Kept Example Books as a business, not a person.")).toBeInTheDocument();
+});
+
+test("a question that asks who owns an item offers no business answer: an owner is always a person", async () => {
+  fakeApi(personRoutes);
+  renderApp(<AskChooser ask={{ id: "Q-2", about: "owner", name: null, options: [] }} />);
+  await screen.findByRole("combobox");
+  expect(screen.queryByRole("button", { name: "It’s a business, not a person" })).toBeNull();
+});

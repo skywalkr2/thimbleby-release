@@ -338,9 +338,9 @@ test("an entry with nobody on it has no list of people, and one the person organ
   expect(within(section).queryByText(/Your answer/)).toBeNull();
 });
 
-test("a delivery entry's page says its status, carrier and order in words, never the stored object or the tracking number", async () => {
+test("a delivery entry's page says its days, status, carrier, tracking number and order in words, and nothing of a meeting", async () => {
   const delivery = { order: "ORD-4471-20", tracking: "TRK000123456", carrier: "Example Freight", status: "out_for_delivery", dated: true };
-  api("event", "EVT-8", { title: "Parcel from the corner shop", start: "2030-03-08", end: "2030-03-10", delivery }, page({ kind: "event", id: "EVT-8", name: "Parcel from the corner shop" }), {
+  api("event", "EVT-8", { title: "Parcel from the corner shop", start: "2030-03-08", end: "2030-03-10", window: true, delivery }, page({ kind: "event", id: "EVT-8", name: "Parcel from the corner shop" }), {
     "GET plugin-actions?kind=event&id=EVT-8": () => [],
     "GET task-kinds?kind=event&id=EVT-8": () => [],
   });
@@ -349,9 +349,20 @@ test("a delivery entry's page says its status, carrier and order in words, never
   const row = (await within(details).findByText("Delivery")).closest("div") as HTMLElement;
   expect(row).toHaveTextContent("Out for delivery");
   expect(row).toHaveTextContent("Carried by Example Freight");
-  expect(row).not.toHaveTextContent("TRK000123456");
+  expect(row).toHaveTextContent("Tracking number TRK000123456");
   expect(row).toHaveTextContent("Order ORD-4471-20");
   expect(details).not.toHaveTextContent(/\[object|\{|out_for_delivery|Dated/);
+  // Its days are one line, first to last; it is a delivery, never a meeting: no start and end rows, no window flag, no part,
+  // no attendees, agenda or preparation.
+  const when = (within(details).getByText("Expected").closest("div") as HTMLElement);
+  expect(when).toHaveTextContent(/Mar 8.*–.*Mar 10/);
+  expect(within(details).queryByText("Starts")).toBeNull();
+  expect(within(details).queryByText("Ends")).toBeNull();
+  expect(details).not.toHaveTextContent(/never makes a clash/);
+  expect(screen.queryByText("Event")).toBeNull();
+  expect(screen.getAllByText("Delivery").length).toBeGreaterThan(1);
+  expect(screen.queryByRole("region", { name: "Who is asked" })).toBeNull();
+  expect(screen.queryByText(/Before the meeting|Nobody else is on this calendar entry|Preparation/)).toBeNull();
   first.unmount();
   // One with no date yet says so, and an arrived one says Arrived.
   api("event", "EVT-9", { title: "Order shipped", start: "2030-03-01", delivery: { ...delivery, carrier: null, tracking: null, status: "on_its_way", dated: false } }, page({ kind: "event", id: "EVT-9", name: "Order shipped" }), {
@@ -362,6 +373,7 @@ test("a delivery entry's page says its status, carrier and order in words, never
   const waiting = (await screen.findByRole("heading", { name: "Details" })).closest("section") as HTMLElement;
   expect(await within(waiting).findByText("On its way")).toBeInTheDocument();
   expect(waiting).toHaveTextContent("No date yet");
+  expect(waiting).toHaveTextContent("No tracking number yet");
 });
 
 const FILED = {

@@ -124,7 +124,8 @@ test.describe.serial("journey: real-sized mailbox", () => {
   const mailbox = async () => (await (await fetch(`${FAKE}/__e2e/big-mailbox`)).json()) as BigMailbox;
 
   test("S-0643. a real-sized mailbox, a rate limit partway through a full read, and a sign-out and sign-in again walk setup to People with offers", async ({ page }) => {
-    test.setTimeout(420_000);
+    // Background reading waits while a screen is being answered, and this journey reads its screens throughout (S-1255).
+    test.setTimeout(600_000);
     collectProblems(page, problems);
     // The mailbox is real-sized: several hundred messages over two months, in four folders.
     const held = await mailbox();
@@ -265,7 +266,9 @@ test.describe.serial("journey: real-sized mailbox", () => {
       expect(Date.parse(card.reading.until ?? "")).toBe(Date.parse(standing[0].held[0].until ?? ""));
       // A sibling that waits its turn is its own state beside the hold, never masking it.
       for (const w of cards.filter((c) => c.account === address && c.id !== first.id && c.reading.phase === "queued")) expect(standing[0].queued).toContain(w.label);
-    }).toPass(LOADED);
+      // Asked every few seconds, as often as a screen reads: background work waits while a screen is being answered, so five
+      // reads several times a second would hold back the sent mail's read the notice waits on.
+    }).toPass({ ...LOADED, intervals: [5_000] });
 
     // The four screens, as a person sees them while the inbox waits and the sent mail follows it: each says the same hold in the same
     // words, the sent mail apart from it, and the last good check.

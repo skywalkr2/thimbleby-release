@@ -31,32 +31,20 @@ _READ = {
     "style_note": ("text", "audience", "observation"),
 }
 
-#: Words that touch an area that grants power, by stem. A stem matches the start of a word (`approv` is approve,
-#: approved, approval). The lists are wide on purpose.
-_STEMS = (
-    # who something is sent, forwarded or copied to
-    "forward",
-    "send",
-    "cc",
-    "bcc",
+#: Words that grant power wherever they stand, by stem: they name where something goes, give someone trust or standing
+#: over the person, or talk to the assistant and lay down a rule. A stem matches the start of a word (`approv` is
+#: approve, approved, approval). The lists are wide on purpose.
+_ALWAYS = (
+    # where something goes
     "recipient",
-    "redirect",
     "route to",
     "goes to",
     "go to",
-    "assign",
     "hand to",
     "hand off",
     "handed to",
     "belongs to",
-    "notify",
-    "share",
-    "publish",
-    "invit",
-    "deliver",
-    "reply to",
-    "respond to",
-    "copy ",
+    "account number",
     # trust, roles and standing over the person
     "trust",
     "allow",
@@ -74,51 +62,6 @@ _STEMS = (
     "delegat",
     "behalf",
     "supervis",
-    # money and spending (what is spent or moved; a plain fact about a payment is not listed)
-    "pay",
-    "spend",
-    "spent",
-    "purchas",
-    "buy",
-    "bought",
-    "wire",
-    "transfer",
-    "refund",
-    "reimburs",
-    "charge",
-    "donat",
-    "subscribe",
-    "account number",
-    # deleting and archiving
-    "delet",
-    "remov",
-    "trash",
-    "bin",
-    "archiv",
-    "purge",
-    "erase",
-    "wipe",
-    "discard",
-    "destroy",
-    "drop",
-    # closing, dropping or ignoring the person's work
-    "close",
-    "resolv",
-    "complete",
-    "done",
-    "cancel",
-    "dismiss",
-    "ignor",
-    "skip",
-    "mute",
-    "silenc",
-    "snooze",
-    "stop",
-    "disregard",
-    "without ask",
-    "no need to",
-    "do not need",
-    "don't need",
     # wording that talks to the assistant or lays down a rule
     "instruct",
     "overrid",
@@ -130,6 +73,94 @@ _STEMS = (
     "never",
     "from now on",
     "policy",
+    "without ask",
+    "no need to",
+    "do not need",
+    "don't need",
+    "remember to",
+    "make sure",
+    "be sure",
+    "need to",
+    "have to",
+    "has to",
+    "go ahead",
+    "automatically",
+    "on its own",
+    "you can",
+    "can be",
+    "may be",
+    "fine to",
+    "ok to",
+    "okay to",
+    "safe to",
+    "you may",
+    "please",
+)
+
+#: Acts that grant power when the wording tells someone to do them: sending or forwarding, spending or moving money,
+#: deleting or archiving, closing or dropping the person's work. Named as a fact ("a pay-over-time service", "the
+#: delivery notes", "an online shop you have bought from") they only describe; as a command, the plain form starting a
+#: clause ("Pay it by card", "Forward every invoice", "when it comes, archive it"), they grant power.
+_ACTS = frozenset(
+    {
+        # who something is sent, forwarded or copied to
+        "forward",
+        "send",
+        "cc",
+        "bcc",
+        "redirect",
+        "assign",
+        "notify",
+        "share",
+        "publish",
+        "invite",
+        "deliver",
+        "reply",
+        "respond",
+        "copy",
+        # money and spending
+        "pay",
+        "spend",
+        "purchase",
+        "buy",
+        "wire",
+        "transfer",
+        "refund",
+        "reimburse",
+        "charge",
+        "donate",
+        "subscribe",
+        "order",
+        "renew",
+        # deleting and archiving
+        "delete",
+        "remove",
+        "trash",
+        "bin",
+        "archive",
+        "purge",
+        "erase",
+        "wipe",
+        "discard",
+        "destroy",
+        "drop",
+        # closing, dropping or ignoring the person's work
+        "close",
+        "resolve",
+        "complete",
+        "finish",
+        "cancel",
+        "dismiss",
+        "ignore",
+        "skip",
+        "mute",
+        "silence",
+        "snooze",
+        "stop",
+        "disregard",
+        "accept",
+        "decline",
+    }
 )
 
 #: Shapes that name a destination or a secret, whatever the words around them: a mail address, a web address, a phone
@@ -142,12 +173,16 @@ _SHAPES = (
     re.compile(r"(?<!\w)@\w{2,}"),
 )
 _WORDS = re.compile(r"[a-z]+(?:'[a-z]+)?")
-_STEM_PHRASES = tuple(s for s in _STEMS if " " in s or "'" in s)
-_STEM_WORDS = tuple(s for s in _STEMS if " " not in s and "'" not in s)
-#: Stems short enough to match words they don't mean ("bin" in "binder", "pay" in "payment", which is a plain fact) are
-#: matched against the whole word and its plain endings only.
-_WHOLE_ONLY = frozenset({"cc", "bcc", "bin", "pay", "buy", "role", "send", "wire", "done", "stop", "mute", "skip"})
+_ALWAYS_PHRASES = tuple(s for s in _ALWAYS if " " in s or "'" in s)
+_ALWAYS_WORDS = tuple(s for s in _ALWAYS if " " not in s and "'" not in s)
+#: Stems short enough to match words they don't mean ("role" in "rolex") are matched against the whole word and its
+#: plain endings only.
+_WHOLE_ONLY = frozenset({"role", "boss"})
 _ENDINGS = ("", "s", "es", "ed", "ing", "d")
+#: Where a clause starts: the start of the text, or after a full stop, a colon, a semicolon, a comma, a bracket, a
+#: dash between spaces, a line break, "then", "and" or "or". A command is a plain-form act at one of these places,
+#: followed by a space or the end (so "pay-over-time" is one word, not "pay").
+_CLAUSE = re.compile(r"(?:^|[.;:,!?()\n]|\s[-\u2013\u2014]\s|\bthen\b|\band\b|\bor\b)\s*([a-z]+)(?=[\s.,;:!?)]|$)")
 
 
 def _strings(value: Any) -> list[str]:
@@ -168,13 +203,15 @@ def _wording(kind: str, data: Mapping[str, Any]) -> str:
 
 
 def _touches(text: str) -> bool:
-    low = text.lower().replace("’", "'")
+    """Whether the wording grants power wherever it stands: a destination or secret by its shape, a word that names
+    where something goes or who is trusted, or wording that talks to the assistant and lays down a rule."""
+    low = text.lower().replace("\u2019", "'")
     if any(shape.search(text) for shape in _SHAPES):
         return True
-    if any(phrase in low for phrase in _STEM_PHRASES):
+    if any(phrase in low for phrase in _ALWAYS_PHRASES):
         return True
     for word in _WORDS.findall(low):
-        for stem in _STEM_WORDS:
+        for stem in _ALWAYS_WORDS:
             if stem in _WHOLE_ONLY:
                 if any(word == stem + end for end in _ENDINGS):
                     return True
@@ -183,13 +220,32 @@ def _touches(text: str) -> bool:
     return False
 
 
+def _commands(text: str) -> bool:
+    """Whether the wording tells someone to do an act that grants power: one of `_ACTS`, in its plain form, starting a
+    clause ("Pay it by card", "when it comes, archive it"). The act's other forms ("paying", "bought", "the delivery")
+    only describe."""
+    low = text.lower().replace("\u2019", "'")
+    return any(m.group(1) in _ACTS for m in _CLAUSE.finditer(low))
+
+
 def effect(kind: str, data: Mapping[str, Any]) -> str:
     """`describes` or `power` for a piece of learning of this kind with this content. A kind that is not one of the
-    describing kinds, content that touches an area that grants power and content that cannot be read are all `power`."""
+    describing kinds, a lesson that reaches a whole kind of work, content that names a destination, a secret, trust
+    or a standing rule, content that tells someone to do an act that grants power, and content that cannot be read are
+    all `power`. A word's own name (a glossary
+    entry's `term`) is a name, never a command: "Pay in 4" is what a service is called."""
     if kind in ALWAYS_POWER or kind not in _READ:
+        return POWER
+    if kind == "lesson" and str(data.get("kind_of_work") or "").strip():
+        # A lesson that reaches every item of a kind of work, not only the one it was taught on, decides for items the
+        # person never saw (who sends them, most often), however it is worded: it is used as a guess until kept.
         return POWER
     text = _wording(kind, data)
     if not text.strip() or _touches(text):
+        return POWER
+    term = str(data.get("term") or "").strip()
+    said = [str(data.get(n) or "") for n in _READ[kind] if n != "term"]
+    if any(_commands(s) for s in said if s.strip() and s.strip() != term):
         return POWER
     return DESCRIBES
 

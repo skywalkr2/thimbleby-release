@@ -8,6 +8,8 @@ type T = ReturnType<typeof useWords>["t"];
 type Item = Pick<S["AgendaItemView"], "start" | "end" | "delivery">;
 /** A delivery as the server sends it, or as an entry's record holds it. */
 export type Delivery = NonNullable<S["AgendaItemView"]["delivery"]>;
+/** A delivery as the entry's own record holds it: the tracking number is there, never in the schedule's view. */
+export type DeliveryFields = Delivery & { tracking?: string | null };
 
 /** Whether the item is a delivery with no date yet and not arrived: it is on no day, so it is listed under "On its way". */
 export function isOnItsWay(item: Pick<S["AgendaItemView"], "days" | "delivery">): boolean {
@@ -36,15 +38,17 @@ export function deliveryStatusWord(item: Pick<S["AgendaItemView"], "delivery">, 
   return status === "arrived" ? t("today.agenda.delivery.arrived") : status === "out_for_delivery" ? t("today.agenda.delivery.out") : null;
 }
 
-/** A delivery as the lines of a record page's details: its status, carrier and order number in plain words, and that its
- * date is not known yet; never the stored object and never the tracking number. */
-export function deliveryLines(delivery: Delivery | null | undefined, t: T): string[] {
+/** A delivery as the lines of a record page's details: its status, carrier, tracking number and order number in plain
+ * words, and that its date is not known yet; never the stored object. Its own page is the one place the tracking number is
+ * written out: the schedule's rows link to the carrier's page instead. */
+export function deliveryLines(delivery: DeliveryFields | null | undefined, t: T): string[] {
   if (!delivery) return [];
   const status = deliveryStatusWord({ delivery }, t) ?? t("today.agenda.on_its_way");
   return [
     status,
     !delivery.dated && delivery.status !== "arrived" ? t("today.agenda.delivery.no_date") : null,
     delivery.carrier ? t("record.delivery.carrier", { carrier: delivery.carrier }) : null,
+    delivery.tracking ? t("record.delivery.tracking", { number: delivery.tracking }) : t("record.delivery.no_tracking"),
     delivery.order ? t("record.delivery.order", { number: delivery.order }) : null,
   ].filter((x): x is string => !!x);
 }

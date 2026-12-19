@@ -13,9 +13,9 @@ async function assistantName(page: Page): Promise<string> {
   return (await response.json()).assistant_name;
 }
 
-// A run left holding (a failed test) is let go, so the next try starts from rest.
+// A run left holding (a failed test) is let go, and a release no hold used is dropped, so the next try starts from rest.
 test.afterEach(async ({ page }) => {
-  await page.request.post("__e2e/release");
+  await page.request.post("__e2e/release?reset=1");
 });
 
 test("a run in hand shows in the header as a moving ring and words, and the header rests when it ends", async ({ page }) => {

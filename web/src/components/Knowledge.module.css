@@ -22,3 +22,4 @@
 .addrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0; }
 .addrow input { flex: 1 1 14rem; min-width: 0; }
 .quiet { margin: 0 0 var(--space-4); color: var(--text-muted); }
+.means { margin: var(--space-1) 0 0; color: var(--text); }

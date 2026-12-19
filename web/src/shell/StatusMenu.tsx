@@ -183,7 +183,8 @@ export function StatusMenu(props: {
     const words = phaseWords(source.label, source.reading, t, tn);
     return words ? [words] : [];
   });
-  const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_behind", "reading_older"].includes(kind);
+  // Older mail still being read is progress, not a fault: the reading line says how far it is, and the connections stay as they are.
+  const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_older"].includes(kind);
   const body = (close: () => void) => (
           <ul className={styles.states}>
             {restartShown && (
@@ -236,7 +237,7 @@ export function StatusMenu(props: {
                     </p>
                   ))}
                 {readingLines.map(({ words, why, sources }) => (
-                  <div key={words}>
+                  <div key={words} className={styles.full}>
                     <p className={`${styles.text} ${styles.full}`}>{words}</p>
                     {/* The restart's own state above already offers Restart now. */}
                     {!(why === "restart" && restartShown) &&

@@ -207,6 +207,14 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
         )
     if kind == "glossary_entry" and not kept and (why := proposals.junk_term(op.term)) is not None:
         raise StoreError(why)
+    if (
+        kind == "glossary_entry"
+        and not kept
+        and st.origin != "person"
+        and not st.corrected
+        and (why := proposals.junk_meaning(op.text, op.meaning, op.evidence.quote if op.evidence else None)) is not None
+    ):
+        raise StoreError(why)
     data: dict[str, Any] = {
         "text": op.text,
         "evidence": _evidence(tx, op, w, st),

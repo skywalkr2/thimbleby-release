@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api, type S } from "../lib/api";
-import { deliveryLines, type Delivery } from "../lib/deliveries";
+import { deliveryLines, type Delivery, type DeliveryFields } from "../lib/deliveries";
 import { resolveOffers, usePluginActions, useTaskKinds, type Offer } from "../lib/plugin-actions";
 import { usePluginRun } from "../lib/plugin-run";
 import { problemText } from "../lib/problem";
@@ -223,6 +223,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
   const labelOf = useFieldLabel();
 
   const data = record.data;
+  // A calendar entry that is a parcel or order: a stretch of days with its own words, not a meeting.
+  const isDelivery = kind === "event" && !!data?.fields.delivery;
   // A team's days off and a person's time away are edited in their own section, not in the form of ordinary details.
   const hasDaysOff = kind === "team" || kind === "person";
   const offered = editableFields(fields.data?.fields ?? []).filter((f) => !(hasDaysOff && DAYS_OFF_FIELDS.has(f.name)) && offeredInForm(kind, f.name));
@@ -255,6 +257,8 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
           .filter(([name]) => name !== "id" && name !== "filed_by" && !(name === "source" && data.origin))
           // A calendar entry's people are a list of their own below; its internal key, flags and answer aren't details.
           .filter(([name, value]) => !(kind === "event" && (CALENDAR_LISTED.has(name) || name === "exceptions" || (name === "cancelled" && value !== true))))
+          // A delivery's days are one line at the head of its details (below), and it is never something attended.
+          .filter(([name]) => !(isDelivery && DELIVERY_SAID.has(name)))
           .map(([name, value]): Row => {
             // A side is its organization too, and has one page: the organization's details are rows of this one (below), and
             // its name is the heading's.
@@ -269,7 +273,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
                 info.get(name)?.type === "yes_no" || typeof value === "boolean"
                   ? flagLines(value, name, t, has)
                   : kind === "event" && name === "delivery"
-                    ? deliveryLines(value as Delivery | null, t)
+                    ? deliveryLines(value as DeliveryFields | null, t)
                     : kind === "event" && name === "repeat"
                       ? repeatLines(value as { every?: string; until?: string | null } | null, t, day)
                       : detailLines(name, value, info.get(name), names),
@@ -290,6 +294,14 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
     // Someone with only their own life is not told who does their own to-do.
     const mine = justMe && owners.length > 0 && owners.every((o) => o.person === me.data?.person);
     generic.unshift(...(mine ? [] : [{ name: "todo_owner", lines: [named.length > 0 ? named.join(", ") : t("open.nobody")] }]), { name: "todo_due", lines: [dueText] });
+  }
+  // A delivery says when it is expected first, as one line from its first day to its last.
+  if (data && settled && isDelivery) {
+    const first = typeof data.fields.start === "string" ? data.fields.start : "";
+    const last = typeof data.fields.end === "string" ? data.fields.end : "";
+    const dated = (data.fields.delivery as Delivery | null)?.dated !== false;
+    const when = !first || !dated ? t("today.agenda.delivery.no_date") : last && writtenDay(last) !== writtenDay(first) ? t("today.agenda.range", { start: day(first), end: day(last) }) : day(first);
+    generic.unshift({ name: "delivery_when", label: t("record.delivery.when"), lines: [when] });
   }
   // A message says who it is from, in the sender's own words; how the watcher found it is not a detail.
   if (data && settled && kind === "source") {
@@ -517,7 +529,7 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
         id="record-title"
         level={props.embedded ? 3 : 1}
         title={props.embedded ? <span className="sr">{heading}</span> : heading ? <ClampedText text={heading}>{heading}</ClampedText> : gone ? t("record.not_found.title") : heading}
-        kind={!props.embedded && !isSide && !isSelf && !gone && !isPerson ? <Pill tone="neutral">{justMe && kind === "project" ? t("record.kind.area") : sideName ? t("record.kind.project_in", { side: sideName }) : has(`record.kind.${kind}`) ? t(`record.kind.${kind}`) : readableTail(kind)}</Pill> : undefined}
+        kind={!props.embedded && !isSide && !isSelf && !gone && !isPerson ? <Pill tone="neutral">{justMe && kind === "project" ? t("record.kind.area") : sideName ? t("record.kind.project_in", { side: sideName }) : isDelivery ? t("record.kind.delivery") : has(`record.kind.${kind}`) ? t(`record.kind.${kind}`) : readableTail(kind)}</Pill> : undefined}
         subtitle={
           isPerson && person && !isSelf ? (
             whoTheyAre(person, personal, sides, t) || undefined
@@ -674,9 +686,9 @@ export function RecordPage(props: { kind: string; id: string; onBack: () => void
             {kind === "team" && <TeamMembers team={id} />}
             {kind === "source" && <SourceBody id={id} />}
             {kind === "note" && <NoteBody text={String(data.fields.text ?? "")} title={heading} />}
-            {kind === "event" && <AgendaSection items={page.data?.agenda ?? []} id="record-agenda" />}
-            {kind === "event" && <Attendees fields={data.fields} names={names} />}
-            {kind === "event" && <MeetingPrep entry={id} title={heading} />}
+            {kind === "event" && !isDelivery && <AgendaSection items={page.data?.agenda ?? []} id="record-agenda" />}
+            {kind === "event" && !isDelivery && <Attendees fields={data.fields} names={names} />}
+            {kind === "event" && !isDelivery && <MeetingPrep entry={id} title={heading} />}
             {/* What is open comes first, then what finished and the history, and the box to talk about it last. */}
             {tabbed && tab === "files" && (
               <section aria-labelledby="person-files-tab">
@@ -760,6 +772,9 @@ function flagLines(value: unknown, field: string, t: (key: string) => string, ha
 
 /** What a side keeps (a side is a group, not a project): the rest of a project's fields are not listed on its page. */
 const SIDE_FIELDS = new Set<string>(["name", "aliases", "summary", "links", "tags", "content_levels", "data_level", "organization"]);
+
+/** A delivery's fields said in its own line ("Expected") or not at all: it is a stretch of days, never a meeting. */
+const DELIVERY_SAID = new Set<string>(["start", "end", "window", "role"]);
 
 /** The fields of a calendar entry the page shows in its own way (its people and its answer), or not at all (its key). */
 const CALENDAR_LISTED = new Set<string>(["key", "attendees", "organizer", "invitation", "response", "agenda", "captured_at"]);

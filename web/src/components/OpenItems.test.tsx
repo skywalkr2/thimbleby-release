@@ -1260,8 +1260,8 @@ test("a row's second line starts with its due date, and no part of it starts wit
   expect(line.indexOf("Due")).toBeLessThan(line.indexOf("Robin Sample"));
 });
 
-// S-0539: the badge beside To-dos is the sum of the two numbers the page says.
-test("the two numbers the page says add up to what the menu's badge counts, whichever tab is open", async () => {
+// S-0539: the two numbers the page says for what is the person's own add up.
+test("the two numbers the page says for what is the person's own add up, whichever tab is open", async () => {
   const user = userEvent.setup();
   const { workCounts } = await import("../lib/open-items");
   api();

@@ -22,20 +22,16 @@ async function open() {
   await screen.findByRole("heading", { level: 2, name: fullDay(TODAY) });
 }
 
-test("the toolbar is two rows: moving and the range, then the view switch and the side filter", async () => {
+test("the toolbar is one row of views and the side filter; the moves, the range and the adds are on the title's row", async () => {
   await open();
   const rows = document.querySelectorAll("[data-bar-row]");
-  expect(rows).toHaveLength(2);
-  const first = within(rows[0] as HTMLElement);
-  const second = within(rows[1] as HTMLElement);
-  // The first row is the moves and the range with Today and Add (round 3); the title's row holds neither.
-  expect(first.getByRole("button", { name: /^(Previous|Back)/ })).toBeInTheDocument();
-  expect(first.getByRole("button", { name: "Today" })).toBeInTheDocument();
-  expect(first.getByRole("button", { name: "Add to schedule" })).toBeInTheDocument();
+  expect(rows).toHaveLength(1);
   const header = within(document.querySelector("[data-page-header]") as HTMLElement);
-  expect(header.queryByRole("button", { name: "Today" })).toBeNull();
-  expect(first.getByRole("heading", { level: 2, name: fullDay(TODAY) })).toBeInTheDocument();
-  expect(second.getByRole("tablist")).toBeInTheDocument();
+  expect(header.getByRole("button", { name: /^(Previous|Back)/ })).toBeInTheDocument();
+  expect(header.getByRole("button", { name: "Today" })).toBeInTheDocument();
+  expect(header.getByRole("button", { name: "Add to schedule" })).toBeInTheDocument();
+  expect(header.getByRole("heading", { level: 2, name: fullDay(TODAY) })).toBeInTheDocument();
+  expect(within(rows[0] as HTMLElement).getByRole("tablist")).toBeInTheDocument();
 });
 
 test("the page no longer carries a sentence about keys", async () => {

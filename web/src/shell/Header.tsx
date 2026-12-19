@@ -120,14 +120,18 @@ export function nextLineFits(prev: boolean, want: boolean, inner: number, hidden
   return want;
 }
 
-/** Whether the assistant's line fits in the header's row with the search field at least `ASK_MIN_PX` wide. It measures the row, not
- * the window: the other parts' widths (the brand's name, the buttons, the chip's word) and the line's own, so a long name or a wide
- * font hides the line where it would squeeze the search field, and a 1280 or 1366 window shows it where it fits. Without a layout
- * to measure (no width), it falls back to `fallback`. */
-export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean, fallback: boolean): boolean {
+/** Whether the assistant's line fits in the header's row with the search field at least `ASK_MIN_PX` wide, and whether the time of
+ * the last refresh fits beside it. It measures the row, not the window: the other parts' widths (the brand's name, the buttons, the
+ * chip's word) and the line's own, so a long name or a wide font hides the line where it would squeeze the search field, and a 1280 or
+ * 1366 window shows it where it fits. The line comes before the time: where the line fits only without the time, the time is left to
+ * the status chip's popover; where the line does not fit at all, the time stays. Without a layout to measure (no width), the line
+ * falls back to `fallback` and the time shows. */
+export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean, fallback: boolean): { line: boolean; time: boolean } {
   const [fits, setFits] = useState(fallback);
-  // The line's width the last time it was drawn, for the moments it is not.
+  const [timeFits, setTimeFits] = useState(true);
+  // The line's and the time's widths the last time they were drawn, for the moments they are not.
   const lineWidth = useRef(0);
+  const timeWidth = useRef(0);
   const hiddenAt = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = row.current;
@@ -135,20 +139,29 @@ export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean
     const measure = () => {
       const style = getComputedStyle(el);
       const inner = el.clientWidth - parseFloat(style.paddingLeft || "0") - parseFloat(style.paddingRight || "0");
-      if (!(inner > 0)) return setFits(fallback);
+      if (!(inner > 0)) {
+        setTimeFits(true);
+        return setFits(fallback);
+      }
       const gap = parseFloat(style.columnGap || style.gap || "0") || 0;
       const kids = Array.from(el.children) as HTMLElement[];
       const status = el.querySelector<HTMLElement>("[data-header-status]");
       const line = status?.querySelector<HTMLElement>("[data-line-slot]") ?? null;
+      const stamp = status?.querySelector<HTMLElement>("[data-last-refreshed]") ?? null;
       if (line) lineWidth.current = line.offsetWidth + gap / 4;
+      if (stamp) timeWidth.current = stamp.offsetWidth + gap / 4;
       let used = 0;
       for (const kid of kids) {
         if (kid.hasAttribute("data-header-ask") || kid.hasAttribute("data-header-spacer")) continue;
-        used += kid.offsetWidth - (kid === status && line ? line.offsetWidth + gap / 4 : 0);
+        let width = kid.offsetWidth;
+        if (kid === status && line) width -= line.offsetWidth + gap / 4;
+        if (kid === status && stamp) width -= stamp.offsetWidth + gap / 4;
+        used += width;
       }
-      // Every part but the search field and the spring is a flex item with a gap on each side of it.
+      // Every part but the search field and the spring is a flex item with a gap on each side of it; the time is counted apart.
       const free = inner - used - gap * (kids.length - 1) - lineWidth.current;
       const want = free >= ASK_MIN_PX;
+      setTimeFits(!want || free - timeWidth.current >= ASK_MIN_PX);
       setFits((prev) => nextLineFits(prev, want, inner, hiddenAt));
     };
     measure();
@@ -157,7 +170,7 @@ export function useLineFits(row: RefObject<HTMLElement | null>, enabled: boolean
     for (const kid of Array.from(el.children)) watch?.observe(kid);
     return () => watch?.disconnect();
   });
-  return fits;
+  return { line: fits, time: timeFits };
 }
 
 export function Header(props: {
@@ -198,8 +211,8 @@ export function Header(props: {
   const alive = useAlive();
   const row = useRef<HTMLElement>(null);
   const page = usePageStatus(props.screen ?? "");
-  const roomy = useLineFits(row, !props.narrow, !tight);
-  const lineShown = !props.narrow && roomy && !(alive && alive.tone !== "ok");
+  const room = useLineFits(row, !props.narrow, !tight);
+  const lineShown = !props.narrow && room.line && !(alive && alive.tone !== "ok");
   // On a phone the search field is behind an icon in the header; it opens in a strip under it.
   const [searching, setSearching] = useState(false);
   return (
@@ -226,7 +239,7 @@ export function Header(props: {
       <span className={styles.spacer} data-header-spacer="" />
       <div className={styles.status} data-header-status="">
         <StatusMenu live={props.live} page={page} demo={rc.demo} onOpenGuide={props.onOpenGuide} narrow={!lineShown} />
-        <RefreshButton live={props.live} showTime={!tight} />
+        <RefreshButton live={props.live} showTime={!tight && (!lineShown || room.time)} />
         {/* One polite note, spoken when the screen starts opening and never again for a background refresh. */}
         <span className={styles.srOnly} role="status" aria-live="polite" data-status-note="">
           {page.phase === "opening" ? t(page.today ? "status.chip_opening_today" : "status.chip_opening") : ""}

@@ -101,6 +101,8 @@ export function Knowledge(props: { onOpenReview: () => void }) {
           {sections.waiting.length > 0 && (
             <section className={styles.part} aria-labelledby="knowledge-waiting">
               <h2 id="knowledge-waiting">{t("knowledge.waiting.title")}</h2>
+              {/* Why these wait: what came in alone never makes them stick, so each is asked as a question. */}
+              <p className={styles.quiet}>{t("knowledge.waiting.why")}</p>
               {list(sections.waiting, t("knowledge.waiting.title"), "waiting")}
             </section>
           )}
@@ -177,7 +179,8 @@ function KnowledgeRow(props: {
     waiting ? t(`knowledge.changes.${changesOf(item)}`) : "",
     props.as === "retired" ? t("knowledge.status.retired") : "",
     props.as === "setAside" ? t("knowledge.status.set_aside") : "",
-    t(`knowledge.from.${item.learnedFrom}`),
+    // Nothing waiting was learned yet: one from incoming mail or files says it was only seen there.
+    t(waiting && item.learnedFrom === "input" ? "knowledge.from.input_waiting" : `knowledge.from.${item.learnedFrom}`),
     waiting ? "" : seenWords(item, props.words),
     item.enforced ? t("knowledge.enforced") : "",
     props.reach,
@@ -209,11 +212,14 @@ function KnowledgeRow(props: {
       {t("knowledge.reuse")}
     </Button>
   ) : null;
-  const extra = narrowing || editing || item.origin;
+  // A word or name says what the assistant takes it to mean, so the person can tell whether it is right.
+  const means = item.term && item.meaning ? t("knowledge.thinks_means", { term: item.term, meaning: item.meaning }) : "";
+  const extra = narrowing || editing || item.origin || means;
   return (
     <Row title={item.text} meta={meta.join(" · ")} primary={primary} menu={<RowMenu label={item.text} actions={menu} />}>
       {extra && (
         <>
+          {means && <p className={styles.means} data-means="">{means}</p>}
           {narrowing && (
             <NarrowForm
               scope={item.scope}

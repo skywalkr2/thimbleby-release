@@ -82,7 +82,12 @@ const snapshot = (page: Page, key: string) =>
       rowTop: row ? Math.round(row.getBoundingClientRect().top) : null,
       inspector: inspector ? (inspector.querySelector("h2,h3")?.textContent ?? "") + "|" + (inspector.textContent?.match(/\d+ of \d+/)?.[0] ?? "") : null,
       rows: document.querySelectorAll("[data-queue-line]").length,
-      countText: document.querySelector("[data-new-slot]")?.parentElement?.textContent ?? "",
+      // The count line's words, without the week's line that a narrow window puts under it in the same subtitle.
+      countText: (() => {
+        const line = document.querySelector("[data-new-slot]")?.parentElement?.cloneNode(true) as HTMLElement | undefined;
+        line?.querySelectorAll("[data-week-line]").forEach((el) => el.remove());
+        return line?.textContent ?? "";
+      })(),
       // The count line's height without the room "N new" holds: shorter than with it when adding "· 1 new" is what wraps the line.
       countBare: (() => {
         const room = document.querySelector<HTMLElement>("[data-new-room]");

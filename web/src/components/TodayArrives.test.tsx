@@ -158,6 +158,25 @@ test("Rename in the line's menu opens the name field with the cursor in it, and 
   expect(await screen.findByText("Started Teeth and health and filed 4 items under it")).toBeInTheDocument();
 });
 
+test("No, don't suggest this again in the area's menu turns the offer down for good, and Undo takes it back", async () => {
+  const user = userEvent.setup();
+  const undone: string[] = [];
+  const { calls } = show([area], {
+    "POST areas/dismiss": () => ({ changeset: "CS-7" }),
+    "POST changesets/CS-7/undo": () => {
+      undone.push("CS-7");
+      return { restored: [0], skipped: [] };
+    },
+  });
+  await screen.findByText("Start the area Dentist");
+  await user.click(within(row("area")).getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "No, don't suggest this again" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST areas/dismiss")?.body).toEqual({ offer: "AREA-1" }));
+  expect(await screen.findByText("Won't suggest Dentist again")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(undone).toEqual(["CS-7"]));
+});
+
 test("an offered area can be put off with Not now, like any suggestion", async () => {
   const user = userEvent.setup();
   const { calls } = show([area], { "POST suggestions/not-now": () => ({ signal: "SIG-3" }) });

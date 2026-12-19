@@ -3158,11 +3158,11 @@ A new action: something a person will do. Owners are people (name or id); leave 
 |---|---|---|---|
 | `group` | str \| None | `None` | Ops that must be undone together share a group name. |
 | `text` | str | required | A verb that does something, e.g. 'Send the final file to the printer'. |
-| `owners` | list[str] | `[]` | The people who do it, each by name or id; empty if nobody is named. A name that isn't one known person waits for the user to say who. |
+| `owners` | list[str] | `[]` | The people who do it, each by name or id; empty if nobody is named. A name that isn't one known person waits for the user to say who. Only people: a shop, a company or a service never goes here. |
 | `due` | DayOrMonthDay \| None | `None` | The day it is due, if one is stated: YYYY-MM-DD, or --MM-DD when it has no year. |
 | `past` | bool | `False` | True only when the input says the day in `due` already happened, so a day with no year takes the latest such day before the input came. |
 | `due_words` | str \| None | `None` | The exact words the date comes from ('by Friday', 'early next week'), copied from the input. The rules also read them and send the answer back once when their day differs from your `due`; your date stands after that. |
-| `promised_to` | list[str] | `[]` | For a promise: the people it was promised to, each by name or id (the person this app is for, when someone else promised them something). Empty for a plain to-do. |
+| `promised_to` | list[str] | `[]` | For a promise: the people it was promised to, each by name or id (the person this app is for, when someone else promised them something). Empty for a plain to-do. Only people: a shop, a company or a service never goes here. |
 | `basis` | Literal['inferred', 'said'] \| None | `None` | For a promise: said, when someone said it outright; inferred, when you read it between the lines. |
 | `said_by` | str \| None | `None` | Who said it, by name or id, when the input names them. |
 | `waiting_for` | str \| None | `None` | For a promise that holds only once something happens ('once the keys arrive', 'if the board agrees'): the condition, in plain words. The action starts on hold until it is met. |

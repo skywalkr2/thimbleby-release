@@ -353,11 +353,11 @@ def move(
     now: datetime | None = None,
     keep_items: list[tuple[str, str, int | None]] | None = None,
 ) -> Moved:
-    """Move the items to the side as the person's own change, in one changeset with Undo; each is a correction the
-    assistant learns from. Each moved item is noted (`suggestion_chosen`) so the side isn't asked again today; moving
-    the same sender's items a second time proposes a rule for that sender. `keep_items` are the others the question
-    held, which stay where they are in the same step: each is noted as kept, and Undo of the move takes that note
-    back too, so one Undo covers the whole step."""
+    """Move the items to the side as the person's own change, in one changeset with Undo; the step is one correction the
+    assistant learns from, however many items it moves. Each moved item is noted (`suggestion_chosen`) so the side
+    isn't asked again today; moving the same sender's items a second time proposes a rule for that sender.
+    `keep_items` are the others the question held, which stay where they are in the same step: each is noted as kept,
+    and Undo of the move takes that note back too, so one Undo covers the whole step."""
     from engine.applier import apply_as_person
     from engine.dispatcher import signal
 
@@ -367,7 +367,9 @@ def move(
     _check_kept(view, cfg, side, kept_items)
     ops = move_ops(view, cfg, side, items)
     name = sides.side_names(view, cfg).get(side, "")
-    changeset = apply_as_person(store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=name))
+    changeset = apply_as_person(
+        store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=name), edit_signals="one"
+    )
     view = store.read()
     for kind, rid, _ in items:
         senders = [s] if (s := sender_of(view, view.get(kind, rid).data)) else []

@@ -24,7 +24,7 @@ export interface PageHeaderProps {
   back?: { label: string; onClick: () => void; name?: string };
   /** What kind of page this is, drawn beside the title (a Pill). */
   kind?: ReactNode;
-  /** One line under the title. */
+  /** One line after the title, on the title's row while there is room and under it when there is not. */
   subtitle?: ReactNode;
   /** The one primary action of the screen. */
   primary?: ReactNode;
@@ -64,8 +64,8 @@ export function PageHeader(props: PageHeaderProps) {
               {title}
             </Heading>
             {kind}
+            {subtitle ? <p className={styles.sub} data-sub-held={reserveSubtitle ? "" : undefined}>{subtitle}</p> : reserveSubtitle ? <p className={styles.sub} aria-hidden="true" data-sub-reserved="" data-sub-held=""><span className={styles.subBar} data-sub-bar="" /></p> : null}
           </div>
-          {subtitle ? <p className={styles.sub} data-sub-held={reserveSubtitle ? "" : undefined}>{subtitle}</p> : reserveSubtitle ? <p className={styles.sub} aria-hidden="true" data-sub-reserved="" data-sub-held=""><span className={styles.subBar} data-sub-bar="" /></p> : null}
         </div>
         {more && <div className={styles.more}>{more}</div>}
         {(actions || primary) && (

@@ -40,8 +40,9 @@ export function connectionState(found: Coverage | null): "ok" | "retrying" | "fa
   if (found.unread.some((u) => u.kind === "failed")) return "failed";
   // An account the person signed out of is not a failure: it says so, as a warning, until they sign in again.
   if (found.unread.some((u) => u.kind === "signed_out")) return "signed_out";
-  // A service that asked to slow down is a wait the app resumes by itself, said with when: never fine, whether or not it was read before.
-  if (found.unread.length > 0 || found.stale.length > 0 || found.throttled.length > 0) return "retrying";
+  // A service that asked to slow down answered: the connection works, so it is the reading that waits (`readingState`), never a
+  // connection retrying.
+  if (found.unread.length > 0 || found.stale.length > 0) return "retrying";
   return "ok";
 }
 
@@ -51,6 +52,8 @@ export function connectionState(found: Coverage | null): "ok" | "retrying" | "fa
  * partly in because of the reach the person set is not behind. */
 export function readingState(found: Coverage | null, standing: { phase: string; held?: { why: string }[] } | null | undefined): "ok" | "waiting" | "choice" | "behind" | "older" {
   if ((standing?.held ?? []).some((hold) => hold.why !== "choice")) return "waiting";
+  // A service that asked to slow down holds the read until its next try, read before or not: never fine.
+  if ((found?.throttled.length ?? 0) > 0) return "waiting";
   const sources = found ? [...found.read, ...found.pending, ...found.stale, ...found.throttled, ...found.quiet, ...found.older, ...found.unread.map((u) => u.source)] : [];
   if (sources.some((source) => source.older_waits && !source.from_now_on)) return "choice";
   if (standing?.phase === "reading" || (found?.pending.length ?? 0) > 0) return "behind";

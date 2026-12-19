@@ -37,6 +37,7 @@ from engine import (
     id_words,
     knowledge,
     learn,
+    learning_effects,
     outward,
     person_facts,
     proposals,
@@ -81,6 +82,7 @@ from engine.ops import (
     EVIDENCE_FIELDS,
     KNOWLEDGE_ADD_OPS,
     KNOWLEDGE_OPS,
+    KNOWLEDGE_UPDATE_OPS,
     NEEDS_EVIDENCE,
     PERSON_ONLY_OPS,
     SETTABLE,
@@ -264,6 +266,10 @@ class Context:
     # Whether the person's own drop writes the correction a drop is. Off for a choice made on a suggestion line, which
     # records its own signal and says nothing about the assistant's work.
     corrections: bool = True
+    # The `edited` signals the person's edits of what the assistant set write: one per record ("each"), one for the
+    # whole change ("one", a group the person sorted in one step), or none ("none", the person taking the assistant's
+    # own offer as it stands, which corrects nothing).
+    edit_signals: str = "each"
     # Whether the change is the person removing a side (`sides.remove_with_work`), the one change that moves or ends a
     # side's anchor; every other change to it is limited to what a side keeps (design 6.32).
     side_removal: bool = False
@@ -448,6 +454,23 @@ def with_years(cs: ChangesetIn, ctx: Context, now: datetime | None = None) -> Ch
     return cs if ops == list(cs.ops) else cs.model_copy(update={"ops": ops})
 
 
+def _without_businesses(op: OpModel, view: Any, ctx: Context) -> OpModel:
+    """A to-do whose "promised to" names a business on file (a shop, a supplier) leaves it out: a business is no person,
+    so it is never asked about as one. An owner that names a business is left out too while a person still owes it."""
+    if not isinstance(op, ActionAddOp):
+        return op
+    from engine import organizations
+
+    def business(name: str) -> bool:
+        return ctx.people.resolve(name).status != "ok" and organizations.find(view, name) is not None
+
+    promised = [n for n in op.promised_to if not business(n)]
+    owners = [n for n in op.owners if not business(n)] or list(op.owners)
+    if promised == list(op.promised_to) and owners == list(op.owners):
+        return op
+    return op.model_copy(update={"promised_to": promised, "owners": owners})
+
+
 def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
     """A phone number in a known sender's signature that the answer doesn't offer is added as a `person.contact` op
     (held for the person like any). An action, question, fact or note naming no project is filed under the personal or
@@ -465,6 +488,7 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         )
     if ctx.actor != "pm" and not ctx.confirmed_by_pm and "fact" in ctx.allowed_ops:
         ops += _found_dates(ctx, view, ops)
+    ops = [_without_businesses(op, view, ctx) for op in ops]
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
         req = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
         settled = req.data.get("project") if req is not None else None
@@ -1560,6 +1584,7 @@ def check(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if (
             ctx.store.plugins.tiers.get(name) == "system"
             and name not in KNOWLEDGE_ADD_OPS
+            and not _describing_update_from_learning(view, ctx, op)
             and not _from_pm(view, ctx)
             and not ctx.confirmed_by_pm
         ):
@@ -3361,6 +3386,7 @@ def apply_changeset(
 
     try:
         with ctx.store.transaction() as tx:
+            tx.edit_signals = ctx.edit_signals
             cs_id = tx.new_id("changeset")
             outcomes: list[OpOutcome] = []
             removed: set[tuple[str, str]] = set()  # what earlier steps of this change already removed
@@ -7053,6 +7079,24 @@ def _typed_note_evidence(ctx: Context, op: Any) -> bool:
     return bool(said) and said in normalize(ctx.inputs.note) and said not in normalize(ctx.inputs.raw_input)
 
 
+def _describing_update_from_learning(view: Any, ctx: Context, op: Any) -> bool:
+    """Whether a change to an entry of what was learned comes from learning about a correction and only describes,
+    before and after the change: such a change applies at once, as an entry that learning adds does, and the person
+    says "That's wrong" if it is (design 6.22). One that grants power, before or after, waits for the person."""
+    if getattr(op, "op", None) not in KNOWLEDGE_UPDATE_OPS or not ctx.inputs.request:
+        return False
+    request = view.get("request", ctx.inputs.request)
+    if request is None or not learn.is_learning(request.data.get("task")):
+        return False
+    current = view.get(knowledge.OP_KIND[op.op], op.id)
+    if current is None:
+        return False
+    after = {**current.data, **op.changes()}
+    return not learning_effects.grants_power(current.kind, current.data) and not learning_effects.grants_power(
+        current.kind, after
+    )
+
+
 def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
     """Who a knowledge op comes from, as the entry it adds records it: the person's own words or act, content they
     report or that came in, or the assistant's own generalization."""
@@ -7188,13 +7232,15 @@ def release(
     ws: Workspace | None = None,
     instead: OpModel | None = None,
     organization: str | None = None,
+    business: bool = False,
 ) -> None:
-    """Apply a held op, optionally saying who an unresolved name is. With `organization`, a step held on "is this the
-    same organization?" is applied naming that one (without it, the person's yes adds another organization). With
-    `instead`, that op is applied in its place and written into the changeset as the op that was applied. With `ws`,
-    the names in it are read in the
-    context of the input's saved text, as they were when the changeset was made. Saying who a name is also applies
-    every other op of the changeset waiting on the same question, and records one signal."""
+    """Apply a held op, optionally saying who an unresolved name is. With `business`, the name is a business and no
+    person: it is kept as an organization, and the to-dos waiting on it go ahead without it. With `organization`, a step
+    held on "is this the same organization?" is applied naming that one (without it, the person's yes adds another
+    organization). With `instead`, that op is applied in its place and written into the changeset as the op that was
+    applied. With `ws`, the names in it are read in the context of the input's saved text, as they were when the
+    changeset was made. Saying who a name is also applies every other op of the changeset waiting on the same question,
+    and records one signal."""
     now = now or datetime.now(UTC)
     cs = store.read().get("changeset", changeset_id)
     if cs is None:
@@ -7203,7 +7249,7 @@ def release(
     qid = first.get("question")
     name = (qid and _question_name(store, qid)) or None
     others = []
-    if person is not None and name is not None:
+    if (person is not None or business) and name is not None:
         others = [o["index"] for o in cs.data["ops"] if o["index"] != index and o["status"] == "held"]
         others = [i for i in others if cs.data["ops"][i].get("question") == qid]
     routed = {"question": qid, "person": person, "name": name} if person is not None and name is not None else None
@@ -7218,9 +7264,10 @@ def release(
         routed=routed,
         instead=instead,
         organization=organization,
+        business=business,
     )
     for other in others:
-        _release_one(store, cfg, changeset_id, other, person=person, now=now, ws=ws)
+        _release_one(store, cfg, changeset_id, other, person=person, now=now, ws=ws, business=business)
     if person is not None and name is not None:
         _release_same_name_elsewhere(store, cfg, changeset_id, person, name, now=now, ws=ws)
     _release_waiting_on(store, cfg, changeset_id, index, now=now, ws=ws)
@@ -7305,6 +7352,7 @@ def _release_one(
     routed: dict[str, Any] | None = None,
     instead: OpModel | None = None,
     organization: str | None = None,
+    business: bool = False,
 ) -> None:
     cs = store.read().get("changeset", changeset_id)
     if cs is None:
@@ -7343,6 +7391,11 @@ def _release_one(
     if instead is not None:
         op = instead
         outcome["op"] = op.model_dump(mode="json", exclude_none=True)
+    if business:
+        if name is None:
+            raise StoreError("that item isn't waiting to hear who someone is")
+        op = _as_business(op, name)
+        outcome["op"] = op.model_dump(mode="json", exclude_none=True)
     req = store.read().get("request", cs.data["request"])
     text = source_text(ws, store, req.data.get("source")) if ws is not None and req is not None else ""
     people = People.for_input(
@@ -7360,10 +7413,15 @@ def _release_one(
                 tx.update(
                     "question",
                     q.id,
-                    {"status": "answered", "answer": person or "added"},
+                    {"status": "answered", "answer": person or ("business" if business else "added")},
                     WriteContext(actor="pm", trust="trusted", op="question.answer"),
                     read_version=q.version,
                 )
+        if business and name is not None:
+            from engine import organizations
+
+            if organizations.find(tx, name) is None:
+                organizations.resolve(tx, name, WriteContext(actor="pm", trust="trusted", op="question.answer"))
         if routed is not None:
             _record_routed(tx, cfg, now, changeset_id, routed["question"], routed["person"], routed["name"])
         still = _needs_person_choice(op, ctx)
@@ -7725,6 +7783,19 @@ def _substitute(op: OpModel, name: str, person: str) -> OpModel:
     return op
 
 
+def _as_business(op: OpModel, name: str) -> OpModel:
+    """The held step without the name the person said is a business: a to-do is owed by and promised to people only.
+    A question or a message to that name still needs a person to go to, so it can't be answered this way."""
+    if isinstance(op, ActionAddOp):
+        return op.model_copy(
+            update={
+                "owners": [o for o in op.owners if not _same_name(o, name)],
+                "promised_to": [o for o in op.promised_to if not _same_name(o, name)],
+            }
+        )
+    raise StoreError("a question or a message goes to a person: pick who at the business it is for")
+
+
 def _org_named(store: Store, op: OpModel, organization: str) -> OpModel:
     """The held step naming the organization the person said it is (by id, which no name can be taken for)."""
     if store.read().get("organization", organization) is None:
@@ -8035,11 +8106,13 @@ def apply_as_person(
     all_or_nothing: bool = False,
     corrections: bool = True,
     side_removal: bool = False,
+    edit_signals: str = "each",
 ) -> str:
     """Apply ops the person made on screen (an edit, a review's choices) as theirs. Returns the changeset id. `note` is
     words the person wrote with the change, which an op may quote as its evidence. With `all_or_nothing`, one op the
     applier refuses leaves every op of the change unapplied. With `corrections` off, a drop writes no correction.
-    `side_removal` marks the person removing a side, the one change that may move or end a side's anchor."""
+    `side_removal` marks the person removing a side, the one change that may move or end a side's anchor.
+    `edit_signals` says how many `edited` signals the change writes (`Context.edit_signals`)."""
     from engine.names import People
     from engine.ops import CHANGESET
 
@@ -8060,6 +8133,7 @@ def apply_as_person(
         actor="pm",
         corrections=corrections,
         side_removal=side_removal,
+        edit_signals=edit_signals,
     )
     cs_id = apply_changeset(
         changeset, [], ctx, run=None, extra={"reviewed": True, "reviewed_by": "person"}, all_or_nothing=all_or_nothing

@@ -2554,6 +2554,10 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         need("question", qid)
         q = store.read().get("question", qid)
         resolves = q.data.get("resolves") or {}
+        if body.business and resolves.get("kind") == "held-op":
+            guard(lambda: release(store, cfg, resolves["changeset"], resolves["op"], business=True, ws=ws))
+            changed()
+            return Noted(ok=qid)
         if resolves.get("kind") in ("owner", "held-op", "away") and not body.person:
             raise HTTPException(status_code=422, detail=said("routes.choose_person"))
         if body.person:

@@ -288,7 +288,9 @@ test("S-0349 (X74). on Handled's review sheet, Correct then Send correction on o
   await expect.poll(async () => (await keys()).filter((k) => !known.includes(k)).length, { message: "one review line for the hand-in" }).toBe(1);
   await expect(panel).toBeVisible();
   expect(await page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && !!a.closest("[data-handled-batch-sheet], [data-row]"); }), "the cursor is in the panel or on its row").toBe(true);
-  await expect(toast, "still one receipt").toHaveCount(1);
+  // Said once and never again: the receipt may have gone by itself after its seconds while the second run settled, but no
+  // second one came.
+  expect(await toast.count(), "no second receipt").toBeLessThanOrEqual(1);
 });
 
 test("sending one item back adds none of the others again", async ({ page, request, baseURL }) => {
