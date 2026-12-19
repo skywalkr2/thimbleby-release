@@ -78,7 +78,7 @@ export function WeekAhead(props: { headingLevel?: 2 | 3; leaveOutAgenda?: boolea
       )}
       {data.sentence && !filtered && !leftOut && <p className={styles.sentence} data-week-ahead-sentence="">{plainDates(data.sentence)}</p>}
       {rows.length === 0 ? (
-        ((data.state === "empty" && data.days_off.length === 0) || ((filtered || leftOut) && data.rows.length > 0)) && (
+        ((data.state === "empty" && (data.days_off.length === 0 || !!props.entries)) || ((filtered || leftOut) && data.rows.length > 0)) && (
           <p className={styles.quiet}>{props.entries ? tn("week_ahead.entries", props.entries) : t("week_ahead.empty")}</p>
         )
       ) : (

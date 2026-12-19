@@ -37,6 +37,15 @@ test("a week with days off and nothing else dated names the days and the working
   expect(screen.queryByText("Nothing dated this week.")).toBeNull();
 });
 
+test("on the Schedule, a week with a day off still says how many entries the days shown hold", async () => {
+  const off = [{ day: "2026-12-25", reason: "Christmas" }];
+  fakeApi({ "GET week-ahead": () => ({ ...READ, state: "empty", sentence: null, rows: [], days_off: off, working_days: 4 }) });
+  renderApp(<WeekAhead entries={20} />);
+  expect(await screen.findByText(/Days off:/)).toBeInTheDocument();
+  expect(screen.getByText("20 entries this week, listed by day below.")).toBeInTheDocument();
+  expect(screen.queryByText("Nothing dated this week.")).toBeNull();
+});
+
 test("with no reading the rows show without a sentence", async () => {
   fakeApi({ "GET week-ahead": () => ({ ...READ, state: "rules", sentence: null, rows: [ROW] }) });
   renderApp(<WeekAhead />);
