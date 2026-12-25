@@ -173,6 +173,10 @@ HOLDS = [
 ]
 
 ORDINARY = [
+    # ids a program made that pass an account number's check digits: no such country, not its length, or five groups
+    "db894ede05514e6aa9be5be7878829eb",
+    "ba98a5d524a48c95",
+    "bb6c8672-97fa-41cc-be58-fcbda0368356",
     "IT asked everyone to change their passwords this week.\n\nThese two orders are late\n48213977\n48213978",
     "Everyone has to change their passwords.\n\n48213977\n48213978",
     "Agenda: passwords and access\n\nFlights\nDL1204\nDL1377",

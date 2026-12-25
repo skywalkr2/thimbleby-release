@@ -221,7 +221,7 @@ const asking = {
   items: [
     ...companion.items,
     { ...base, key: "held:CS-8:0", group: "review", kind: "held", changeset: "CS-8", op: 0, request: "REQ-8", text: "Drop 'Confirm the seating plan for the launch reading'", untrusted: true,
-      held: { ask: "drop", item: "Confirm the seating plan for the launch reading", quote: "the seating plan is no longer needed, we dropped the reading", record: "ACT-4", owners: ["Robin Sample"], reporter: "Robin Sample", told: ["Casey Moor"], told_on: "2026-10-10" } },
+      held: { ask: "drop", item: "Confirm the seating plan for the launch reading", quote: "the seating plan is no longer needed, we dropped the reading", record: "ACT-4", owners: ["Robin Sample"], reporter: "Robin Sample", told: ["Casey Moor"], told_on: "2026-10-10", drop_notes: { to: ["Casey Moor"], no_address: [] } } },
   ],
 };
 

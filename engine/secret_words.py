@@ -262,9 +262,37 @@ def _checked_card(digits: str) -> bool:
     return total % 10 == 0
 
 
+#: The countries that have international account numbers, by how long theirs are. The check digits alone let one made-up
+#: id in a hundred through, and an id has to reach the workspace's files as it is.
+_IBAN_LENGTHS = {
+    15: "no",
+    16: "be",
+    18: "dk fi fk fo gl nl sd",
+    19: "mk si",
+    20: "at ba ee kz lt lu mn xk",
+    21: "ch hr li lv",
+    22: "bg bh cr de gb ge ie me rs va",
+    23: "ae gi il iq om so tl",
+    24: "ad cz es md pk ro sa se sk tn vg",
+    25: "ao cv gw ly mz pt st",
+    26: "dz ir is tr",
+    27: "bi cf cg cm dj fr ga gq gr it km mc mg mr sm td",
+    28: "al az bf bj by ci cy do gt hn hu lb ma ml ne ni pl sn sv tg",
+    29: "br eg ps qa ua",
+    30: "jo kw mu ye",
+    31: "mt sc",
+    32: "lc",
+    33: "ru",
+}
+_IBAN_LENGTH = {country: length for length, countries in _IBAN_LENGTHS.items() for country in countries.split()}
+#: An id a program made, in its usual five groups; no account number is written that way.
+_MADE_ID = re.compile(r"(?<![\w-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])", re.IGNORECASE)
+
+
 def _checked_iban(text: str) -> bool:
+    """Whether a text is an international account number: a country that has them, its length, and the check digits."""
     plain = bare(text)
-    if not 15 <= len(plain) <= 34:
+    if _IBAN_LENGTH.get(plain[:2]) != len(plain):
         return False
     moved = plain[4:] + plain[:4]
     return int("".join(str(int(c, 36)) for c in moved)) % 97 == 1
@@ -1085,7 +1113,10 @@ class Finder:
             before = text[max(0, found.start() - 60) : found.start()]
             if _checked_card(re.sub(r"\D", "", found.group())) and not self._numbered.search(before):
                 yield Secret(*found.span(), found.group(), shape="card")
+        ids = [found.span() for found in _MADE_ID.finditer(text)]
         for found in _IBAN.finditer(text):
+            if any(start <= found.start(1) < end for start, end in ids):
+                continue
             value = found.group(1)
             while value and not _checked_iban(value):
                 value = re.sub(r"(?:^|[ \u00a0-])[^ \u00a0-]*\Z", "", value)  # the next word was read with it

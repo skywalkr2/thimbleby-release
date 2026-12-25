@@ -418,9 +418,14 @@ def test_a_megabyte_of_any_shape_is_masked_in_under_a_second(unit):
         lambda: formatter.format(record),
         lambda: _logged(error),
     ):
-        started = time.process_time()
-        run()
-        assert time.process_time() - started < 1.0
+        # The best of three: a busy computer slows one go, and a shape that takes too long takes it every time.
+        assert min(_spent(run) for _ in range(3)) < 1.0
+
+
+def _spent(run) -> float:
+    started = time.process_time()
+    run()
+    return time.process_time() - started
 
 
 def test_a_long_line_is_cut_between_words_so_half_an_address_or_half_a_name_never_shows():

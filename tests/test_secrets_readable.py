@@ -52,6 +52,19 @@ def used(demo, tmp_path):
     store.close()
 
 
+def test_a_runs_own_id_loads_back_as_it_was_though_it_passes_an_account_numbers_check_digits(used):
+    store, cfg, tmp_path = used
+    run = {"task": "extract", "provider": "made-up", "model": "made-up", "tier": "routine", "outcome": "ok"}
+    with store.transaction() as tx:
+        started = "2026-10-05T09:00:00+00:00"
+        made = tx.create("run", {**run, "started_at": started, "call": "db894ede05514e6aa9be5be7878829eb"}, _PM)
+    export_data(store, tmp_path / "export")
+    fresh = Store(tmp_path / "fresh.db", cfg=cfg)
+    import_data(fresh, tmp_path / "export")
+    assert fresh.read().get("run", made.id).data == store.read().get("run", made.id).data
+    fresh.close()
+
+
 def test_no_byte_of_the_export_holds_one_and_it_loads_back_as_it_is(used):
     store, cfg, tmp_path = used
     said = f"The studio's alarm code is {CODE} and the lamps come on Friday"

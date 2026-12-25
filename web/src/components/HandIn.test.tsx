@@ -491,7 +491,7 @@ test("handing in with only the practice assistant while Today waits says it wait
   expect(await screen.findByText("Handed in. It waits until you add an AI account.")).toBeInTheDocument();
   expect(screen.queryByText(/Start on Today|is on it/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "Add an AI account" }));
-  expect(window.location.hash).toBe("#settings/ai");
+  await waitFor(() => expect(window.location.hash).toBe("#settings/ai"));
 });
 
 test("a hand-in the assistant is working on says where its result will appear, with a way there (S-1137)", async () => {
@@ -502,7 +502,8 @@ test("a hand-in the assistant is working on says where its result will appear, w
   await clickHandIn(user);
   expect(await screen.findByText(/is on it\. What it finds will be in What Helper did\./)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "See What Helper did" }));
-  expect(window.location.hash).toBe("#work/changed");
+  // The closing window steps the browser back a moment later, and the page asked for is opened again after that.
+  await waitFor(() => expect(window.location.hash).toBe("#work/changed"));
 });
 
 test("handing in while work is held for a restart says it waits for the restart, never that the assistant is on it", async () => {
