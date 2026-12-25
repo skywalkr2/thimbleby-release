@@ -254,7 +254,7 @@ def series_lines(store: Any, cfg: Any) -> list[str]:
     names = _already_decided(view)
     seen: set[str] = set()
     lines: list[str] = []
-    snaps = [s for s in view.list("snapshot") if s.data.get("event") and not s.data.get("gone")]
+    snaps = [s for s in view.shared_having("snapshot", ("event",)) if s.data.get("event") and not s.data.get("gone")]
     titles: set[str] = set()
     weeks: dict[tuple[str, tuple[str, str, str]], tuple[str, set[tuple[int, int]]]] = {}
     for snap in sorted(snaps, key=lambda s: (str(s.data.get("title")).lower(), s.id)):
@@ -949,7 +949,7 @@ def look_state(ws: Any, store: Any, cfg: Any, now: datetime | None = None) -> st
     so no look ran: a look closed with no call is not a look)."""
     from engine.ai.smoke import ai_state
 
-    requests = [r for r in store.read().list("request") if r.data["task"] == TASK and not r.data.get("dismissed")]
+    requests = [r for r in _looks(store.read()) if not r.data.get("dismissed")]
     if any(r.data["state"] == "needs_you" for r in requests):
         return "waiting"
     if any(r.data["state"] in ("queued", "running") for r in requests):

@@ -427,10 +427,11 @@ def _stamp(value: Any) -> datetime | None:
 
 
 def _requests(view: Any, plan_id: str) -> list[Any]:
+    """This task's requests for a week's plan, matched in the database: the other requests are never parsed."""
     return [
         r
-        for r in view.list("request")
-        if r.data["task"] == TASK and (r.data.get("about") or {}).get("id") == plan_id and not r.data.get("dismissed")
+        for r in view.find("request", {"task": TASK})
+        if (r.data.get("about") or {}).get("id") == plan_id and not r.data.get("dismissed")
     ]
 
 

@@ -219,8 +219,8 @@ def report_to(view: Any, cfg: Any) -> list[str]:
 def _requests(view: Any, plan_id: str) -> list[Any]:
     return [
         r
-        for r in view.list("request")
-        if r.data["task"] == TASK and (r.data.get("about") or {}).get("id") == plan_id and not r.data.get("dismissed")
+        for r in view.find("request", {"task": TASK})
+        if (r.data.get("about") or {}).get("id") == plan_id and not r.data.get("dismissed")
     ]
 
 

@@ -652,7 +652,7 @@ class _Play:
 
     def follow_ons(self) -> set[str]:
         """The ids of the follow-on requests there are."""
-        return {r.id for r in self.store.read().list("request") if r.data["task"] == follow_on.TASK}
+        return {r.id for r in self.store.read().find("request", {"task": follow_on.TASK})}
 
     def follow_on_from(self, before: set[str], answer: Mapping[str, Any] | None) -> list[str]:
         """Let the assistant run each follow-on request that was queued since `before`, as the worker does. Returns
