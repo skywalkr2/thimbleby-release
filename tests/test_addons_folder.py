@@ -9,6 +9,7 @@ import sysconfig
 from pathlib import Path
 
 from engine import addons, pack_install
+from tests.platforms import AppPlaces
 from tests.test_pack_install import PACK_MANIFEST, wheel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,9 +34,11 @@ def test_the_folder_is_the_one_the_setting_names_else_the_apps_data_place(tmp_pa
     assert addons.resolve() == tmp_path / "from-env"
     monkeypatch.delenv(addons.ENV_ADDONS_DIR)
     monkeypatch.setattr(addons, "default_folder", REAL_DEFAULT)
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
-    monkeypatch.setattr("platform.system", lambda: "Linux")
-    assert addons.resolve() == tmp_path / "share" / addons.APP_NAME / "addons"
+    here = AppPlaces(tmp_path)
+    for name, value in here.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("platform.system", lambda: here.system)
+    assert addons.resolve() == here.data(addons.APP_NAME) / "addons"
 
 
 def test_an_add_on_installs_into_the_add_ons_folder_and_nothing_goes_to_the_environment(tmp_path):

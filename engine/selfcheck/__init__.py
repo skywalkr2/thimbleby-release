@@ -70,7 +70,7 @@ def check_workspace_fixture(ws_root: Path, *, plugins: bool = True, history: boo
             return [Finding("fixture", f"tests/workspaces/{name}/data", 0, str(err))]
 
         def contents(folder: Path) -> dict[str, bytes]:
-            return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
         if contents(tmp_path / "export-1") != contents(tmp_path / "export-2"):
             findings.append(Finding("roundtrip", f"tests/workspaces/{name}/data", 0, "export round trip differs"))
@@ -219,7 +219,7 @@ def check_api_schema() -> list[Finding]:
     committed = SCHEMA_PATH.read_text(encoding="utf-8") if SCHEMA_PATH.exists() else ""
     if committed != build():
         rel = SCHEMA_PATH.relative_to(REPO)
-        return [Finding("api", str(rel), 0, "out of date; run `uv run python -m api.openapi`")]
+        return [Finding("api", rel.as_posix(), 0, "out of date; run `uv run python -m api.openapi`")]
     return []
 
 
@@ -230,7 +230,7 @@ def check_plugin_guide() -> list[Finding]:
     committed = GUIDE_PATH.read_text(encoding="utf-8") if GUIDE_PATH.exists() else ""
     if committed != build():
         rel = GUIDE_PATH.relative_to(REPO)
-        return [Finding("guide", str(rel), 0, "out of date; run `uv run python -m engine.plugin_guide`")]
+        return [Finding("guide", rel.as_posix(), 0, "out of date; run `uv run python -m engine.plugin_guide`")]
     return []
 
 
@@ -258,7 +258,7 @@ def check_manifests() -> list[Finding]:
         try:
             read_manifest(path)
         except Exception as err:
-            findings.append(Finding("manifest", str(path.relative_to(REPO)), 0, str(err)))
+            findings.append(Finding("manifest", path.relative_to(REPO).as_posix(), 0, str(err)))
     if not findings:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(None, env={})

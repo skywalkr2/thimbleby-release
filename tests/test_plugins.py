@@ -475,7 +475,7 @@ def test_boundary_rejects_import_of_engine_internals(tmp_path):
 
     root = make_plugin(tmp_path, source="from engine.storage import Store\n")
     findings = scan_boundary(root=tmp_path)
-    assert any(f.path.endswith(str(root.relative_to(tmp_path) / "__init__.py")) for f in findings)
+    assert any(f.path.endswith((root.relative_to(tmp_path) / "__init__.py").as_posix()) for f in findings)
 
 
 def test_invalid_changeset_shape_is_a_validation_failure():

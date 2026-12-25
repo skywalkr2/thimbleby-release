@@ -112,7 +112,7 @@ def _lines(path: Path) -> list[str]:
 
 
 def _rel(path: Path, root: Path) -> str:
-    return str(path.relative_to(root))
+    return path.relative_to(root).as_posix()
 
 
 def _term_hits(lines: list[str], patterns: list[tuple]) -> Iterator[tuple[int, tuple]]:

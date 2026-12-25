@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from engine.files import FileKind, add_file, blob_path, read_bytes
 from engine.storage import StoreError
 from tests.conftest import fixture_records
+from tests.platforms import WINDOWS
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
@@ -157,7 +158,8 @@ def test_a_kind_never_widens_the_accepted_types(env):
         ("notes.txt", "notes.txt"),
         ("日本語の名前.txt", ".txt"),
         ("日本語", "file"),
-        ('a"b\\c;d\x01e\x7ff.txt', "abcdef.txt"),
+        # On Windows a backslash parts a folder from a name, so what is before it is not kept.
+        ('a"b\\c;d\x01e\x7ff.txt', "cdef.txt" if WINDOWS else "abcdef.txt"),
         ("café menu.txt", "caf menu.txt"),
     ],
 )

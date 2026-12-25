@@ -501,7 +501,7 @@ def test_stages_and_ledger_history_round_trip(stage_workspace, tmp_path):
         export_data(other, tmp_path / "export2")
 
         def files(path):
-            return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+            return {p.relative_to(path).as_posix(): p.read_bytes() for p in path.rglob("*") if p.is_file()}
 
         assert files(tmp_path / "export1") == files(tmp_path / "export2")
     finally:

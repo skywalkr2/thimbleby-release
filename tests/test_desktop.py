@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from engine import desktop
 from engine.workspace import resolve
+from tests.platforms import AppPlaces, set_home
 from tests.test_restore_in_app import (
     made as backed_up,  # noqa: F401  (a workspace with one backup copy and later changes)
 )
@@ -59,30 +60,32 @@ def desktop_words():
 
 
 def env_for(tmp_path: Path, **more: str) -> dict[str, str]:
-    return {"XDG_DATA_HOME": str(tmp_path / "share"), "XDG_STATE_HOME": str(tmp_path / "state"), **more}
+    return {**AppPlaces(tmp_path).env, **more}
 
 
 def test_the_workspace_is_in_the_app_data_place_unless_the_environment_names_one(tmp_path):
     home = tmp_path / "home"
-    root, logs = desktop.places(env_for(tmp_path), home, "Linux")
-    assert root == tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
-    assert logs == tmp_path / "state" / "thimbleby" / "logs"
+    here = AppPlaces(tmp_path)
+    root, logs = desktop.places(env_for(tmp_path), home, here.system)
+    assert root == here.data("thimbleby") / desktop.WORKSPACE_FOLDER
+    assert logs == here.logs("thimbleby")
     named = tmp_path / "named"
-    root, _ = desktop.places(env_for(tmp_path, THIMBLEBY_WORKSPACE=str(named)), home, "Linux")
+    root, _ = desktop.places(env_for(tmp_path, THIMBLEBY_WORKSPACE=str(named)), home, here.system)
     assert root == named
 
 
 def test_a_computer_with_the_data_folder_of_the_earlier_name_keeps_using_it(tmp_path):
-    (tmp_path / "share" / "cockpit").mkdir(parents=True)
-    root, _ = desktop.places(env_for(tmp_path), tmp_path / "home", "Linux")
-    assert root == tmp_path / "share" / "cockpit" / desktop.WORKSPACE_FOLDER
-    (tmp_path / "share" / "thimbleby").mkdir()
-    root, _ = desktop.places(env_for(tmp_path), tmp_path / "home", "Linux")
-    assert root == tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
+    here = AppPlaces(tmp_path)
+    here.data("cockpit").mkdir(parents=True)
+    root, _ = desktop.places(env_for(tmp_path), tmp_path / "home", here.system)
+    assert root == here.data("cockpit") / desktop.WORKSPACE_FOLDER
+    here.data("thimbleby").mkdir(parents=True)
+    root, _ = desktop.places(env_for(tmp_path), tmp_path / "home", here.system)
+    assert root == here.data("thimbleby") / desktop.WORKSPACE_FOLDER
 
 
 def test_the_first_start_makes_the_workspace_with_no_template_and_runs_the_window_on_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     given = {}
     shell = Shell()
@@ -117,7 +120,7 @@ def test_the_first_start_makes_the_workspace_with_no_template_and_runs_the_windo
 def test_the_app_asking_for_a_restart_turns_the_menus_restart_on_and_asks_for_it(tmp_path, monkeypatch):
     import engine.cli as cli
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     callbacks = {}
     real = cli.make_app
@@ -147,7 +150,7 @@ def test_the_app_asking_for_a_restart_turns_the_menus_restart_on_and_asks_for_it
 def test_once_the_app_has_stopped_for_an_update_the_copy_it_can_go_back_to_is_made_once_more(tmp_path, monkeypatch):
     from engine import update_flow
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     done, handed = [], threading.Event()
 
@@ -175,7 +178,7 @@ def test_once_the_app_has_stopped_for_an_update_the_copy_it_can_go_back_to_is_ma
 def test_a_folder_holding_other_files_is_not_made_over_and_the_reason_is_logged_and_shown_plainly(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     root.mkdir(parents=True)
     (root / "mine.txt").write_text("keep", encoding="utf-8")
@@ -196,7 +199,7 @@ def test_a_folder_holding_only_the_apps_own_leftovers_is_set_aside_and_a_fresh_w
 
     from engine.legacy_names import DB_NAME, PRIVATE_DIR
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     (root / PRIVATE_DIR).mkdir(parents=True)
     (root / PRIVATE_DIR / "launcher.lock").write_text("", encoding="utf-8")
@@ -215,7 +218,7 @@ def test_a_folder_holding_only_the_apps_own_leftovers_is_set_aside_and_a_fresh_w
 def test_try_again_starts_again_and_a_full_disk_is_named(tmp_path, monkeypatch):
     import errno
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     attempts = []
 
@@ -233,7 +236,7 @@ def test_try_again_starts_again_and_a_full_disk_is_named(tmp_path, monkeypatch):
 def test_a_second_open_shows_no_starting_window_and_asks_the_running_app_to_show_its_own(tmp_path, monkeypatch):
     import engine.launcher as launcher
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     desktop.start(root, Shell(), launch=lambda *a, **k: None, environ=env_for(tmp_path))  # makes the workspace
     asked = []
@@ -326,7 +329,7 @@ def test_the_menus_check_for_a_new_version_always_answers_in_the_window(tmp_path
         def run(self, work):
             return 0
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root, _ = desktop.places(env_for(tmp_path), tmp_path / "home")
     desktop.main(env_for(tmp_path), tmp_path / "home", argv=[], make_shell=Entry)
     menu["update"]()  # no workspace yet, so nothing to look with
@@ -354,7 +357,7 @@ def earlier_workspace_of(tmp_path, monkeypatch):
     from engine.folder_names import DEFAULT_FOLDER
     from engine.workspace import init_workspace
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     earlier = init_workspace(tmp_path / "home" / DEFAULT_FOLDER, git=False, you="Example Person")
     (earlier.root / "notes.txt").write_text("my own file", encoding="utf-8")
     return earlier.root
@@ -419,7 +422,7 @@ def test_quitting_the_question_makes_nothing(tmp_path, monkeypatch):
 
 
 def test_with_no_earlier_work_nothing_is_asked(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     shell = Shell()
     run_start(root, shell, tmp_path)
@@ -468,7 +471,7 @@ def _this_build(monkeypatch, version="0.1.0", number=52):
 
 
 def test_a_newer_build_asks_an_older_running_copy_to_finish_and_then_serves(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     older = {"version": "0.1.0", "build": 51, "commit": "def5678"}
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=older, finishes=True)
@@ -482,7 +485,7 @@ def test_a_newer_build_asks_an_older_running_copy_to_finish_and_then_serves(tmp_
 
 
 def test_a_copy_that_published_no_identity_is_older_than_any_stamped_build(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=None, finishes=True)
     try:
@@ -497,7 +500,7 @@ def test_a_copy_that_published_no_identity_is_older_than_any_stamped_build(tmp_p
 def test_the_same_or_an_older_build_shows_the_running_copy_and_asks_it_nothing_else(
     tmp_path, monkeypatch, running_number
 ):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     running = {"version": "0.1.0", "build": running_number, "commit": "def5678"}
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=running, finishes=True)
@@ -515,7 +518,7 @@ def test_an_older_copy_that_does_not_finish_in_its_time_is_stuck_and_the_window_
 ):
     import engine.launcher as launcher
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     # Where the app itself looks on this system (on a Mac, Application Support; elsewhere the data folder), so the
     # copy the test starts is the one the window's own second look finds.
     root, _ = desktop.places(env_for(tmp_path), tmp_path / "home")
@@ -564,7 +567,7 @@ def test_an_older_copy_that_does_not_finish_in_its_time_is_stuck_and_the_window_
 
 
 def test_a_running_copy_of_the_same_build_is_never_asked_to_quit_by_a_source_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     running = {"version": "0.1.0", "build": 51, "commit": "def5678"}
     lock, control, quit_asked, shown = _running_copy(root, tmp_path, monkeypatch, identity=running, finishes=True)
@@ -618,7 +621,7 @@ def test_the_installed_apps_start_and_each_restart_swap_a_staged_restore_in_befo
         with TestClient(factory()):
             seen["restart"] = counts(ws.db_path)[0]["person"]
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     desktop.start(ws.root, Shell(), launch=launch, environ=env_for(tmp_path))
     people = at_copy[0]["person"]  # what was added after the copy is gone, both times
     assert seen == {"first": people, "restart": people}
@@ -712,7 +715,7 @@ def test_the_menu_bar_items_help_opens_the_user_guide_in_the_window(tmp_path, mo
 def test_a_taken_port_moves_the_app_to_the_next_free_one_and_every_setting_follows_it(tmp_path, monkeypatch):
     import socket
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     holder = socket.socket()
     holder.bind(("127.0.0.1", 0))
@@ -738,7 +741,7 @@ def test_a_taken_port_moves_the_app_to_the_next_free_one_and_every_setting_follo
 def test_with_no_port_free_the_window_names_the_range_and_stays_until_the_person_chooses(tmp_path, monkeypatch):
     from engine import launcher
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     monkeypatch.setattr(launcher, "port_is_free", lambda port: False)
     monkeypatch.setattr(launcher.choose_port, "__defaults__", (lambda port: False,))
@@ -790,7 +793,7 @@ def test_a_leftover_database_with_records_is_the_persons_choice_and_is_never_del
     from engine.legacy_names import DB_NAME
     from engine.storage import Store
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     original = _leftover_with_records(tmp_path, root)
     shell = Shell()
@@ -816,7 +819,7 @@ def test_an_unreadable_leftover_database_is_set_aside_unchanged_and_a_fresh_work
     """A database that can't be read can't be shown to be empty: it is kept, byte for byte, beside the fresh one."""
     from engine.legacy_names import DB_NAME
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     root.mkdir(parents=True)
     (root / DB_NAME).write_bytes(b"not a database, but maybe someone's")
@@ -829,7 +832,7 @@ def test_an_unreadable_leftover_database_is_set_aside_unchanged_and_a_fresh_work
 def test_a_working_workspace_is_opened_as_it_is_and_nothing_is_set_aside(tmp_path, monkeypatch):
     from engine.workspace import init_workspace
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
     init_workspace(root, template=None, git=False)
     before = sorted(p.name for p in root.iterdir())

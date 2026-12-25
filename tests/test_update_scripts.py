@@ -15,6 +15,7 @@ import pytest
 
 from engine import app_update
 from engine.update_scripts import Hand, mac_script, windows_script
+from tests.platforms import WINDOWS
 
 ATTEMPT = "5f1d0c7a9b"
 #: A stand-in for the Mac's `ps -axo pid=,comm=`, which prints each process's id and its program's whole path.
@@ -96,6 +97,8 @@ class Mac:
         )
 
     def run(self, hand: Hand) -> int:
+        if WINDOWS:
+            pytest.skip("the Mac's own hand-over script, run by /bin/sh")
         script = self.root / "hand-over.sh"
         script.write_text(mac_script(hand), encoding="utf-8")
         env = {

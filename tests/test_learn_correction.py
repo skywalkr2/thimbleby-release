@@ -29,6 +29,7 @@ from engine.tasks import task_kind
 from engine.worker import Events, Worker
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records, without_first_go
+from tests.platforms import AGENT_STARTS
 
 NOW = datetime(2026, 10, 9, 14, 0, tzinfo=UTC)
 _TEST = WriteContext(actor="pm", trust="trusted", op="test.learn")
@@ -640,10 +641,7 @@ def test_what_a_correction_teaches_applies_on_a_command_line_agent_account(env, 
     answer = lesson_answer("go to the editor first")
     script = tmp_path / "agent.py"
     script.write_text(
-        "import re, sys\n"
-        "prompt = sys.stdin.read()\n"
-        "path = re.findall(r'(/\\S+?answer\\.json)', prompt)[-1]\n"
-        f"open(path, 'w').write({json.dumps(answer)!r})\n",
+        AGENT_STARTS + f"open(path, 'w', encoding='utf-8').write({json.dumps(answer)!r})\n",
         encoding="utf-8",
     )
     path = ws.config_dir / "ai.yaml"

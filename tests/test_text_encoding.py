@@ -25,13 +25,13 @@ def _missing_encoding(path: Path) -> list[str]:
         # A path's read_text takes no positional argument and its write_text one; the core's own functions of the
         # same names take more, and are not file reads.
         if isinstance(func, ast.Attribute) and func.attr in TEXT_CALLS and len(node.args) == TEXT_CALLS[func.attr]:
-            found.append(f"{path.relative_to(ROOT)}:{node.lineno} .{func.attr}()")
+            found.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} .{func.attr}()")
         elif isinstance(func, ast.Name) and func.id == "open":
             named = [k.value for k in node.keywords if k.arg == "mode"]
             mode = node.args[1] if len(node.args) > 1 else (named[0] if named else None)
             is_binary = isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value
             if not is_binary:
-                found.append(f"{path.relative_to(ROOT)}:{node.lineno} open()")
+                found.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} open()")
     return found
 
 

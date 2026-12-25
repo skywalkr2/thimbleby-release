@@ -180,7 +180,7 @@ def test_every_outbound_secure_connection_in_the_core_uses_the_one_trust_helper(
             if not isinstance(node, ast.Call):
                 continue
             called = ast.unparse(node.func)
-            where = f"{path.relative_to(ROOT)}:{node.lineno}"
+            where = f"{path.relative_to(ROOT).as_posix()}:{node.lineno}"
             if called in ("httpx.get", "httpx.post", "httpx.request", "httpx.stream", "httpx.HTTPTransport", "urlopen"):
                 found.append(f"{where} {called}( with no way to check it as every other connection is")
             if called in ("httpx.Client", "httpx.AsyncClient"):

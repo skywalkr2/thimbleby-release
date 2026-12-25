@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from engine import pack_install
+from engine import pack_install, state_file
 from engine.pack_install import InstallError
 
 WEB = "https" + "://"
@@ -592,18 +592,18 @@ def test_a_failure_while_the_new_files_are_moved_in_puts_the_earlier_version_bac
     place = tmp_path / "site"
     place.mkdir()
     pack_install.install(versioned("1.0"), place)
-    real, calls, stuck = os.replace, [], []
+    real, calls = os.replace, []
 
     def held(source, goal):
         if ".staging-" in str(goal) or (".staging-" not in str(source) and ".aside-" not in str(goal)):
             return real(source, goal)  # a small file written whole, in the staging folder or not part of the swap
-        calls.append(goal)
-        if len(calls) == fails_at:
-            stuck.append(source)
-        if source in stuck:  # held for as long as the install tries
+        if (source, goal) not in calls:  # the same move tried again meets the same program
+            calls.append((source, goal))
+        if calls.index((source, goal)) == fails_at - 1:
             raise PermissionError("the file is held by another program")
         return real(source, goal)
 
+    monkeypatch.setattr(state_file, "REPLACE_WAITS", (0, 0))
     monkeypatch.setattr(os, "replace", held)
     with pytest.raises(InstallError, match="nothing was changed"):
         pack_install.install(versioned("1.1"), place)
@@ -688,17 +688,17 @@ def test_a_remove_that_fails_part_way_puts_back_what_it_took(tmp_path, monkeypat
     place = tmp_path / "site"
     place.mkdir()
     pack_install.install(versioned("1.0"), place)
-    real, calls, stuck = os.replace, [], []
+    real, calls = os.replace, []
 
     def held(source, goal):
         if ".aside-" in str(goal):
-            calls.append(goal)
-            if len(calls) == 2:
-                stuck.append(source)
-            if source in stuck:  # held for as long as the remove tries
+            if goal not in calls:  # the same move tried again meets the same program
+                calls.append(goal)
+            if calls.index(goal) == 1:
                 raise PermissionError("the file is held by another program")
         return real(source, goal)
 
+    monkeypatch.setattr(state_file, "REPLACE_WAITS", (0, 0))
     monkeypatch.setattr(os, "replace", held)
     with pytest.raises(InstallError, match="nothing was changed"):
         pack_install.remove("pack-demo", place)

@@ -190,7 +190,9 @@ def _write_and_read(write, read, text_size: int = 200_000) -> None:
     problems: list[BaseException] = []
 
     def reader() -> None:
-        while not stop.is_set():
+        # A short breath between two reads, as any real reader takes: some systems never replace a file that somebody
+        # has open at every moment.
+        while not stop.wait(0.002):
             try:
                 read()
             except BaseException as err:  # reported by the test thread

@@ -16,6 +16,7 @@ from engine.backup import restore_backup, run_backup
 from engine.storage import Store
 from engine.workspace import init_workspace, resolve
 from tests.conftest import DEMO_A
+from tests.platforms import AppPlaces, set_home
 from tests.test_update_restore import NOW, counts
 
 OLD = ("cockpit",)
@@ -211,7 +212,7 @@ def test_both_command_names_run_the_same_command():
             assert cli._parser().prog == "thimbleby"
     finally:
         sys.argv = old_argv
-    assert {"thimbleby", "cockpit"} <= {p.name for p in Path(sys.executable).parent.iterdir()}
+    assert {"thimbleby", "cockpit"} <= {p.name.removesuffix(".exe") for p in Path(sys.executable).parent.iterdir()}
 
 
 def test_the_private_folder_and_database_choose_the_existing_one(tmp_path):
@@ -229,14 +230,14 @@ def test_the_private_folder_and_database_choose_the_existing_one(tmp_path):
 
 def test_the_app_data_folder_and_the_per_person_files_are_read_under_the_old_names_when_the_new_are_absent(tmp_path):
     home = tmp_path / "home"
-    share = {"XDG_DATA_HOME": str(tmp_path / "share")}
+    here = AppPlaces(tmp_path)
     # Nothing from before: the current name.
-    assert legacy_names.app_name("Linux", share, home) == "thimbleby"
+    assert legacy_names.app_name(here.system, here.env, home) == "thimbleby"
     # Only the old app-data folder: kept in use, never a second one beside it.
-    (tmp_path / "share" / "cockpit").mkdir(parents=True)
-    assert legacy_names.app_name("Linux", share, home) == "cockpit"
-    (tmp_path / "share" / "thimbleby").mkdir()
-    assert legacy_names.app_name("Linux", share, home) == "thimbleby"
+    here.data("cockpit").mkdir(parents=True)
+    assert legacy_names.app_name(here.system, here.env, home) == "cockpit"
+    here.data("thimbleby").mkdir(parents=True)
+    assert legacy_names.app_name(here.system, here.env, home) == "thimbleby"
     # The remembered workspace.
     old_file = home / ".pm-cockpit" / "last-workspace"
     old_file.parent.mkdir(parents=True)
@@ -257,7 +258,7 @@ def test_the_app_data_folder_and_the_per_person_files_are_read_under_the_old_nam
 
 
 def test_the_workspace_remembered_under_the_old_folder_is_still_reopened(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     monkeypatch.setattr(cli, "system_temp_roots", lambda: (tmp_path / "elsewhere",))
     (tmp_path / "home").mkdir()
     ws = init_workspace(tmp_path / "home" / "kept", git=False)

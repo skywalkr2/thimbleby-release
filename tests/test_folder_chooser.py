@@ -2,15 +2,29 @@
 accepted, the way down is a trail the screen shows as a breadcrumb, a new folder is made through the app, choosing a
 backup place replaces the old one, and a place can be taken out."""
 
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+
+import pytest
 
 from engine import cloud_folders, folder_rules
 from engine.backup import overview, run_backup
 from engine.config import load_config
 from engine.storage import Store
 from engine.workspace import init_workspace
+from tests.platforms import WINDOWS
 from tests.test_cloud_folders import with_home
 from tests.test_setup import client
+
+#: Folders this computer keeps for itself: the top of its own drive, then ones that are there and ones inside them.
+if WINDOWS:
+    TOP, KEPT = f"{os.environ['SYSTEMDRIVE']}\\", [os.environ["SYSTEMROOT"], os.environ["PROGRAMFILES"]]
+    KEPT_INSIDE = [rf"{KEPT[0]}\System32"]
+else:
+    TOP, KEPT, KEPT_INSIDE = "/", ["/etc", "/usr"], ["/usr/share", "/proc/1"]
+
+drives_are_folders = pytest.mark.skipif(WINDOWS, reason="a drive on Windows is a letter, never a folder under a place")
 
 
 def make(tmp_path):
@@ -21,7 +35,7 @@ def make(tmp_path):
 
 def test_the_computer_s_own_folders_are_named_by_one_rule_and_a_home_folder_is_never_one(tmp_path, monkeypatch):
     with_home(monkeypatch, tmp_path / "home")
-    for system in ("/", "/etc", "/usr/share", "/proc/1"):
+    for system in (TOP, *KEPT, *KEPT_INSIDE):
         assert folder_rules.is_system_folder(Path(system)), system
         assert folder_rules.system_folder_problem(Path(system))
     assert not folder_rules.is_system_folder((tmp_path / "home").resolve())
@@ -47,7 +61,7 @@ def test_the_chooser_starts_at_home_refuses_system_folders_and_gives_a_trail(tmp
     # Up from home is never the computer's own folders: no parent folder, only the top level (the home folder and the
     # other drives, S-1800).
     assert start["parent"] is None and start["top"] is False
-    for system in ("/", "/etc", "/usr"):
+    for system in (TOP, *KEPT):
         refused = c.get(f"{api}/setup/folders", params={"path": system})
         assert refused.status_code == 400 and "belongs to the computer" in refused.json()["detail"], system
 
@@ -56,7 +70,7 @@ def test_a_backup_folder_in_a_system_folder_is_refused_with_a_plain_reason(tmp_p
     with_home(monkeypatch, tmp_path / "home")
     ws, cfg, store = make(tmp_path)
     c, api = client(ws, cfg, store)
-    for system in ("/etc", "/usr/lib"):
+    for system in (*KEPT, KEPT_INSIDE[0]):
         check = c.get(f"{api}/setup/folder-check", params={"path": system}).json()
         assert check["ok"] is False and "belongs to the computer" in check["problem"], system
         fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
@@ -143,6 +157,7 @@ def test_a_typed_backup_key_has_a_most_as_well_as_a_least(tmp_path):
     assert c.post(f"{api}/backup-key", json={"value": "k" * most, "fingerprint": fingerprint}).status_code == 200
 
 
+@drives_are_folders
 def test_above_home_is_the_top_level_with_the_other_drives_and_they_can_be_opened_and_chosen_s1800(
     tmp_path, monkeypatch
 ):
@@ -171,6 +186,22 @@ def test_above_home_is_the_top_level_with_the_other_drives_and_they_can_be_opene
     assert check["ok"] is True
 
 
+def test_on_windows_the_other_drives_are_letters_and_the_computer_s_own_is_not_offered(monkeypatch):
+    kept = {"SYSTEMDRIVE": "C:", "SystemRoot": r"C:\Windows", "ProgramFiles": r"C:\Program Files"}
+    monkeypatch.setattr(folder_rules, "os", SimpleNamespace(name="nt", environ=kept))
+    monkeypatch.setattr(folder_rules, "Path", PureWindowsPath)
+    monkeypatch.setattr(folder_rules, "_home", lambda: PureWindowsPath(r"C:\Users\someone"))
+    monkeypatch.setattr(folder_rules, "_there", lambda top: str(top) in ("C:\\", "E:\\"))
+    assert folder_rules.other_drives() == [("E:", "E:\\")]
+    for system in ("C:\\", r"C:\Windows", r"c:\windows\System32", r"C:\Program Files\Program"):
+        assert folder_rules.is_system_folder(PureWindowsPath(system)), system
+    for own in ("E:\\", r"E:\Backups", r"C:\Users\someone\Documents"):
+        assert not folder_rules.is_system_folder(PureWindowsPath(own)), own
+    # The way down starts at the drive, named as the top level names it.
+    assert [name for name, _, _ in folder_rules.trail(PureWindowsPath(r"E:\Backups\Work"))] == ["E:", "Backups", "Work"]
+
+
+@drives_are_folders
 def test_a_drive_under_a_part_the_computer_keeps_is_the_person_s_but_the_part_itself_is_not(tmp_path, monkeypatch):
     with_home(monkeypatch, tmp_path / "home")
     monkeypatch.setattr(folder_rules, "MOUNT_ROOTS", ("/run/media",))

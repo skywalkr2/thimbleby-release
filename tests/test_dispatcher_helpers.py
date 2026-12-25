@@ -6,12 +6,11 @@ refused at apply as it is with no helper. Names and ids come from the fixtures."
 from __future__ import annotations
 
 import json
-import os
-import signal
 
 import pytest
 
 import engine.dispatcher as dispatcher
+import engine.replays as replays
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import apply_as_person
@@ -20,6 +19,7 @@ from engine.intake import hand_in
 from engine.packet_helpers import PacketPool, build_packet
 from engine.replays import evaluate_replays
 from tests.conftest import DEMO_A, DEMO_B
+from tests.platforms import end_at_once
 from tests.test_packet_movable import TODAY
 from tests.test_run_keeps_own_edits import NOW, an_open_action, quote
 from tests.test_silent_stops import (
@@ -71,11 +71,22 @@ def test_every_replay_passes_with_its_packet_built_in_a_helper(template, monkeyp
             pool.build, pool._counted = counted, True
         return original(ws, store, cfg, router, request_id, pool=pool, **how)
 
+    helped: dict = {}  # each workspace's helpers when its replay ended
+    ended = replays._Play.close
+
+    def ends(play):
+        """A replay's own helpers end with it: they read its workspace, which is removed next."""
+        if pool := by_root.get(play.ws.root):
+            helped[play.ws.root] = pool.pids()
+            pool.close()
+        ended(play)
+
     monkeypatch.setattr(dispatcher, "process", through_a_helper)
+    monkeypatch.setattr(replays._Play, "close", ends)
     report = evaluate_replays(template, stub=True, runs=1, env={})
     failed = [(r.case, r.missing + r.forbidden + [r.error or ""]) for r in report.results if not r.passed]
     assert not failed
-    assert built and all(by_root[root].pids() for root in built), "a helper built them"
+    assert built and all(helped[root] for root in built), "a helper built them"
     assert [(p.fallbacks, p.rebuilds) for p in by_root.values()] == [(0, 0)] * len(by_root)
 
 
@@ -132,7 +143,7 @@ def test_a_helper_killed_before_it_answers_falls_back_and_the_item_completes(env
     pool = pools(ws.root)
     pool.start()
     for pid in pool.pids():
-        os.kill(pid, signal.SIGKILL)
+        end_at_once(pid)
     request = hand(env)
     process(ws, store, cfg, Router(cfg, store, env={}, now=clock), request, now=clock(), pool=pool)
     assert pool.fallbacks == 1

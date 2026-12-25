@@ -28,7 +28,8 @@ CONSOLE_ENDS = (2, 5, 6)
 #: What Windows tells every window as a session ends: first the question whether it may, then that it does.
 MAY_END, ENDS = 0x0011, 0x0016
 _CLOSE, _DESTROY = 0x0010, 0x0002
-_watchers = itertools.count(1)
+#: Numbers the kinds of window made to hear a session end, so no watcher is ever given an earlier one's.
+_KINDS = itertools.count(1)
 
 
 class SystemEnd:
@@ -135,7 +136,11 @@ def _watch_console(answer: Callable[[int], bool]) -> Callable[[], None]:
 
 def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], None]:
     """Hear the session end. Windows tells only windows, so one that is never shown is kept on a thread of its own.
-    Returns what stops it."""
+    Returns what stops it.
+
+    Windows calls the function a window's kind was registered with, for as long as that kind is registered. So each
+    watcher has a kind of its own, taken back before its function goes: a second watcher in the same run would otherwise
+    call the first one's, which is no longer there, and that ends the program."""
     import ctypes
     from ctypes import wintypes
 
@@ -161,7 +166,6 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
     user32.DefWindowProcW.argtypes, user32.DefWindowProcW.restype = message_of, ctypes.c_ssize_t
     user32.PostMessageW.argtypes = message_of
     user32.DestroyWindow.argtypes = [wintypes.HWND]
-    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
     user32.CreateWindowExW.restype = wintypes.HWND
     user32.CreateWindowExW.argtypes = [
         *(wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD),
@@ -169,7 +173,9 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
         *(wintypes.HWND, wintypes.HANDLE, wintypes.HINSTANCE, wintypes.LPVOID),
     ]
     kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = [wintypes.LPCWSTR], wintypes.HINSTANCE
+    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
     window: list[Any] = []
+    stopped = threading.Event()
 
     def told(handle: Any, message: int, value: int, more: int) -> int:
         if (found := answer(message, value)) is not None:
@@ -185,18 +191,23 @@ def _watch_session(answer: Callable[[int, int], int | None]) -> Callable[[], Non
     def listen() -> None:
         called = procedure(told)
         instance = kernel32.GetModuleHandleW(None)
-        # A name of its own: under a name already in use the window would answer with the earlier window's procedure,
-        # which is gone once that one stopped listening.
-        kind = WindowClass(procedure=called, instance=instance, name=f"ThimblebySystemEnd{next(_watchers)}")
+        kind = WindowClass(procedure=called, instance=instance, name=f"ThimblebySystemEnd{next(_KINDS)}")
         user32.RegisterClassW(ctypes.byref(kind))
         handle = user32.CreateWindowExW(0, kind.name, "", 0, 0, 0, 0, 0, None, None, instance, None)
-        if not handle:
-            return
-        window.append(handle)
-        message = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-            user32.DispatchMessageW(ctypes.byref(message))
+        if handle:
+            window.append(handle)
+            if stopped.is_set():  # stopped before the window was there to be told
+                user32.PostMessageW(handle, _CLOSE, 0, 0)
+            message = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                user32.DispatchMessageW(ctypes.byref(message))
         user32.UnregisterClassW(kind.name, instance)
 
     threading.Thread(target=listen, name="session-end", daemon=True).start()
-    return lambda: window and user32.PostMessageW(window[0], _CLOSE, 0, 0)
+
+    def stop() -> None:
+        stopped.set()
+        if window:
+            user32.PostMessageW(window[0], _CLOSE, 0, 0)
+
+    return stop

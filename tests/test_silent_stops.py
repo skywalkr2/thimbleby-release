@@ -938,7 +938,7 @@ mode = sys.argv[1]
 sys.stdin.read()
 if mode == "empty-file":
     import re
-    open(re.findall(r"(/\S+?\.json)", sys.argv[2])[-1], "w").write("   ")
+    open(re.findall(r"((?:/|\b[A-Za-z]:[\\/])\S+?\.json)", sys.argv[2])[-1], "w").write("   ")
 elif mode == "limit":
     print("Usage limit reached. Resets in 5400 seconds.", file=sys.stderr)
     sys.exit(7)

@@ -17,6 +17,7 @@ from engine.ai.adapters.cli_agent import CliAgentAdapter, ProgramProblem, invoca
 from engine.ai.task import AiError, IdentityUnknown
 from engine.config.schema import AgentSettings, ProviderSettings
 from engine.setup import known_endpoints
+from tests.platforms import set_home
 
 RESTRICTED = "/usr/bin:/bin:/usr/sbin:/sbin"
 #: A program the catalog's agents run, read from the catalog rather than written here.
@@ -67,7 +68,7 @@ def installed(tmp_path, monkeypatch):
     interpreter = bin_folder / "fakenode"
     interpreter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     interpreter.chmod(0o755)
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
     return link, script, interpreter
 
@@ -144,7 +145,7 @@ def test_a_native_agent_and_one_naming_its_interpreter_by_path_start_as_they_are
     program = folder / "native-agent"
     program.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     program.chmod(0o755)
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
     started = invocation("native-agent")
     assert started.argv == (str(program),) and started.path_folders == ()
@@ -181,7 +182,7 @@ def test_an_agent_installed_under_nvm_is_found_from_the_newest_node_with_its_own
     _npm_install(versions / "v9.11.2" / "bin")
     newest, interpreter = _npm_install(versions / "v20.1.0" / "bin")
     _npm_install(versions / "v18.19.0" / "bin")
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
     monkeypatch.delenv("NVM_DIR", raising=False)
     started = invocation(PROGRAM)
@@ -202,7 +203,7 @@ def test_an_agent_installed_under_nvm_is_found_from_the_newest_node_with_its_own
 def test_an_agent_is_found_in_each_version_managers_folder(tmp_path, monkeypatch, folder):
     home = tmp_path / "home"
     link, _ = _npm_install(home / folder)
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("PATH", RESTRICTED)
     monkeypatch.setenv("APPDATA", str(home / "appdata"))
     for name in ("NVM_DIR", "VOLTA_HOME", "FNM_DIR", "ASDF_DATA_DIR"):
@@ -216,7 +217,7 @@ def test_an_agent_found_nowhere_says_where_the_app_looked(tmp_path, monkeypatch)
     from engine.ai.key_check import _failure
     from engine.ai.smoke import SmokeResult, _problem
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     monkeypatch.setenv("PATH", RESTRICTED)
     monkeypatch.delenv("NVM_DIR", raising=False)
     with pytest.raises(ProgramProblem) as missing:

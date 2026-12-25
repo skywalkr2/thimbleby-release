@@ -12,6 +12,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 import engine.net
+from tests.platforms import private_mode
 from tests.test_plugin_api_0329 import reopen
 from tests.test_sign_in import landing
 from tests.test_today_panels_jobs import FIXTURE, workspace
@@ -91,10 +92,7 @@ def test_a_pasted_registration_replaces_the_add_ons_and_can_be_set_aside(tmp_pat
     assert c.post(f"{api}/sign-ins/p18/service/app", json={"client_id": "mine"}).status_code == 400  # secret too
     row = c.post(f"{api}/sign-ins/p18/service/app", json={"client_id": " mine ", "client_secret": "shh"}).json()
     assert row["app"] == "pasted" and row["status"] == "signed_out" and row["app_note"] is None
-    assert (
-        oct((keys / "client-id").stat().st_mode)[-3:] == "600"
-        and (keys / "client-secret").read_text(encoding="utf-8") == "shh\n"
-    )
+    assert private_mode(keys / "client-id") and (keys / "client-secret").read_text(encoding="utf-8") == "shh\n"
     query = _sign_in(c, api)
     assert query["client_id"] == ["mine"] and asked[-1]["client_secret"] == ["shh"]
 

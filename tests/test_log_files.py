@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from api.desktop_routes import build_desktop_router
 from engine.desktop import places
 from engine.workspace import init_workspace
+from tests.platforms import AppPlaces
 
 
 @pytest.fixture
@@ -64,5 +65,5 @@ def test_the_button_opens_the_folder_the_running_app_writes_its_log_to(tmp_path)
 
 
 def test_the_folder_is_the_one_the_desktop_app_writes_to(tmp_path):
-    env = {"XDG_STATE_HOME": str(tmp_path / "state")}
-    assert places(env, tmp_path, "Linux")[1].parent.parent == tmp_path / "state"
+    here = AppPlaces(tmp_path)
+    assert places(here.env, tmp_path, here.system)[1] == here.logs("thimbleby")

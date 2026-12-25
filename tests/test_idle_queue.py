@@ -21,6 +21,7 @@ from engine import gc_policy, watch
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
+from tests.platforms import set_home
 
 _PM = WriteContext(actor="pm", trust="trusted", op="test")
 
@@ -168,7 +169,7 @@ def test_the_real_starts_settle_and_a_test_app_does_not(tmp_path, monkeypatch):
 
     seen: list[str] = []
     monkeypatch.setattr(gc_policy, "settle", lambda: seen.append("settled"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     root = tmp_path / "share" / "thimbleby" / desktop.WORKSPACE_FOLDER
 
     def launch(factory, port, folder, **options):

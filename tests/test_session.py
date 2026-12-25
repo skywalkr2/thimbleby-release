@@ -11,6 +11,7 @@ from engine.config import load_config
 from engine.sessions import MAX_SESSIONS, Sessions
 from engine.workspace import init_workspace
 from tests.conftest import _real_create_app
+from tests.platforms import private_mode
 
 TOKEN = "install-token-value"
 
@@ -93,7 +94,7 @@ def test_a_session_survives_a_restart_and_the_old_link_does_not(app):
     before = ws.install_token()
     fresh = ws.new_install_token()
     assert fresh != before and ws.install_token() == fresh
-    assert (ws.private_dir / "token").stat().st_mode & 0o077 == 0
+    assert private_mode(ws.private_dir / "token")
     again, _ = make()
     assert again.get(f"{prefix}/api/runtime-config", headers=bearer(session)).status_code == 200
     assert again.post(f"{prefix}/api/session", headers=bearer(TOKEN)).status_code == 200  # TOKEN is this build's own

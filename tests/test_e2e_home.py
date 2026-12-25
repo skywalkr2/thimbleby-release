@@ -16,6 +16,7 @@ import pytest
 from engine import cloud_folders
 from engine.app_dirs import app_dirs
 from tests.e2e_home import use_home
+from tests.platforms import WINDOWS
 from tests.test_fake_services import free_port
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ def _computers_home(folder: Path) -> Path:
 
 
 def _everything(folder: Path) -> list[str]:
-    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
 
 
 def _ask(port: int, path: str) -> dict:
@@ -94,7 +95,13 @@ def test_a_browser_test_server_sees_none_of_the_computers_own_home(module, flags
     assert _everything(real) == before, "the server wrote in the computer's own home folder"
 
 
-@pytest.mark.parametrize("system", ["Darwin", "Linux", "Windows"])
+_its_own_paths = pytest.mark.skipif(WINDOWS, reason="a Windows folder is no place on the Mac or Linux")
+
+
+@pytest.mark.parametrize(
+    "system",
+    [pytest.param("Darwin", marks=_its_own_paths), pytest.param("Linux", marks=_its_own_paths), "Windows"],
+)
 def test_no_place_a_system_names_still_leads_to_the_real_home(system, tmp_path):
     real = tmp_path / "real"
     env = {

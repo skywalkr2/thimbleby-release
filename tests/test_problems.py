@@ -3,7 +3,9 @@ in it, and how far back and how many. Names, addresses and keys come from the fi
 written out."""
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.routing import APIRoute
@@ -15,6 +17,7 @@ from engine.ai.smoke import SmokeResult, record
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, add_example_account, fixture_records
+from tests.platforms import WINDOWS
 
 TOKEN = "test-token-value"
 WRITE = WriteContext(actor="engine", trust="trusted", op="test")
@@ -375,16 +378,19 @@ def test_a_home_folder_whose_name_holds_a_space_is_swapped_before_the_path_rule_
 
 def test_the_known_folders_are_named_and_what_is_under_them_masked(home):
     ws, _cfg, _name = home
-    source = "/srv/shared/Team folder"
-    backup = "/Volumes/Backup Disk/Copies"
-    synced = "/srv/sync/Synced Work"
+    # Whole paths of this computer: with its drive on Windows, and its own separator.
+    top = "C:" if WINDOWS else ""
+    source, backup, synced = (
+        str(Path(top + place))
+        for place in ("/srv/shared/Team folder", "/Volumes/Backup Disk/Copies", "/srv/sync/Synced Work")
+    )
     found = dict(problems.known_folders(ws, _with_folders(ws, source, backup, synced)))
     assert found[source] == problems.SOURCE and found[backup] == problems.BACKUP and found[synced] == problems.SYNC
     assert found[str(ws.root)] == problems.WORKSPACE
     hide = problems.Masker(folders=tuple(found.items()))
     for folder, label in ((source, "<source>"), (backup, "<backup>"), (synced, "<sync>")):
-        masked = hide(f"Couldn't read {folder}/Private plan for it.docx today")
-        assert masked == f"Couldn't read {label}/{problems.PATH} today", masked
+        masked = hide(f"Couldn't read {folder}{os.sep}Private plan for it.docx today")
+        assert masked == f"Couldn't read {label}{os.sep}{problems.PATH} today", masked
     assert hide(f"wrote {ws.root}") == "wrote <workspace>"
 
 

@@ -11,12 +11,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.request import urlopen
 
 import pytest
 
 from engine import desktop, run_record, system_end
+from tests.platforms import set_home
 from tests.test_fake_services import free_port
 
 on_posix = pytest.mark.skipif(sys.platform == "win32", reason="signals; Windows tells the end by an event")
@@ -123,7 +125,7 @@ def test_a_crash_of_python_itself_under_serve_leaves_its_trace_in_the_logs_folde
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
 def test_the_installed_app_quits_as_its_menu_does_when_the_system_asks(tmp_path, monkeypatch, name):
     """The window library's loop holds the main thread, so Python never runs a signal handler of its own there."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     environment = {"XDG_DATA_HOME": str(tmp_path / "share"), "XDG_STATE_HOME": str(tmp_path / "state")}
     root, _ = desktop.places(environment, tmp_path / "home")
     before = signal.getsignal(getattr(signal, name))
@@ -214,7 +216,7 @@ def test_a_later_watching_window_answers_for_itself_once_the_first_one_is_gone(m
     user32.FindWindowW.argtypes, user32.FindWindowW.restype = [wintypes.LPCWSTR, wintypes.LPCWSTR], wintypes.HWND
     user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     for number in (9001, 9002, 9003):
-        monkeypatch.setattr(system_end, "_watchers", iter([number]))
+        monkeypatch.setattr(system_end, "_KINDS", iter([number]))
         stopped = threading.Event()
         before = set(threading.enumerate())
         watched = system_end.SystemEnd(stopped.set, answer_within=0.05)
@@ -228,3 +230,51 @@ def test_a_later_watching_window_answers_for_itself_once_the_first_one_is_gone(m
             watched.close()
         thread.join(10)
         assert not thread.is_alive()
+
+
+def test_each_watcher_has_a_window_kind_of_its_own_and_takes_it_back_when_it_stops(monkeypatch):
+    """Windows calls the function a kind was registered with for as long as it is registered, and one that is gone ends
+    the program: so a kind is never registered twice, and never outlives the watcher that made it."""
+    import ctypes
+
+    registered: list[str] = []
+    made: list[str] = []
+    asked_to_close = threading.Event()
+
+    def register(kind) -> int:
+        assert kind._obj.name not in registered + made, "an earlier watcher's function would be called"
+        registered.append(kind._obj.name)
+        return 1
+
+    def create(_extra, kind, *_rest) -> int:
+        assert kind in registered
+        made.append(kind)
+        return len(made)
+
+    def next_message(*_named) -> int:
+        asked_to_close.wait(10)  # the window waits for its messages until it is closed
+        return 0
+
+    def calls(name: str, **_named) -> SimpleNamespace:
+        if name == "kernel32":
+            return SimpleNamespace(GetModuleHandleW=lambda _name: 1)
+        return SimpleNamespace(
+            DefWindowProcW=lambda *_: 0,
+            PostMessageW=lambda *_: asked_to_close.set(),
+            DestroyWindow=lambda *_: 1,
+            CreateWindowExW=create,
+            RegisterClassW=register,
+            UnregisterClassW=lambda kind, _instance: registered.remove(kind),
+            GetMessageW=next_message,
+            DispatchMessageW=lambda *_: 0,
+        )
+
+    # Plain functions take attributes, as the system's own do (`argtypes`, `restype`).
+    monkeypatch.setattr(ctypes, "WinDLL", calls, raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    for watcher in range(1, 4):
+        asked_to_close.clear()
+        stop = system_end._watch_session(lambda _message, _value: None)
+        assert _until(lambda count=watcher: len(made) == count, 10) and len(registered) == 1
+        stop()
+        assert _until(lambda: not registered, 10), "the kind outlived its watcher"

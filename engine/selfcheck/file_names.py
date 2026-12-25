@@ -29,7 +29,7 @@ def check_name_case(root: Path = REPO) -> list[Finding]:
     while stack:
         folder = stack.pop()
         try:
-            entries = sorted(folder.iterdir())
+            entries = sorted(folder.iterdir(), key=lambda entry: entry.name)
         except OSError:
             continue
         seen: dict[str, str] = {}
@@ -38,7 +38,7 @@ def check_name_case(root: Path = REPO) -> list[Finding]:
             name = entry.name
             if entry.is_dir() and not entry.is_symlink() and name not in SKIP and not name.startswith("."):
                 stack.append(entry)
-            rel = str((folder / name).relative_to(root))
+            rel = (folder / name).relative_to(root).as_posix()
             other = seen.setdefault(name.lower(), name)
             if other != name:
                 findings.append(Finding("names", rel, 0, f"differs from {other!r} only in capital letters"))
@@ -65,7 +65,7 @@ def check_conflict_markers(root: Path = REPO) -> list[Finding]:
     while stack:
         folder = stack.pop()
         try:
-            entries = sorted(folder.iterdir())
+            entries = sorted(folder.iterdir(), key=lambda entry: entry.name)
         except OSError:
             continue
         for entry in entries:
@@ -81,6 +81,6 @@ def check_conflict_markers(root: Path = REPO) -> list[Finding]:
                 continue
             for number, line in enumerate(lines, 1):
                 if line.startswith(CONFLICT):
-                    rel = str(entry.relative_to(root))
+                    rel = entry.relative_to(root).as_posix()
                     findings.append(Finding("conflicts", rel, number, "an unresolved merge conflict"))
     return findings

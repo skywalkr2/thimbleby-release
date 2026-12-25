@@ -12,6 +12,7 @@ from engine.config import load_config
 from engine.connectors import ConnectorContext, ConnectorError
 from engine.connectors.feed import FeedSettings, parse, read_feed
 from engine.net import WebClient
+from tests.platforms import private_mode
 from tests.test_watch import make
 
 NOW = datetime(2030, 3, 4, 9, 0, tzinfo=UTC)
@@ -295,7 +296,7 @@ def test_a_plugin_connector_reaches_its_host_with_its_secret(tmp_path, monkeypat
         result = refresh(ws, store, cfg, "b", NOW)
         assert len(result.new) == 1 and seen["auth"] == "Bearer abc"
         kept = ws.private_dir / "keys" / "p20" / "token"
-        assert kept.read_text(encoding="utf-8").strip() == "abc-refreshed" and oct(kept.stat().st_mode)[-3:] == "600"
+        assert kept.read_text(encoding="utf-8").strip() == "abc-refreshed" and private_mode(kept)
     finally:
         store.close()
 

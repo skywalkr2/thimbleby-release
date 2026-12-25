@@ -32,6 +32,7 @@ from engine.storage import Store, WriteContext
 from engine.today import zone
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, connection_answer, fixture_records, without_first_go
+from tests.platforms import AGENT_STARTS
 
 PM = fixture_records(DEMO_B, "person")[0]["id"]
 NOW = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)  # a Wednesday
@@ -554,10 +555,7 @@ def test_a_command_line_agent_account_takes_the_learning_round_trip_too(env, tmp
     answer = {"summary": "A lesson.", "ops": [{"op": "lesson.add", "text": "Ask whoever owns it."}]}
     script = tmp_path / "agent.py"
     script.write_text(
-        "import re, sys\n"
-        "prompt = sys.stdin.read()\n"
-        "path = re.findall(r'(/\\S+?answer\\.json)', prompt)[-1]\n"
-        f"open(path, 'w').write({json.dumps(json.dumps(answer))})\n",
+        AGENT_STARTS + f"open(path, 'w', encoding='utf-8').write({json.dumps(json.dumps(answer))})\n",
         encoding="utf-8",
     )
     path = ws.config_dir / "ai.yaml"

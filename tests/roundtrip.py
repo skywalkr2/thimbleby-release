@@ -15,7 +15,7 @@ from engine.storage.export import export_data, import_data
 
 
 def _contents(folder: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
 def _records(store: Store) -> dict[tuple[str, str], tuple[int, bool, Any]]:

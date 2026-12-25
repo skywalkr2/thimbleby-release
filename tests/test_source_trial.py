@@ -3,6 +3,7 @@ is refused in plain words beside the setting it is about, decided from the kind 
 kept. The words are the screen's own wording sheet."""
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import yaml
 from engine import source_trial
 from engine.config import load_config
 from engine.connectors import ConnectorError
+from tests.platforms import WINDOWS
 from tests.test_calendar_mail import N
 from tests.test_setup import client, make
 
@@ -212,8 +214,9 @@ def test_a_source_with_no_name_is_named_after_what_it_reads_never_after_its_kind
 def test_a_folder_the_computer_keeps_for_itself_is_refused_as_a_backup_folder_is(app):
     """S-0374: a folder connection refuses the computer's own folders, in the same words, and names no path."""
     ws, c, api, before = app
-    got = add(c, api, "folder", {"path": "/etc"})
-    refused(got, "sources.refuse.folder_system", where="etc")
+    kept = Path(os.environ["SYSTEMROOT"] if WINDOWS else "/etc")
+    got = add(c, api, "folder", {"path": str(kept)})
+    refused(got, "sources.refuse.folder_system", where=kept.name)
     assert got.headers["X-Cockpit-Field"] == "path" and saved(ws) == before
 
 

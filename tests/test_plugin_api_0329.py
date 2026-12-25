@@ -9,6 +9,7 @@ import sys
 import yaml
 
 from engine.ai.adapters.stub import set_responder
+from tests.platforms import set_home
 from tests.test_today_panels_jobs import FIXTURE, MANIFEST, goals, workspace
 
 
@@ -292,7 +293,7 @@ def test_an_agent_can_run_with_a_fresh_home_and_only_its_sign_in(tmp_path, monke
     (home / ".agent").mkdir(parents=True)
     (home / ".agent" / "sign-in").write_text("token", encoding="utf-8")
     (home / "notes-from-last-run").write_text("memory", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     script = tmp_path / "agent.py"
     script.write_text(AGENT, encoding="utf-8")
 

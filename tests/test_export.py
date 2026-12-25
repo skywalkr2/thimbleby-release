@@ -21,7 +21,7 @@ PM = WriteContext(actor="pm", trust="trusted", op="test")
 
 def same_dirs(a, b) -> bool:
     def contents(root):
-        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     return contents(a) == contents(b)
 

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 import engine.net
 from engine.connectors import ConnectorError
+from tests.platforms import private_mode
 from tests.test_plugin_api_0329 import reopen
 from tests.test_today_panels_jobs import FIXTURE, workspace
 
@@ -90,9 +91,7 @@ def test_the_person_signs_in_and_the_connector_gets_a_token(signing):
     assert "sign_in=done" in landing(back)
     assert asked[-1]["code_verifier"] and asked[-1]["redirect_uri"] == query["redirect_uri"]
     kept = ws.root / ".thimbleby" / "keys" / "p18" / "sign-in-service.json"
-    assert (
-        json.loads(kept.read_text(encoding="utf-8"))["refresh_token"] == "r1" and oct(kept.stat().st_mode)[-3:] == "600"
-    )
+    assert json.loads(kept.read_text(encoding="utf-8"))["refresh_token"] == "r1" and private_mode(kept)
     assert c.get(f"{api}/sign-ins").json()[0]["status"] == "signed_in"
     again = c.get(f"{api}/sign-ins/callback", params={"state": query["state"][0], "code": "good"})
     assert "sign_in=expired" in landing(again)  # a state is used once

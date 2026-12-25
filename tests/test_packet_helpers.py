@@ -23,6 +23,7 @@ from engine.packet import PacketRefused
 from engine.packet_helpers import PacketPool, build_packet, settings_stamp
 from engine.storage import Store
 from engine.storage.db import connect
+from engine.storage.lease import process_running
 from tests.conftest import DEMO_B
 from tests.test_packet_movable import TODAY, _env, _requests
 
@@ -108,8 +109,7 @@ def test_a_helper_that_hangs_past_the_time_is_killed_and_the_job_runs_in_the_app
     assert p.run(f"{JOBS}:hang", (), "s", lambda: "here") == "here"
     assert (p.fallbacks, p.rebuilds) == (1, 1)
     assert pid not in p.pids()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)  # killed, and collected (not left as a process of this one)
+    assert process_running(pid) is False  # killed, and collected (not left as a process of this one)
 
 
 def test_the_same_job_failing_in_the_helper_and_in_the_app_raises(pool):

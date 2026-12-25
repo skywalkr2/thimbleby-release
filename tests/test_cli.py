@@ -12,6 +12,7 @@ from engine.storage import Store
 from engine.storage.lease import Lease
 from engine.workspace import resolve
 from tests.conftest import DEMO_B, fixture_records
+from tests.platforms import set_home
 
 
 def test_init_from_a_fixture_loads_records_and_commits(tmp_path, demo, capsys):
@@ -273,7 +274,7 @@ def _start_without_serving(monkeypatch, tmp_path):
         cli.remember_workspace(Path(args.workspace).resolve())
         return 0
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
     monkeypatch.delenv("THIMBLEBY_WORKSPACE", raising=False)
     monkeypatch.setattr(cli, "cmd_serve", serve)

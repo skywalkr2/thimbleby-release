@@ -3,7 +3,6 @@ race, steps that know when they are done, a backup folder, an AI account with it
 steps, and a restart to use what was saved."""
 
 import os
-import stat
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from engine.config import load_config
 from engine.config.yaml_edit import remove_key, set_key
 from engine.setup import known_endpoints
 from tests.conftest import DEMO_B
+from tests.platforms import private_mode
 from tests.test_today_panels_jobs import FIXTURE
 from tests.test_today_panels_jobs import workspace as plugin_workspace
 
@@ -288,7 +288,7 @@ def test_an_ai_account_keeps_a_pasted_key_on_this_computer(tmp_path):
     assert provider.auth.startswith("file:") and loaded.ai.tiers["routine"].use == "my-account/small"
     key_file = ws.private_dir / "keys" / "my-account"
     assert key_file.read_text(encoding="utf-8").strip() == "not-a-real-key"
-    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert private_mode(key_file)
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
     twice = c.post(f"{api}/ai/accounts", json={**account, "fingerprint": fingerprint, "key": "another-key"})
     assert twice.status_code == 409

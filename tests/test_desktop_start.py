@@ -19,6 +19,7 @@ from engine.shipped import product
 from engine.storage import Store
 from engine.storage import lease as leases
 from engine.workspace import init_workspace, resolve
+from tests.platforms import set_home
 from tests.test_appwindow import WORDS, FakeWindow, make
 from tests.test_desktop import Shell, env_for
 
@@ -27,7 +28,7 @@ from tests.test_desktop import Shell, env_for
 def place(tmp_path, monkeypatch):
     """The environment, the home folder and the workspace folder of an app never opened before, on a free port."""
     home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     with socket.socket() as pick:
         pick.bind(("127.0.0.1", 0))
         port = pick.getsockname()[1]

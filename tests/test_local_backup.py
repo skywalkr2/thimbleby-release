@@ -28,16 +28,19 @@ def copies(ws) -> list[Path]:
     return sorted(p for p in folder.iterdir() if backup.is_copy_of(p.name, ws.root.name)) if folder.is_dir() else []
 
 
-def blocked_folder(tmp_path: Path, ws) -> None:
-    """Make the local folder impossible to create: a file sits where its parent folder should be."""
-    (tmp_path / "file").write_text("x", encoding="utf-8")
+def keep_copies_in(ws, folder: str) -> None:
+    """Name the folder for copies in the workspace's settings."""
     from engine.config.yaml_edit import set_key
 
     path = ws.config_dir / "storage.yaml"
-    path.write_text(
-        set_key(path.read_text(encoding="utf-8"), ["backups", "local_folder"], str(tmp_path / "file" / "inside")),
-        encoding="utf-8",
-    )
+    text = set_key(path.read_text(encoding="utf-8"), ["backups", "local_folder"], folder)
+    path.write_text(text, encoding="utf-8")
+
+
+def blocked_folder(tmp_path: Path, ws) -> None:
+    """Make the local folder impossible to create: a file sits where its parent folder should be."""
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    keep_copies_in(ws, str(tmp_path / "file" / "inside"))
 
 
 def test_a_fresh_workspace_has_a_local_copy_after_its_first_day_with_no_folder_chosen(tmp_path):
@@ -98,10 +101,7 @@ def test_a_change_to_how_records_are_saved_makes_a_copy_first_and_a_failed_copy_
     with pytest.raises(StoreError, match="Nothing was changed, because the copy kept on this computer"):
         Store(ws.db_path)
     # The workspace is as it was: opening it again with the copy possible migrates it, after one copy.
-    (ws.config_dir / "storage.yaml").write_text(
-        (ws.config_dir / "storage.yaml").read_text(encoding="utf-8").replace(str(tmp_path / "file" / "inside"), ""),
-        encoding="utf-8",
-    )
+    keep_copies_in(ws, "")
     Store(ws.db_path).close()
     [one] = copies(ws)
     import sqlite3

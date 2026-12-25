@@ -21,6 +21,7 @@ from engine.config import load_config
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
+from tests.platforms import private_mode
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ai"
 NATIVE = yaml.safe_load((FIXTURES / "catalog-claims.yaml").read_text("utf-8"))["native_adapter"]
@@ -144,7 +145,7 @@ def test_a_good_billing_key_is_kept_on_this_computer_with_the_key_and_hours(star
     stored = load_config(ws.config_dir, env={}).ai.providers[ACCOUNT]
     assert stored.billing_auth.startswith("file:") and "admin-secret-value" not in stored.billing_auth
     kept = next(Path(stored.billing_auth.removeprefix("file:")).parent.glob("*billing*"))
-    assert kept.read_text(encoding="utf-8").strip() == "admin-secret-value" and kept.stat().st_mode & 0o077 == 0
+    assert kept.read_text(encoding="utf-8").strip() == "admin-secret-value" and private_mode(kept)
     assert service.seen[0].headers["x-api-key"] == "admin-secret-value"
     assert service.seen[0].url.params["api_key_ids[]"] == "apikey_example_one"  # the check used the picked key
 

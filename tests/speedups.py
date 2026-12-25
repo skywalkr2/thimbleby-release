@@ -132,7 +132,7 @@ def _copy_prepared_workspaces() -> None:
 
     def template_files(template: Path) -> tuple:
         return tuple(
-            (str(path.relative_to(template)), path.stat().st_mtime_ns, path.stat().st_size)
+            (path.relative_to(template).as_posix(), path.stat().st_mtime_ns, path.stat().st_size)
             for path in sorted(template.rglob("*"))
             if path.is_file()
         )

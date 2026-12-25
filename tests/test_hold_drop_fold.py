@@ -497,7 +497,7 @@ def test_signals_are_written_only_through_the_one_place_that_queues_their_learni
     root = Path(__file__).resolve().parents[1]
     writes = re.compile(r'create\(\s*"signal"')
     writers = sorted(
-        str(path.relative_to(root))
+        path.relative_to(root).as_posix()
         for folder in ("engine", "api")
         for path in (root / folder).rglob("*.py")
         if writes.search(path.read_text(encoding="utf-8"))

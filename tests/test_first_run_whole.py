@@ -20,7 +20,8 @@ def _failing_git(folder) -> None:
     """A `git` on PATH that fails as a system stub does when no developer tools are installed."""
     folder.mkdir()
     if sys.platform == "win32":
-        (folder / "git.bat").write_text("@exit /b 1\n", encoding="utf-8")
+        # A started program is looked for as an .exe only, so a script would be passed over for the real git.
+        (folder / "git.exe").write_text("not a program\n", encoding="utf-8")
     else:
         script = folder / "git"
         script.write_text("#!/bin/sh\necho 'no developer tools' >&2\nexit 1\n", encoding="utf-8")

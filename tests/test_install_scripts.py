@@ -83,7 +83,8 @@ def box(tmp_path):
             for name in hidden:
                 if (bin_dir / f"{name}.off").exists():
                     (bin_dir / f"{name}.off").rename(bin_dir / name)
-        return done, log.read_text(encoding="utf-8").splitlines()
+        # Windows takes either slash in a path, and the script joins with its own.
+        return done, log.read_text(encoding="utf-8").replace("\\", "/").splitlines()
 
     run.env = env
     return run, downloads, store
@@ -94,7 +95,7 @@ def test_a_first_install_passes_the_constraints_and_keeps_the_package_for_a_way_
     done, calls = run(str(downloads / "new.whl"), installed=None)
     assert done.returncode == 0, done.stderr
     install = next(c for c in calls if c.startswith("uv tool install"))
-    assert f"--constraints {downloads / 'constraints.txt'}" in install and install.endswith("new.whl")
+    assert f"--constraints {(downloads / 'constraints.txt').as_posix()}" in install and install.endswith("new.whl")
     assert not any(c.startswith(("thimbleby", "cockpit")) for c in calls)  # nothing to copy or check on a first install
     assert (store / "new.whl").exists() and (store / "current").read_text(encoding="utf-8").strip() == "new.whl"
     assert (store / "new.whl.constraints.txt").read_text(encoding="utf-8") == "fastapi==1.0.0\n"
@@ -135,8 +136,8 @@ def test_a_workspace_the_new_version_cannot_open_puts_the_records_and_the_versio
         i for i, c in enumerate(calls) if c.startswith("uv tool install")
     )
     again = calls[-1]
-    assert again.startswith("uv tool install") and again.endswith(f"{store / 'old.whl'}")
-    assert f"--constraints {store / 'old.whl.constraints.txt'}" in again
+    assert again.startswith("uv tool install") and again.endswith((store / "old.whl").as_posix())
+    assert f"--constraints {(store / 'old.whl.constraints.txt').as_posix()}" in again
     assert (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
 
 
@@ -149,7 +150,7 @@ def test_an_install_that_fails_puts_the_version_back_without_touching_the_record
     done, calls = run(str(downloads / "new.whl"), fails=("install",))
     assert done.returncode == 1
     assert "thimbleby update-step restore" not in calls and "thimbleby update-step check" not in calls
-    assert calls[-1].endswith(f"{store / 'old.whl'}")
+    assert calls[-1].endswith((store / "old.whl").as_posix())
 
 
 def test_a_version_from_before_the_rename_makes_the_copy_and_the_new_program_checks_it(box):

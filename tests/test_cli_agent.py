@@ -4,7 +4,6 @@ outbox, its errors read from its exit code and error stream only, and a lockdown
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import time
@@ -18,12 +17,16 @@ from engine.ai.adapters import make_adapter
 from engine.ai.adapters.cli_agent import EARLIER_HOME_FILES, CliAgentAdapter
 from engine.ai.task import AiError, AiTask
 from engine.config.schema import AgentSettings, ProviderSettings
+from tests.platforms import private_mode, set_home
 
 FAKE_AGENT = r"""
 import json, os, re, sys, time
 mode = sys.argv[1]
+for stream in (sys.stdin, sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8")
 prompt = sys.stdin.read()
-paths = re.findall(r"((?:/|\b[\w.-]+/)\S*?\.(?:txt|json|md))\b", prompt)  # whole, or from the working folder
+# whole (as either system writes it), or from the working folder
+paths = re.findall(r"((?:/|\b[A-Za-z]:[\\/]|\b[\w.-]+[\\/])\S*?\.(?:txt|json|md))\b", prompt)
 if mode == "stdout":
     print('{"ok": true}')
 elif mode == "says-signed-out":
@@ -128,7 +131,7 @@ elif mode == "lists-home":
 elif mode == "tree":
     found = []
     for folder, _, names in os.walk(os.environ["HOME"]):
-        found += [os.path.relpath(os.path.join(folder, n), os.environ["HOME"]) for n in names]
+        found += [os.path.relpath(os.path.join(folder, n), os.environ["HOME"]).replace(os.sep, "/") for n in names]
     print(json.dumps(sorted(found)))
 elif mode == "limit-json":
     print(json.dumps({"result": "You've hit your usage limit. Try again later.", "pad": "x" * 2000, "is_error": True}))
@@ -246,7 +249,7 @@ def test_a_program_outside_the_restricted_path_is_run_from_its_install_folder(tm
     program.parent.mkdir(parents=True)
     program.write_text("#!/bin/sh\n", encoding="utf-8")
     restricted = "/usr/bin:/bin:/usr/sbin:/sbin"
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("PATH", restricted)
     seen: dict = {}
 
@@ -388,7 +391,7 @@ def test_the_agent_runs_in_a_home_of_its_own_with_only_its_sign_in_folder(agent_
     os.chmod(real / ".signin.json", 0o600)
     (real / "private").mkdir()
     (real / "private" / "keys.txt").write_text("secret", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(real))
+    set_home(monkeypatch, str(real))
     kept = {"home": "fresh", "home_files": [".signin", ".signin.json"]}
     seen = json.loads(CliAgentAdapter(settings(agent_script, "home", **kept)).run(task(), "m").text)
     assert seen == [".signin", ".signin.json"]  # the rest of the real home isn't there
@@ -396,7 +399,7 @@ def test_the_agent_runs_in_a_home_of_its_own_with_only_its_sign_in_folder(agent_
     adapter._start("go", "m", tmp_path, tmp_path)  # noqa: SLF001 - one run, no answer wanted
     assert (real / ".signin" / "token").read_text(encoding="utf-8") == "refreshed"  # the folder is linked
     assert (real / ".signin.json").read_text(encoding="utf-8") == "refreshed"  # the file was copied back
-    assert stat.S_IMODE((real / ".signin.json").stat().st_mode) == 0o600  # with the permissions it had, never wider
+    assert private_mode(real / ".signin.json")  # with the permissions it had, never wider
 
 
 def test_the_smoke_test_runs_the_lockdown_test_once_per_agent_account(agent_script, tmp_path):
@@ -585,7 +588,7 @@ def test_an_account_saved_before_its_preset_named_sign_in_files_still_finds_its_
         (real / Path(files[0]).parent / "history.jsonl").write_text("another session", encoding="utf-8")
         (real / "private").mkdir()
         (real / "private" / "keys.txt").write_text("secret", encoding="utf-8")
-        monkeypatch.setenv("HOME", str(real))
+        set_home(monkeypatch, str(real))
         old = _preset_account(agent_script, "tree", preset["id"])
         assert old.agent.home_files == []  # what the earlier settings held
         assert json.loads(CliAgentAdapter(old).run(task(), "m").text) == sorted(files), preset["id"]
@@ -685,7 +688,7 @@ def test_a_json_sign_in_file_reaches_the_run_with_only_its_keys_and_a_refresh_is
     real.mkdir()
     whole = {key: f"{key}-before" for key in keys} | {"elsewhere": ["a private path"]}
     (real / name).write_text(json.dumps(whole), encoding="utf-8")
-    monkeypatch.setenv("HOME", str(real))
+    set_home(monkeypatch, str(real))
     adapter = CliAgentAdapter(_preset_account(agent_script, "tree", preset["id"]))
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -711,7 +714,7 @@ def test_a_json_sign_in_file_open_elsewhere_keeps_its_own_keys_and_is_untouched_
     real.mkdir()
     (real / name).write_text(json.dumps({key: "before" for key in keys}), encoding="utf-8")
     os.chmod(real / name, 0o600)
-    monkeypatch.setenv("HOME", str(real))
+    set_home(monkeypatch, str(real))
     adapter = CliAgentAdapter(_preset_account(agent_script, "tree", preset["id"]))
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -727,7 +730,7 @@ def test_a_json_sign_in_file_open_elsewhere_keeps_its_own_keys_and_is_untouched_
     adapter._copy_back(copied)
     after = json.loads((real / name).read_text(encoding="utf-8"))
     assert after[keys[0]] == "refreshed" and after["theirs"] == "kept"
-    assert stat.S_IMODE((real / name).stat().st_mode) == 0o600
+    assert private_mode(real / name)
 
 
 def test_a_sign_in_file_the_persons_own_session_refreshed_during_the_run_is_never_overwritten(
@@ -740,7 +743,7 @@ def test_a_sign_in_file_the_persons_own_session_refreshed_during_the_run_is_neve
     real = tmp_path / "real-home"
     real.mkdir()
     (real / ".signin.json").write_text("token-1", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(real))
+    set_home(monkeypatch, str(real))
     adapter = CliAgentAdapter(settings(agent_script, "home", home="fresh", home_files=[".signin.json"]))
     scratch = tmp_path / "scratch"
     scratch.mkdir()

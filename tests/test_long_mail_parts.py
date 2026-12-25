@@ -129,6 +129,7 @@ def test_the_file_with_the_request_comes_before_old_quoted_text(read):
         "Attached file: a\n" * 12_000 + "End of attached file: a",
         "".join(f"Attached file: {n}.txt\nx\nEnd of attached file: {n}.txt\n\n" for n in range(5_000)),
     ],
+    ids=["one-word", "blank-lines", "quoted-lines", "on", "quote-marks", "senders", "open-files", "many-files"],
 )
 def test_any_shape_stays_inside_the_limit_and_adds_up_and_takes_little_time(body):
     text = HEAD + body

@@ -151,7 +151,7 @@ def test_no_app_is_named_in_the_cores_code_or_wording():
     for top in ("engine", "api"):
         for path in (REPO / top).rglob("*.py"):
             text = path.read_text(encoding="utf-8").lower()
-            assert not [p.pattern for p in patterns if p.search(text)], str(path.relative_to(REPO))
+            assert not [p.pattern for p in patterns if p.search(text)], path.relative_to(REPO).as_posix()
     sheet = (REPO / "web" / "src" / "wording" / "en.json").read_text(encoding="utf-8").lower()
     assert not [p.pattern for p in patterns if p.search(sheet)]
     assert ENV and ADDRESS

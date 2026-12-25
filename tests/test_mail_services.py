@@ -91,7 +91,7 @@ def test_the_core_names_no_mail_service_in_its_code_or_wording():
             if path.name.endswith((".test.ts", ".test.tsx")) or "adapters" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore").lower()
-            found += [f"{path.relative_to(REPO)}: {n}" for n in names if len(n) > 3 and n in text]
+            found += [f"{path.relative_to(REPO).as_posix()}: {n}" for n in names if len(n) > 3 and n in text]
     assert found == []
 
 

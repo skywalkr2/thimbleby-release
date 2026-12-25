@@ -149,7 +149,7 @@ from engine.workspace import resolve
 ws = resolve(sys.argv[1])
 cfg = ws.config(env={}, flags={"storage.backups.automatic": False, "server.base_path": "/"})
 make_app(ws, cfg, "t" * 32, open_or_hold(ws, cfg), on_restart=lambda: None, on_erased=lambda paths: None)
-os.kill(os.getpid(), signal.SIGKILL)
+os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
 """
 
 

@@ -94,7 +94,7 @@ def trail(folder: Path) -> list[tuple[str, str, bool]]:
     for step in steps:
         if not found and is_system_folder(step):
             continue
-        found.append((step.name or str(step), str(step), step == home))
+        found.append((step.name or step.drive or str(step), str(step), step == home))
     return found
 
 

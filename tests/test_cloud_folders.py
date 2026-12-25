@@ -15,6 +15,7 @@ from engine.config import load_config
 from engine.config.schema import BackupSettings, CloudFolder
 from engine.setup import check_backup_folder
 from tests.conftest import DEMO_A, DEMO_B
+from tests.platforms import set_home
 from tests.test_first_backup import _watching, make
 from tests.test_setup import client
 
@@ -108,7 +109,7 @@ def test_the_folder_made_inside_a_drive_is_the_configured_path_under_it(tmp_path
 
 def with_home(monkeypatch, home: Path) -> None:
     home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
 
 

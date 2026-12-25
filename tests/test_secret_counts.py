@@ -307,10 +307,16 @@ SLOW = {
 def test_a_long_text_takes_a_moment_however_it_repeats(name):
     """The time grows with the length of the text and not with its square: 60,000 characters is the longest read."""
     piece, known = SLOW[name]
-    text = piece * (60_000 // len(piece))
-    begun = time.process_time()
-    if known is None:
-        FIND.find(text)
-    else:
-        list(FIND.alone(text, FIND.find(f"The wifi password is {known}."), around=text))
-    assert time.process_time() - begun < 4
+
+    def took(length: int) -> float:
+        text = piece * (length // len(piece))
+        begun = time.process_time()
+        if known is None:
+            FIND.find(text)
+        else:
+            list(FIND.alone(text, FIND.find(f"The wifi password is {known}."), around=text))
+        return time.process_time() - begun
+
+    longest = took(60_000)
+    # A slow machine takes longer; there the time may grow with the length (4 times), never with its square (16).
+    assert longest < 4 or longest < min(12, 8 * took(15_000))

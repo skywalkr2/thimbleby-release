@@ -188,7 +188,7 @@ def _stamp(path: Path) -> tuple[bool, int]:
 def _isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Every test has its own home folder and app-data places, and none of the deployment's settings or workspace
     names: the workspace started last, the add-ons folder and the settings a person's own computer holds never reach a
-    test, and a test never changes them. A test that wants a home makes its own (`monkeypatch.setenv("HOME", ...)`)."""
+    test, and a test never changes them. A test that wants a home makes its own (`tests.platforms.set_home`)."""
     home = tmp_path_factory.mktemp("home")
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))

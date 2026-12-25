@@ -106,6 +106,7 @@ def test_an_uploaded_picture_is_kept_under_a_name_made_from_it_and_is_the_logo_o
         (f'<svg xmlns="{NAMESPACE}" onload="alert(1)"><rect/></svg>'.encode(), "runs"),
         (PNG + b"\x00" * (600 * 1024), "at most 512 KB"),
     ],
+    ids=["empty", "words", "another-kind", "script", "event-handler", "too-large"],
 )
 def test_a_file_that_cannot_be_a_logo_is_refused_with_its_reason_and_nothing_is_kept(tmp_path, data, why):
     with client_for(tmp_path, {}) as client:

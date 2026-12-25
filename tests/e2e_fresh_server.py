@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,7 @@ from engine.cli import main as cockpit
 from engine.config.yaml_edit import set_key
 from engine.workspace import Workspace
 from tests.e2e_home import use_home
+from tests.platforms import WINDOWS
 
 # The browser tests run with the wording check on, so a message that names a file, a key or a command fails there too.
 os.environ["COCKPIT_CHECK_WORDING"] = "1"
@@ -214,6 +216,11 @@ def main() -> None:
     command = [str(python), "-m", module, "serve", "-w", str(ws.root), "--port", str(args.port), "--no-open"]
     sys.stdout.flush()
     sys.stderr.flush()
+    if WINDOWS and python == Path(sys.executable):
+        # A program there can't take over a process: the one that started it would see it end. So the command runs here.
+        sys.argv = [module, *command[3:]]
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+        return
     os.execv(command[0], command)  # noqa: S606 - the real serve command takes over this process
 
 

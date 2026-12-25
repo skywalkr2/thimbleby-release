@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -17,6 +16,7 @@ import pytest
 
 from engine import release_manifest
 from tests import release_signing
+from tests.platforms import private_mode
 from tests.release_signing import OTHER_PUBLIC, PUBLIC
 
 REPO = Path(__file__).resolve().parents[1]
@@ -186,7 +186,7 @@ def test_a_new_key_pair_keeps_the_private_half_in_a_file_only_its_owner_reads_an
     from engine.catalog_signature import is_public_key
 
     assert is_public_key(public) and kept.read_text(encoding="utf-8").strip() != public
-    assert kept.stat().st_mode & 0o777 == 0o600 or os.name != "posix"
+    assert private_mode(kept)
     monkeypatch.setenv(build_script.KEY_VARIABLE, kept.read_text(encoding="utf-8"))
     signature = build_script.sign(b"a list", kept.read_text(encoding="utf-8"), public)
     assert release_manifest.verify(b"a list", signature, [public])

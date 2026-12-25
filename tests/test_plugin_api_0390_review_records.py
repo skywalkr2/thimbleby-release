@@ -753,13 +753,15 @@ def test_a_path_may_go_one_step_and_only_through_a_reference_that_exists(tmp_pat
         registrar.task_kind("rv/a", label="A", ops=("note",), on="rv/chapter", where={"book.project.name": "x"})
     with pytest.raises(ValueError, match="one step"):
         registrar.action("rv/b", label="B", run=lambda t, c, ch: None, on="rv/chapter", where={".status": "x"})
-    for where, why in (
-        ({"title.x": "a"}, "isn't a field that refers to one record"),
-        ({"book.nothing": "a"}, "has no field nothing"),
-        ({"nothing.status": "a"}, "which it doesn't have"),
+    for number, (where, why) in enumerate(
+        (
+            ({"title.x": "a"}, "isn't a field that refers to one record"),
+            ({"book.nothing": "a"}, "has no field nothing"),
+            ({"nothing.status": "a"}, "which it doesn't have"),
+        )
     ):
         broken = PACK.replace('where={"book.status": "open"}, packet=packet', f"where={where!r}, packet=packet")
-        with pytest.raises(PluginDidNotStart) as raised, opened(tmp_path / why[:6], code=broken):
+        with pytest.raises(PluginDidNotStart) as raised, opened(tmp_path / str(number), code=broken):
             pass
         assert why in raised.value.reason
 

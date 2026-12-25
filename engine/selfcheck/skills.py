@@ -42,12 +42,15 @@ def check_skills_named(workspaces: list[Path] | None = None, plugins: Path | Non
         except (OSError, ValueError) as err:
             findings.append(
                 Finding(
-                    "skills", str(folder.relative_to(REPO)) if folder.is_relative_to(REPO) else str(folder), 0, str(err)
+                    "skills",
+                    folder.relative_to(REPO).as_posix() if folder.is_relative_to(REPO) else str(folder),
+                    0,
+                    str(err),
                 )
             )
             continue
         for path, case in cases:
-            where = str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path)
+            where = path.relative_to(REPO).as_posix() if path.is_relative_to(REPO) else str(path)
             try:
                 check_named(f"case {case.get('id', path.stem)}", case.get("skills"), required=True)
             except ValueError as err:

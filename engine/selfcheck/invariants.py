@@ -58,7 +58,7 @@ def check_invariant_lines(
             findings.append(
                 Finding(
                     "invariants",
-                    str(applier.relative_to(REPO)) if applier.is_relative_to(REPO) else str(applier),
+                    applier.relative_to(REPO).as_posix() if applier.is_relative_to(REPO) else str(applier),
                     line,
                     f"the check {name} refuses ops but has no one-line constraint in {WHERE}",
                 )

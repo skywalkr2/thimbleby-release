@@ -19,6 +19,7 @@ from engine import watch
 from engine.config import load_config
 from engine.connectors import ConnectorError
 from engine.storage import Store
+from tests.platforms import private_mode
 from tests.test_plugin_api_0329 import reopen
 from tests.test_sign_in import N, landing
 from tests.test_today_panels_jobs import FIXTURE, workspace
@@ -154,7 +155,7 @@ def test_two_accounts_of_one_sign_in_are_kept_apart(world):
     sign_in(c, api, "bob")
     files = sorted(p.name for p in KEYS(ws).glob("sign-in-*"))
     assert files == sorted(f"sign-in-service--{flow.account_key(a)}.json" for a in (ALICE, BOB))
-    assert all(oct((KEYS(ws) / f).stat().st_mode)[-3:] == "600" for f in files)
+    assert all(private_mode(KEYS(ws) / f) for f in files)
     row = c.get(f"{api}/sign-ins").json()[0]
     assert [(a["address"], a["status"]) for a in row["accounts"]] == [(ALICE, "signed_in"), (BOB, "signed_in")]
     assert row["status"] == "signed_in" and row["several"] is True
@@ -182,7 +183,7 @@ def test_the_old_single_file_is_the_first_account_and_is_migrated(world):
     row = c.get(f"{api}/sign-ins").json()[0]
     assert row["status"] == "signed_in" and [a["address"] for a in row["accounts"]] == [ALICE]
     moved = KEYS(ws) / f"sign-in-service--{flow.account_key(ALICE)}.json"
-    assert moved.is_file() and not legacy.exists() and oct(moved.stat().st_mode)[-3:] == "600"
+    assert moved.is_file() and not legacy.exists() and private_mode(moved)
     sign_in(c, api, "bob")
     assert [a["address"] for a in c.get(f"{api}/sign-ins").json()[0]["accounts"]] == [ALICE, BOB]
 
@@ -370,7 +371,7 @@ def test_the_accounts_of_a_sign_in_are_listed_oldest_first_and_a_new_one_never_r
     assert flow.kept(keys, s)["access_token"] == "2"  # no account named: the first
     assert flow.kept(keys, s, ALICE.upper())["access_token"] == "1"  # an address is one account in any case
     assert flow.forget(keys, s, flow.account_key(BOB)) and [a.address for a in flow.list_accounts(keys, s)] == [ALICE]
-    assert Path(keys).stat().st_mode & 0o077 == 0
+    assert private_mode(Path(keys))
 
 
 def test_the_version_is_at_least_the_one_that_added_accounts():

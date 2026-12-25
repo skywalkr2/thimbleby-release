@@ -7,6 +7,7 @@ from pathlib import Path
 
 from engine import cli
 from tests.conftest import REAL_HOME
+from tests.platforms import WINDOWS
 
 
 def test_the_home_a_test_sees_is_its_own_and_not_the_developers(_isolated_home):
@@ -21,7 +22,7 @@ def test_no_place_a_test_resolves_by_default_is_under_the_real_home(_isolated_ho
     from engine import addons
     from engine.app_dirs import app_dirs
 
-    for system in ("Linux", "Darwin"):
+    for system in ("Windows",) if WINDOWS else ("Linux", "Darwin"):
         place = Path(app_dirs(system, os.environ, Path.home(), "thimbleby").data)
         assert place.is_relative_to(_isolated_home)
     assert not Path(addons.default_folder()).is_relative_to(REAL_HOME)

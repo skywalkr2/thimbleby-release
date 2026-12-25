@@ -3,8 +3,6 @@ brought into the installed app as a copy (design 4.0, 12.3). A setting holds the
 
 from __future__ import annotations
 
-import stat
-
 from engine import earlier_workspace, folder_names, folder_rename, kept_secrets, setup
 from engine.ai.checked import CHECKED_FILE
 from engine.ai.pauses import held_unsafe, hold_unsafe
@@ -12,6 +10,7 @@ from engine.secrets import resolve_secret
 from engine.storage import Store
 from engine.storage.lease import Lease
 from engine.workspace import Workspace, init_workspace
+from tests.platforms import private_mode
 
 KEY = "a-made-up-key-for-the-account"
 READ_TOKEN = "a-made-up-read-token"
@@ -68,7 +67,7 @@ def test_a_workspace_that_is_brought_in_has_its_keys_and_sign_ins_and_nothing_th
     ws = Workspace(tmp_path / "app" / "workspace")
     reads_its_own(ws)
     assert (ws.private_dir / "keys" / "example-addon" / "sign-in.json").is_file()
-    assert stat.S_IMODE((ws.private_dir / "keys" / "example").stat().st_mode) == 0o600
+    assert private_mode(ws.private_dir / "keys" / "example")
     assert held_unsafe(ws.private_dir) == {"agent": "It was able to run commands"}, "a held account is still held"
     # What belongs to the copy it was made in stays there: the browser's sign-in, and the hold of the running app.
     assert not (ws.private_dir / "token").exists() and ws.install_token() != token.strip()

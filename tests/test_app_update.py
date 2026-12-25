@@ -8,6 +8,7 @@ import errno
 import hashlib
 import json
 import os
+import shlex
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ from engine.app_update import Install, Steps, UpdateFailed
 from engine.update_offer import Offer
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
+from tests.platforms import WINDOWS, private_mode
 
 BODY = b"the installer's bytes" * 5000
 SHA = hashlib.sha256(BODY).hexdigest()
@@ -75,10 +77,6 @@ def staged(ws, install, run=None):
     """The new Mac app put beside the installed one and checked, as the step before the hand-over leaves it."""
     scratch = app_update.private_folder(helper_folder(ws), fresh=True)
     return app_update.stage_mac(Path("x.dmg"), install, run or FakeRun(), scratch=scratch)
-
-
-def mode(path):
-    return path.stat().st_mode & 0o777
 
 
 # ---- which copy can update itself ----------------------------------------------------------------------------------
@@ -392,10 +390,10 @@ def test_the_hand_over_writes_its_plan_and_script_and_starts_the_script_detached
     assert len(plan["attempt"]) == 32 and f"ATTEMPT={plan['attempt']}" in text
     # The script is given what the new app was checked against (H5-28, H1).
     sums, files, links = app_update.tree_facts(app_update.new_bundle_path(install))
-    assert f"SUMS={helper_folder(ws) / app_update.SUMS_FILE}" in text
+    assert f"SUMS={shlex.quote(str(helper_folder(ws) / app_update.SUMS_FILE))}" in text
     assert f"FILES={files}" in text and f"LINKS={links}" in text
     assert (helper_folder(ws) / app_update.SUMS_FILE).read_text(encoding="utf-8") == sums
-    assert mode(helper_folder(ws)) == 0o700
+    assert private_mode(helper_folder(ws))
 
 
 def test_the_hand_over_on_windows_runs_powershell_with_the_setup_program(ws, tmp_path):
@@ -587,7 +585,7 @@ def test_the_real_steps_with_a_mock_network_and_a_fake_runner_hand_over_a_mac_up
         environ={},
     )
     assert started and started[0][0] == "/bin/sh"
-    assert mode(ws.private_dir / app_update.DOWNLOAD_FOLDER) == 0o700 and mode(helper_folder(ws)) == 0o700
+    assert private_mode(ws.private_dir / app_update.DOWNLOAD_FOLDER) and private_mode(helper_folder(ws))
     assert (app_update.new_bundle_path(install) / "Contents" / "MacOS" / "Thimbleby").read_bytes() == b"new"
     assert install.executable.read_bytes() == b"old"  # the script swaps them; the app never does
     assert updating.note(ws)["version"] == "0.1.0"
@@ -701,10 +699,11 @@ def test_a_started_hand_over_keeps_its_own_output_beside_its_script(tmp_path):
     """What the script prints before its log begins (a refusal to run) is kept: a silent hand-over says why."""
     from engine.app_update import spawn_detached, spawn_output
 
-    script = tmp_path / "hand-over.sh"
+    script = tmp_path / ("hand-over.ps1" if WINDOWS else "hand-over.sh")
     script.write_text("exit 0\n", encoding="utf-8")
-    argv = ["/bin/sh", str(script)]
-    assert spawn_output(argv) == tmp_path / "hand-over.sh.out"
+    shell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] if WINDOWS else ["/bin/sh"]
+    argv = [*shell, str(script)]
+    assert spawn_output(argv) == tmp_path / f"{script.name}.out"
     spawn_detached(argv)
     assert spawn_output(argv).exists()
 
@@ -765,7 +764,7 @@ def test_the_folders_an_update_keeps_its_files_in_are_private_and_a_link_or_anot
     tmp_path, monkeypatch
 ):
     made = app_update.private_folder(tmp_path / "private" / app_update.DOWNLOAD_FOLDER)
-    assert mode(made) == 0o700
+    assert private_mode(made)
     (made / "kept").write_text("x", encoding="utf-8")
     assert app_update.private_folder(made) == made and (made / "kept").exists()  # a private folder is used again
     assert list(app_update.private_folder(made, fresh=True).iterdir()) == []  # unless a new one is asked for
@@ -776,7 +775,7 @@ def test_the_folders_an_update_keeps_its_files_in_are_private_and_a_link_or_anot
     loose.chmod(0o755)
     (loose / "Thimbleby-0.2.0-macos-arm64.dmg").write_bytes(BODY)
     got = app_update.download(URL, SHA, loose, "Darwin", client=serving())
-    assert mode(loose) == 0o700 and got.read_bytes() == BODY
+    assert private_mode(loose) and got.read_bytes() == BODY
 
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -792,7 +791,7 @@ def test_the_folders_an_update_keeps_its_files_in_are_private_and_a_link_or_anot
         app_update.download(URL, SHA, link, "Darwin", client=serving())
     assert list(elsewhere.iterdir()) == []  # nothing was written through the link
 
-    monkeypatch.setattr(app_update.os, "getuid", lambda: os.stat(made).st_uid + 1)
+    monkeypatch.setattr(app_update.os, "getuid", lambda: os.stat(made).st_uid + 1, raising=False)
     with pytest.raises(UpdateFailed) as caught:
         app_update.private_folder(made)
     assert caught.value.kind == "unsafe"

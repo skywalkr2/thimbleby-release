@@ -3,6 +3,8 @@ screen can draw as plain text; S-1852's text-size setting is checked here too, s
 
 from __future__ import annotations
 
+import socket
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -17,10 +19,20 @@ TOKEN = "guide-token"
 TROUBLE = "when-something-goes-wrong"
 
 
+_connect = socket.socket.connect
+
+
+def _only_this_computer(sock: socket.socket, address: object) -> None:
+    """No network: only this computer itself is reached, as Windows does to make an event loop's own pair of ends."""
+    if not (isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+        raise OSError("no network in tests")
+    _connect(sock, address)
+
+
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     # No AI account and no network: the guide is read from the install, so it opens with neither.
-    monkeypatch.setattr("socket.socket.connect", lambda *a, **k: (_ for _ in ()).throw(OSError("no network in tests")))
+    monkeypatch.setattr("socket.socket.connect", _only_this_computer)
     ws = init_workspace(tmp_path / "ws", git=False)
     cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
     app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui")

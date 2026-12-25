@@ -23,6 +23,7 @@ from engine.cli import main
 from engine.dispatcher import network_wait
 from engine.workspace import Workspace
 from tests.conftest import DEMO_B, fixture_records
+from tests.platforms import AGENT_STARTS
 
 TOKEN = "test-token-value"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
@@ -249,10 +250,10 @@ def test_j8_an_agent_that_exits_cleanly_with_no_answer_is_retried_then_sent_to_m
     the agent answers."""
     script = tmp_path / "agent.py"
     script.write_text(
-        "import re, sys\n"
-        "prompt = sys.stdin.read()\n"
-        "if sys.argv[1] == 'answers':\n"
-        "    open(re.findall(r'(/\\S+?answer\\.json)', prompt)[-1], 'w').write(" + repr(NOTHING_TO_DO) + ")\n",
+        AGENT_STARTS
+        + "if sys.argv[1] == 'answers':\n    open(path, 'w', encoding='utf-8').write("
+        + repr(NOTHING_TO_DO)
+        + ")\n",
         encoding="utf-8",
     )
 

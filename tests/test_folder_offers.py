@@ -20,6 +20,7 @@ from engine.storage import Store
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
+from tests.platforms import set_home
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +33,7 @@ def named_places(monkeypatch):
 def home(tmp_path, monkeypatch):
     place = tmp_path / "home"
     place.mkdir()
-    monkeypatch.setenv("HOME", str(place))
+    set_home(monkeypatch, str(place))
     monkeypatch.setenv("USERPROFILE", str(place))
     return place
 
@@ -174,6 +175,7 @@ def test_a_workspace_in_the_old_default_folder_is_offered_a_rename_that_waits_fo
     assert said.status_code == 200, said.text
     assert root.is_dir() and not (home / folder_names.DEFAULT_FOLDER).exists()  # nothing moves while it is open
     assert lines(ws, "folder_rename") == []  # asked once
+    client.app.state.store.close()  # the app stops
     assert folder_rename.apply_agreed(root, home) == home / folder_names.DEFAULT_FOLDER
     assert (home / folder_names.DEFAULT_FOLDER / "config").is_dir() and not root.exists()
 

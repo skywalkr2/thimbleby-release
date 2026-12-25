@@ -2,7 +2,6 @@
 token for a private release file is typed there and kept like any typed secret (the settings hold only where)."""
 
 import hashlib
-import stat
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +9,7 @@ from fastapi.testclient import TestClient
 from api.app import create_app
 from engine import pack_install, packs
 from engine.config import load_config
+from tests.platforms import private_mode
 from tests.test_pack_install import RELEASE, WEB, wheel
 from tests.test_setup import make
 
@@ -126,7 +126,7 @@ def test_a_read_token_typed_on_the_screen_is_kept_privately_and_the_install_then
     assert TOKEN not in kept.text and kept.json()["needs_restart"] is False
     file = ws.private_dir / "keys" / "release-token-releases-example-com"
     assert file.read_text(encoding="utf-8").strip() == TOKEN
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600 and stat.S_IMODE(file.parent.stat().st_mode) == 0o700
+    assert private_mode(file) and private_mode(file.parent)
     held = load_config(ws.config_dir, env={}).workspace.plugins.catalog.release_tokens
     assert held == {"releases.example.com": f"file:{file.resolve()}"}
     assert TOKEN not in (ws.config_dir / "workspace.yaml").read_text(encoding="utf-8")

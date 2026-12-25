@@ -18,6 +18,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import pytest
 import yaml
 
+from tests.platforms import WINDOWS
+
 REPO = Path(__file__).resolve().parents[1]
 BUILD = REPO / "deploy" / "desktop" / "build_support"
 sys.path.insert(0, str(BUILD))
@@ -763,8 +765,10 @@ def test_a_check_that_fails_leaves_no_app_open_for_the_next_one(check, tmp_path,
     def refused(*_args, **_named):
         raise SystemExit("the image would not open")
 
-    monkeypatch.setattr(module, "platform", SimpleNamespace(system=lambda: "Darwin"))
+    # A throwaway home is a folder of this computer, so the check runs as on Windows there and as on the Mac elsewhere.
+    monkeypatch.setattr(module, "platform", SimpleNamespace(system=lambda: "Windows" if WINDOWS else "Darwin"))
     monkeypatch.setattr(module, "mount_mac", refused)
+    monkeypatch.setattr(module, "install_windows", refused)
     monkeypatch.setattr(module, "running_pids", lambda _system: [41, 42])
     monkeypatch.setattr(module, "stop_now", stopped.append)
     with pytest.raises(SystemExit, match="the image would not open"):

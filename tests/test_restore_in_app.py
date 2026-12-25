@@ -433,6 +433,7 @@ def test_after_the_swap_today_has_one_line_that_goes_when_dismissed_and_put_back
     assert put_back.status_code == 200 and put_back.json()["pending"]["kind"] == "put_back"
     assert worker.restart_for == ["restore"]
     c.close()
+    worker.store.close()  # the app stops
     assert swap_pending(ws.root) == RESTORED and counts(ws.db_path) == after_copy
     c, api, _ = app(ws, cfg)
     assert c.post(f"{api}/restore/dismiss").json() == {"ok": "restore"}

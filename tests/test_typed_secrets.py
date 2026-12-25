@@ -3,7 +3,6 @@ computer, and the setting holds only where it is kept. A hosted app refuses it, 
 ledger or an answer."""
 
 import logging
-import stat
 from pathlib import Path
 
 import pytest
@@ -13,6 +12,7 @@ from engine.config import load_config
 from engine.secrets import resolve_secret
 from engine.setup import keep_secret, kept_here, secret_name
 from tests.conftest import DEMO_B
+from tests.platforms import private_mode
 from tests.test_setup import client, make
 
 #: What a test types where a secret goes. Written so no scan takes it for a real one.
@@ -78,7 +78,7 @@ def test_a_pasted_password_is_kept_in_a_private_file_and_only_the_reference_is_w
     assert TYPED not in added.text
     kept = ws.private_dir / "keys" / secret_name("source", "work-mail", "password")
     assert kept.read_text(encoding="utf-8").strip() == TYPED
-    assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
+    assert private_mode(kept) and private_mode(kept.parent)
     source = next(s for s in sources(ws) if s.id == "work-mail")
     assert source.settings["password"] == f"file:{kept.resolve()}"
     assert everywhere_but_the_keys(ws, TYPED) == []
@@ -325,7 +325,7 @@ def test_an_addons_secret_typed_on_the_screen_is_kept_privately_and_only_the_ref
     assert TYPED not in done.text
     kept = ws.private_dir / "keys" / secret_name("addon", ADDON, "api-key")
     assert kept.read_text(encoding="utf-8").strip() == TYPED
-    assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
+    assert private_mode(kept) and private_mode(kept.parent)
     assert workspace_secrets(ws) == {"api-key": f"file:{kept.resolve()}"}
     assert everywhere_but_the_keys(ws, TYPED) == []
     assert addon_secret_state(c, api) == {"api-key": ("kept", None), "client-secret": ("none", None)}
@@ -433,7 +433,7 @@ def test_a_backup_key_typed_on_the_screen_is_kept_privately_and_only_the_referen
     assert TYPED not in done.text and done.json()["made"] is None
     kept = ws.private_dir / "keys" / "backup-key"
     assert kept.read_text(encoding="utf-8").strip() == TYPED
-    assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
+    assert private_mode(kept) and private_mode(kept.parent)
     assert encrypt_setting(ws) == f"file:{kept.resolve()}"
     assert everywhere_but_the_keys(ws, TYPED) == []
     assert backup_key_state(c, api) == ("kept", None)
@@ -490,7 +490,7 @@ def test_make_one_for_me_keeps_a_strong_key_and_shows_it_once_in_that_answer_onl
     key = made.json()["made"]
     assert isinstance(key, str) and len(key) >= 32
     kept = ws.private_dir / "keys" / "backup-key"
-    assert kept.read_text(encoding="utf-8").strip() == key and stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert kept.read_text(encoding="utf-8").strip() == key and private_mode(kept)
     assert encrypt_setting(ws) == f"file:{kept.resolve()}"
     # Shown once: nothing else the app answers or writes holds it, and the log doesn't.
     assert everywhere_but_the_keys(ws, key) == []
@@ -562,9 +562,7 @@ def test_the_mailbox_password_and_the_calendars_private_address_are_typed_kept_a
         assert text not in c.get(f"{api}/settings").text + c.get(f"{api}/watch").text
     keys = ws.private_dir / "keys"
     for name, text in (("source-work-mail-password", TYPED), ("source-team-address", address)):
-        assert (keys / name).read_text(encoding="utf-8").strip() == text and stat.S_IMODE(
-            (keys / name).stat().st_mode
-        ) == 0o600
+        assert (keys / name).read_text(encoding="utf-8").strip() == text and private_mode(keys / name)
     by_id = {s.id: s for s in sources(ws)}
     assert by_id["work-mail"].settings["password"] == f"file:{(keys / 'source-work-mail-password').resolve()}"
     assert by_id["team"].settings["address"] == f"file:{(keys / 'source-team-address').resolve()}"
